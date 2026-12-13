@@ -1,0 +1,16 @@
+[package]
+name = "sealbox-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Lightweight CLI & benchmark runner for SealBox."
+
+[[bin]]
+name = "sealbox"
+path = "src/main.rs"
+
+[dependencies]
+sealbox-core = { workspace = true }
+clap = { workspace = true }
+tracing-subscriber = { workspace = true }

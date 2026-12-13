@@ -1,0 +1,52 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/sealbox-7z-sys",
+    "crates/sealbox-core",
+    "crates/sealbox-cli",
+    "crates/sealbox-ffi",
+    "crates/sealbox-desktop",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-or-later"
+
+[workspace.dependencies]
+sealbox-core = { path = "crates/sealbox-core" }
+
+# Core & utilities
+thiserror = "2.0.21"
+serde = { version = "1.0.230", features = ["derive"] }
+rayon = "1.12.0"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+
+# Encoding repair
+chardetng = "1.0.0"
+encoding_rs = "0.8.44"
+
+# Security
+zeroize = { version = "1.9.2", features = ["derive"] }
+
+# CLI, FFI & Desktop UI
+clap = { version = "4.6.10", features = ["derive"] }
+uniffi = "0.33.0"
+slint = "1.19.1"
+slint-build = "1.19.1"
+cmake = "0.1.58"
+
+# Size & speed optimized release profile for desktop and mobile distribution
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "abort"
+
+# Ultra-compact profile for size-constrained mobile/portable targets
+[profile.release-small]
+inherits = "release"
+opt-level = "z"
+lto = "fat"

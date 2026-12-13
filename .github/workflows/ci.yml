@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust-core-check:
+    name: Rust Core & CLI (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Test sealbox-core and sealbox-cli
+        run: cargo test -p sealbox-core -p sealbox-cli -p sealbox-ffi
+
+      - name: Check sealbox-cli build
+        run: cargo check -p sealbox-cli --release
+
+  cpp-engine-check:
+    name: C++ Engine Skeleton (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure CMake
+        run: cmake -S engine/sealbox-engine-7z -B build/engine
+
+      - name: Build C++ static library
+        run: cmake --build build/engine --config Release

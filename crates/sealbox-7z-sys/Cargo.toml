@@ -1,0 +1,15 @@
+[package]
+name = "sealbox-7z-sys"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Low-level C ABI bindings to the thin C++ sealbox-engine-7z native archive adapter."
+
+[features]
+default = []
+# Enable when building the native C++ engine via CMake (requires CMake + C++17 toolchain + bit7z/7-Zip).
+native-engine = ["dep:cmake"]
+
+[build-dependencies]
+cmake = { workspace = true, optional = true }

@@ -1,0 +1,64 @@
+# Rust / Cargo
+/target/
+**/target/
+**/*.rs.bk
+Cargo.lock
+
+# C++ / CMake / Native build outputs
+/build/
+**/build/
+/out/
+cmake-build-*/
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.a
+*.so
+*.dylib
+*.dll
+*.exe
+
+# Keep checked-in third-party/vendor scripts or explicit configs, ignore downloaded SDKs
+/third_party/
+/vendor/7zip/
+/vendor/bit7z/
+
+# Android / Gradle
+/android/.gradle/
+/android/build/
+/android/**/build/
+/android/local.properties
+/android/.idea/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.keystore
+*.jks
+
+# macOS / Windows / Linux OS artifacts
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+*~
+
+# IDE / Editors
+.vscode/
+.idea/
+*.iml
+*.suo
+*.user
+*.sln.docstates
+
+# Local secrets / test vaults
+*.sbvault
+*.db
+*.db-wal
+*.db-shm
+.env
+.env.local

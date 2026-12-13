@@ -1,0 +1,91 @@
+import { Button, HorizontalBox, VerticalBox, LineEdit, ListView } from "std-widgets.slint";
+
+export struct FileRow {
+    name: string,
+    size: string,
+    packed: string,
+    encrypted: bool,
+}
+
+export component MainWindow inherits Window {
+    title: "SealBox";
+    preferred-width: 960px;
+    preferred-height: 620px;
+    background: #181a1f;
+
+    in-out property <string> current-archive: "";
+    in-out property <string> current-dir: "/";
+    in-out property <string> status-text: "Ready";
+    in-out property <[FileRow]> rows: [];
+
+    callback open-archive();
+    callback extract-clicked();
+    callback smart-probe-clicked();
+    callback open-vault-clicked();
+
+    VerticalBox {
+        padding: 8px;
+        spacing: 6px;
+
+        // Compact desktop utility toolbar
+        HorizontalBox {
+            spacing: 6px;
+            Button { text: "Open"; clicked => { root.open-archive(); } }
+            Button { text: "Extract"; clicked => { root.extract-clicked(); } }
+            Button { text: "Smart Unlock"; clicked => { root.smart-probe-clicked(); } }
+            Button { text: "Password Vault"; clicked => { root.open-vault-clicked(); } }
+            Rectangle { horizontal-stretch: 1; }
+            LineEdit {
+                placeholder-text: "Filter files...";
+                width: 220px;
+            }
+        }
+
+        // Archive path bar
+        Rectangle {
+            height: 28px;
+            background: #20232a;
+            border-radius: 4px;
+            HorizontalBox {
+                padding-left: 8px;
+                padding-right: 8px;
+                Text {
+                    text: root.current-archive == "" ? "Drop an archive here or click Open" : root.current-archive + "  [" + root.current-dir + "]";
+                    color: #cfd5df;
+                    vertical-alignment: center;
+                }
+            }
+        }
+
+        // Virtualized file list area (Stage 2 expands into full multi-column sortable table)
+        Rectangle {
+            vertical-stretch: 1;
+            background: #14161a;
+            border-color: #2b303a;
+            border-width: 1px;
+            border-radius: 4px;
+
+            ListView {
+                for row in root.rows : HorizontalBox {
+                    height: 26px;
+                    padding-left: 8px;
+                    padding-right: 8px;
+                    Text { text: row.name; color: #e6ebf2; horizontal-stretch: 3; vertical-alignment: center; }
+                    Text { text: row.size; color: #9aa3b2; horizontal-stretch: 1; vertical-alignment: center; }
+                    Text { text: row.packed; color: #9aa3b2; horizontal-stretch: 1; vertical-alignment: center; }
+                }
+            }
+        }
+
+        // Status bar
+        HorizontalBox {
+            height: 22px;
+            Text {
+                text: root.status-text;
+                color: #8b95a5;
+                font-size: 12px;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

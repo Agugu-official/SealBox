@@ -1,0 +1,15 @@
+[package]
+name = "sealbox-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Core archive orchestration, encrypted password vault, smart ranking, and parallel prober for SealBox."
+
+[dependencies]
+thiserror = { workspace = true }
+serde = { workspace = true }
+rayon = { workspace = true }
+chardetng = { workspace = true }
+encoding_rs = { workspace = true }
+zeroize = { workspace = true }
