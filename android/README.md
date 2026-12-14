@@ -1,4 +1,6 @@
-# SealBox Android Client (Stage 3)
+> Status: PLANNED (Stage 5) | Code: NONE | CI: NOT WIRED
+
+# SealBox Android Client (Stage 5)
 
 Android 端采用 **Kotlin 原生极简 UI** + **Rust UniFFI (`crates/sealbox-ffi`)** + **NDK 编译 `lib7z.so`**：
 - 目标体积：`arm64-v8a` 单包 6–10 MB。

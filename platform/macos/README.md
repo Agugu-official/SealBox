@@ -1,4 +1,6 @@
-# macOS Packaging & Distribution (Stage 2)
+> Status: PLANNED (Stage 4) | Code: NONE | CI: NOT WIRED
+
+# macOS Packaging & Distribution (Stage 4)
 
 计划在此目录维护：
 - `Info.plist` 与文档类型关联配置

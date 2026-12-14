@@ -1,0 +1,81 @@
+# SealBox 研发路线图与功能边界（Roadmap）
+
+本路线图在 [架构设计文档](ARCHITECTURE.md) 既定的分层与性能/体积红线（分发包 `6–12 MB`、冷启动 `< 250 ms`、静默内存 `15–35 MB`、零广告纯原生）及 [历史坑点防御矩阵](HISTORICAL_PITFALLS.md) 的安全边界约束下，规划 SealBox 从阶段 1 内核迈向全平台旗舰归档软件的演进路径。
+
+---
+
+## 一、产品边界与核心架构决策
+
+1. **极简归档内核优先**
+   - 深度吸收主流归档软件的核心强项（Bandizip 的日常交互效率、WinRAR 的容错与固实体验、7-Zip/NanaZip 的现代编解码与轻量特性、BetterZip/MacZip 的过滤与预览体验）。
+   - **明确非目标（Out of Scope）**：不引入非归档膨胀功能（云盘挂载、PDF 转换、图片有损压缩与水印、虚拟光驱、独立批量改名、重型双栏文件管理器），不接入主动杀软/云查杀接口。
+2. **横向打地基推进策略**
+   - 先把 **C++ C ABI v3** 与 **Rust `sealbox-core` 全部高阶能力**完整实现并通过 `sealbox-cli` 与真实 E2E 测完，再统一开发桌面端 Slint UI、各平台系统集成与 Android 原生客户端，避免跨端接口反复返工。
+3. **关键技术取舍**
+   - **跨格式纠错修复**：采用**纯标准 `.par2` 伴随恢复卷**（不改动原 7z/ZIP 字节流，100% 兼容 7-Zip/WinRAR/MultiPar，支持局部损毁修复与分卷整卷丢失重建）+ 损坏 ZIP 扫描抢救重建与 7z 头部/CRC 截断只读诊断（受损 7z 重建依托 `.par2` 恢复卷）；RAR 保持 `SEALBOX_ENABLE_UNRAR` 合法只读边界。
+   - **包内预览与看图**：采用**裁剪版纯 Rust 图像解码**（JPG/PNG/WEBP/GIF/BMP，体积增量约 1 MB）+ 文本/代码/Hex 纯内存预览，保证桌面三端与 Android 行为完全一致；冷门格式按需安全临时提取交由系统默认程序打开。
+   - **密码本解锁与同步**：主密码 + OS 原生凭据托管无感解锁（Windows Credential Manager / macOS Keychain / Linux Secret Service / Android Biometric Keystore）+ 自有同步目录 / WebDAV 端到端加密自动合并同步（零自建服务器）。
+   - **安全防护**：坚持纯离线结构防护（Zip-Slip 路径防御、符号链接/硬链接逃逸拦截、Zip Bomb 膨胀比与字节配额拦截、RAII 安全临时文件清理），落盘查杀交由系统实时防护。
+   - **Windows 右键菜单**：保持 `platform/windows-shell/` 极轻 C++ `IExplorerCommand` DLL（`< 100 KB`），仅提供高频解压/压缩/打开动作（不做右键菜单内文件列表预览），依托 `< 250 ms` 极速冷启动主窗口浏览内容，确保绝不拖慢或拖垮 `explorer.exe`。
+
+---
+
+## 二、分阶段路线图
+
+### 阶段 0 & 阶段 1（已完成）
+- Monorepo 骨架、Rust Workspace、纯 C ABI v1 边界与基础 CI。
+- 原生 `7-Zip-zstd` COM 引擎（动态格式发现、浏览、解压、压缩、纯内存并发试密）。
+- `rusqlite(bundled)` + Argon2id + AES-256-GCM 本地加密密码本、智能排序、`VirtualTree`、编码检测、Zip-Slip 防御、`sealbox-cli` 与全链路 E2E 测试。
+
+---
+
+### 阶段 2A：C++ 原生引擎 C ABI v3（`engine/sealbox-engine-7z` & `crates/sealbox-7z-sys`）（已完成）
+> **完成标准**：[sealbox_7z.h](../engine/sealbox-engine-7z/include/sealbox_7z.h)、`sealbox_7z.cpp` 与 `sealbox-7z-sys` 同步锁步升级至 ABI v3（`SEALBOX_7Z_ABI_VERSION = 3u`，含 `SbConflictPolicy`、`SB_EXTRACT_PRESERVE_PATHS` 与 `SB_UNSAFE_PATH`），全链路 `sevenzip_e2e` 实测通过（无跳过）。
+
+- [x] **单条目纯内存提取**（`sb_archive_extract_entry_to_mem`）：支持最大字节上限保护与取消回调，供包内预览与看图零落盘读取。
+- [x] **完整性校验测试**（`sb_archive_test_archive`）：零磁盘写入校验归档全部条目 CRC/MAC 与密码正确性。
+- [x] **原位增量编辑**（`sb_archive_update`）：基于 7-Zip `IOutArchive::UpdateItems` 支持免全量重压增/删/重命名条目。
+- [x] **分卷压缩与多卷流式读取**：压缩支持指定分卷体积，打开支持 `IArchiveOpenVolumeCallback` 自动识别 `.001` / `.part1.rar` / `.z01` 多卷序列。
+- [x] **高级压缩参数与 SFX 自解压**：扩展字典大小、词长、归档注释、ZIP 加密算法（AES-256 / ZipCrypto）；通过 `scripts/build-7z.ps1` 复用 `vendor/7zip/CPP/7zip/Bundles/SFXWin|SFXCon` 构建轻量自解压 stub（`7z.sfx` / `7zCon.sfx`），支持生成 `.exe` 自解压包（当前自动化 E2E 已实测验证 `7zCon.sfx` 发现、校验、封装与运行解压；GUI `7z.sfx` 交互体验随阶段 3–4 桌面集成验证）。
+
+---
+
+### 阶段 2B：Rust 核心全能业务层与 CLI 闭环（`crates/sealbox-core` & `crates/sealbox-cli`）（已完成）
+> **完成标准**：核心业务全部封装在 `sealbox-core` 并暴露完整 CLI 子命令，单元测试与真实 E2E 全部通过。
+
+- [x] **智能解压决策器（Smart Extract）**：基于归档条目路径（`sanitize_archive_path` 校验与顶层目录统计）自动选择平铺解压或创建归档同名目录（可选去除冗余单层同名目录）。
+- [x] **高速归档分类器**：压缩前按文件魔数与扩展名识别低可压性媒体/已压缩文件并自动采用 `Store/Copy` 写入。
+- [x] **打包过滤规则与代码页增强**：内置系统垃圾过滤（`.DS_Store`、`__MACOSX`、`Thumbs.db`、`desktop.ini`）、Glob 排除与 `.gitignore` 规则；支持单包代码页手动覆盖预览与自动检测置信度排序。
+- [x] **结构安全加固**：新增 Zip Bomb 膨胀比/总字节配额拦截（含 C++ `FileOutStream::Write` 实写字节硬上限与 `u64` 饱和加法防护）、符号链接/硬链接目录逃逸拦截、RAII 安全临时文件清理器。
+- [x] **跨格式纠错与损坏抢救**：纯 Rust 实现标准 `.par2`（Reed-Solomon）恢复卷生成、校验与重建；实现损坏 ZIP（Local File Header / EOCD 扫描）抢救重建，并提供 7z 头部签名、CRC 与截断状态只读诊断（受损 7z 重建依托 `.par2` 恢复卷）。
+- [x] **密码本 Schema v2、2FA 与密码恢复器**：
+  - 密码本补充 `uuid`、`updated_at`、`deleted` 软删除墓碑字段与双向确定性合并引擎；Core 已实现 `LocalFolderSyncTransport` 与 `WebDavSyncConfig` / `KeyringProvider` 抽象（具体 HTTP WebDAV 客户端与各平台 OS 原生 Keyring 适配器于阶段 3–5 落地）。
+  - 2FA 密钥文件加密：基于 `HKDF-SHA256(password, SHA-256(keyfile))` 确定性派生标准 7z/ZIP 兼容密码（零厂商锁定，公开指纹经域分离单向派生）。
+  - 密码恢复器：复用纯内存并发试密引擎，支持流式字典与变换规则、掩码暴力恢复、并发限流与断点续跑。
+- [x] **内存预览核心、多算法哈希与批量任务**：
+  - 裁剪纯 Rust 图片解码（JPG/PNG/WEBP/GIF/BMP 缩略图与原图解码）+ 文本/代码/Hex 内存预览。
+  - 流式多算法哈希校验（CRC32/64、MD5、SHA-1/256/512、BLAKE2b/BLAKE3）与校验文件生成/比对。
+  - 统一 `TaskSpec` 任务模型、预设模板（Presets）、批量格式转换（如批量转 7z-zstd）与 CLI 命令导出。
+
+---
+
+### 阶段 3：桌面端旗舰 UI（`crates/sealbox-desktop`）
+> **完成标准**：单二进制原生启动 `< 250 ms`、静默内存 `15–35 MB`，覆盖阶段 2 全部能力。
+
+- [ ] **主工作台**：清爽单栏 + 多标签页（同窗多包切换）+ 可折叠目录树 + 十万级虚拟滚动多列排序表格 + 实时过滤搜索。
+- [ ] **包内预览与连续看图**：空格键 Quick Look 预览（文本/代码/Hex）；包内缩略图视图与连续翻页看图器（异步解码、LRU 缓存、缩放/旋转/键盘切图）；冷门格式安全临时提取交系统默认应用打开。
+- [ ] **原位编辑与快速拖放**：包内新建目录/增删/重命名/拖入添加；可选 Keka 式迷你拖放悬浮窗；Windows 窗口拖出实现 OLE `IStream` 快速拖放（跳过 `%TEMP%` 临时目录）。
+- [ ] **密码本与工具面板**：接入 OS 凭据无感解锁、自动试密反馈、密码恢复进度面板、PAR2 恢复向导、批量转换与哈希校验弹窗、任务队列与暗色/浅色主题。
+
+---
+
+### 阶段 4：桌面系统深度集成与分发（`platform/`）
+- [ ] **Windows（`platform/windows-shell/`）**：独立轻量 C++ `IExplorerCommand` DLL（`< 100 KB`），支持 Windows 11 原生现代右键菜单与 Windows 10 经典菜单（智能解压、解压到当前目录、解压到同名目录、按预设压缩、打开）；文件关联与便携版 ZIP / MSIX / 安装包。
+- [ ] **macOS（`platform/macos/`）**：Finder 右键快捷操作、Dock 拖放、Keychain 托管、Universal `.dmg`（arm64 + x64）签名公证与 Homebrew Cask。
+- [ ] **Linux（`platform/linux/`）**：Dolphin / Nautilus / Thunar 右键动作、Secret Service 托管、AppImage + Flatpak 分发。
+
+---
+
+### 阶段 5：Android 原生客户端与跨端闭环（`android/` & `crates/sealbox-ffi`）
+- [ ] 完善 `sealbox-ffi` UniFFI 接口导出（虚拟树分页、内存预览、并发试密、密码本合并同步、任务取消与进度回调）。
+- [ ] Android Kotlin 原生客户端：NDK 编译 `lib7z.so`（严格维持 `full`/`foss` 双轨）、SAF `ParcelFileDescriptor` 零拷贝直通 `sb_archive_open_fd`、前台服务后台解压与通知栏进度、移动端包内连续看图、Android Biometric 生物识别解锁密码本与跨端加密同步。
