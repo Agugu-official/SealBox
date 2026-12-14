@@ -13,7 +13,7 @@
 
 | 层级 | 技术选型 | 说明 |
 | :--- | :--- | :--- |
-| 归档引擎适配层 | **极薄 C++17 (CMake + bit7z + 7-Zip)** | 导出纯 C ABI (`sealbox_7z.h`)，支持 Win32/POSIX `fd` 直连流 I/O |
+| 归档引擎适配层 | **极薄 C++17 (CMake + 7-Zip-zstd 原生 COM 封装)** | 导出纯 C ABI (`sealbox_7z.h`)，动态发现全格式与签名，支持 Win32/POSIX `fd` 直连流 I/O，可随时切换官方 7-Zip |
 | 核心业务层 | **Rust (`sealbox-core`)** | 并发试密调度、加密密码本、智能排序、虚拟目录树、乱码修复、Zip-Slip 防御 |
 | 命令行 & 压测 | **Rust (`sealbox-cli`)** | 自动化基准测试、脚本调用与桌面右键菜单轻量入口 |
 | 桌面端 UI (Win / macOS / Linux) | **Rust + Slint (`sealbox-desktop`)** | 编译进同一原生二进制，零 FFI 开销、极低内存占用 |
@@ -40,6 +40,6 @@ SealBox/
 ## 当前进度
 
 - [x] **阶段 0**：Monorepo 骨架、Rust Workspace、纯 C ABI 边界、基础 CI
-- [ ] **阶段 1**：接入原生 `7z` / `bit7z` 引擎、SQLCipher 密码本与 `sealbox-cli` 压测
+- [x] **阶段 1**：原生 `7-Zip-zstd` COM 引擎（浏览 / 解压 / 压缩 / 纯内存并发试密）、Argon2id + AES-256-GCM 本地加密密码本、`sealbox-cli` 与全链路端到端测试
 - [ ] **阶段 2**：桌面端 Slint MVP（归档浏览 + 智能试密 + 密码本）与 Windows 右键菜单
 - [ ] **阶段 3**：Android Kotlin 原生客户端（UniFFI + NDK `7z.so` + SAF `fd` 直通）

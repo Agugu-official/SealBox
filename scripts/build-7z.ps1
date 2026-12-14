@@ -1,0 +1,72 @@
+param(
+    [ValidateSet("zstd", "official")]
+    [string]$Upstream = "zstd",
+    [string]$Tag = "v26.05-v1.5.7-R1",
+    [ValidateSet("x64", "arm64")]
+    [string]$Arch = "x64",
+    [switch]$BuildCliTool
+)
+
+$ErrorActionPreference = "Stop"
+
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$vendorDir = Join-Path $repoRoot "vendor\7zip"
+$outDir = Join-Path $repoRoot "build\native\win-$Arch"
+
+if (-not (Test-Path $vendorDir)) {
+    if ($Upstream -eq "zstd") {
+        Write-Host "Cloning mcmilk/7-Zip-zstd ($Tag)..."
+        git clone --depth 1 --branch $Tag https://github.com/mcmilk/7-Zip-zstd.git $vendorDir
+    } else {
+        Write-Host "Cloning official 7-Zip mirror (ip7z/7zip)..."
+        git clone --depth 1 https://github.com/ip7z/7zip.git $vendorDir
+    }
+    if ($LASTEXITCODE -ne 0) { throw "Failed to clone 7-Zip source" }
+}
+
+$vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+if (-not (Test-Path $vswhere)) {
+    throw "vswhere.exe not found. Please install Visual Studio with Desktop development with C++."
+}
+
+$vsPath = (& $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)
+if (-not $vsPath) {
+    throw "Visual Studio C++ tools not found."
+}
+
+$vcvars = if ($Arch -eq "x64") {
+    Join-Path $vsPath "VC\Auxiliary\Build\vcvars64.bat"
+} else {
+    Join-Path $vsPath "VC\Auxiliary\Build\vcvarsamd64_arm64.bat"
+}
+
+New-Item -ItemType Directory -Force -Path $outDir | Out-Null
+
+$bundleDir = Join-Path $vendorDir "CPP\7zip\Bundles\Format7zF"
+Write-Host "Building native 7z.dll ($Upstream / $Arch) via nmake..."
+
+$cmd = "call `"$vcvars`" >nul && cd /d `"$bundleDir`" && nmake /NOLOGO PLATFORM=$Arch MY_STATIC_LINK=1"
+cmd.exe /c $cmd
+if ($LASTEXITCODE -ne 0) { throw "nmake failed for Format7zF" }
+
+$builtDll = Join-Path $bundleDir "$Arch\7z.dll"
+if (-not (Test-Path $builtDll)) {
+    throw "Expected 7z.dll not found at $builtDll"
+}
+
+Copy-Item $builtDll (Join-Path $outDir "7z.dll") -Force
+$sizeMb = [math]::Round((Get-Item (Join-Path $outDir "7z.dll")).Length / 1MB, 2)
+Write-Host "Built: $(Join-Path $outDir '7z.dll') ($sizeMb MB)"
+
+if ($BuildCliTool) {
+    $cliDir = Join-Path $vendorDir "CPP\7zip\UI\Console"
+    Write-Host "Building helper 7z.exe for test archive generation..."
+    $cliCmd = "call `"$vcvars`" >nul && cd /d `"$cliDir`" && nmake /NOLOGO PLATFORM=$Arch MY_STATIC_LINK=1"
+    cmd.exe /c $cliCmd
+    if ($LASTEXITCODE -ne 0) { throw "nmake failed for UI\Console" }
+    $builtExe = Join-Path $cliDir "$Arch\7z.exe"
+    if (Test-Path $builtExe) {
+        Copy-Item $builtExe (Join-Path $outDir "7z.exe") -Force
+        Write-Host "Built helper: $(Join-Path $outDir '7z.exe')"
+    }
+}

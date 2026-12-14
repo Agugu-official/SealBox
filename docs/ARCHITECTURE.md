@@ -3,8 +3,9 @@
 ## 1. 分层原则
 
 1. **引擎边界纯 C ABI（`engine/sealbox-engine-7z/include/sealbox_7z.h`）**
+   - 直接薄封装 7-Zip v23+ 原生 COM 虚表接口（不绑死第三方高层枚举），启动时通过 `GetNumberOfFormats` + `GetHandlerProperty2` 动态发现所有格式、扩展名与魔数签名；天然支持 `mcmilk/7-Zip-zstd` 的 Zstd / Brotli / LZ4 / LZ5 / Lizard / Fast-LZMA2，也可零代码改动切回官方 7-Zip。
    - 任何 C++ 异常严禁跨越 FFI 边界，必须在边界统一转换为 `SbStatus` 错误码。
-   - 严禁在热路径使用 `std::iostream` 或整包读入内存；桌面走 Win32/POSIX 底层流，Android 通过 `sb_archive_open_fd` 直连 SAF `ParcelFileDescriptor`。
+   - 严禁在热路径使用 `std::iostream` 或整包读入内存；桌面走 Win32 `HANDLE` / POSIX 底层流，Android 通过 `sb_archive_open_fd` 直连 SAF `ParcelFileDescriptor`。
 2. **Core 持有全部重状态（`crates/sealbox-core`）**
    - 十万级压缩包条目索引通过 `VirtualTree` 驻留 Rust 堆内存，桌面 Slint 与 Android Kotlin 仅按可视窗口分页读取，避免跨语言拷贝大数组。
    - 敏感密码一律封装在 `SecretPassword`（`ZeroizeOnDrop`）中，防止内存残留和误打印日志。

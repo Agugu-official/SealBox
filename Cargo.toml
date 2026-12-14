@@ -15,11 +15,13 @@ rust-version = "1.85"
 license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
+sealbox-7z-sys = { path = "crates/sealbox-7z-sys", features = ["native-engine"] }
 sealbox-core = { path = "crates/sealbox-core" }
 
 # Core & utilities
 thiserror = "2.0.21"
 serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 rayon = "1.12.0"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 
@@ -27,8 +29,11 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 chardetng = "1.0.0"
 encoding_rs = "0.8.44"
 
-# Security
+# Security & encrypted local vault (pure Rust crypto + bundled SQLite, zero OpenSSL bloat)
 zeroize = { version = "1.9.2", features = ["derive"] }
+argon2 = "0.5.3"
+aes-gcm = "0.10.3"
+rusqlite = { version = "0.44.0", features = ["bundled"] }
 
 # CLI, FFI & Desktop UI
 clap = { version = "4.6.10", features = ["derive"] }

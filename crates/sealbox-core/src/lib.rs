@@ -10,7 +10,10 @@ pub mod error;
 pub mod password;
 pub mod prober;
 pub mod security;
+#[cfg(feature = "native-7z")]
+pub mod sevenzip;
 pub mod tree;
+pub mod vault;
 pub mod view_state;
 
 pub use error::{Result, SealBoxError};

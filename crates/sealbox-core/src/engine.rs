@@ -1,6 +1,11 @@
+use std::path::Path;
+
 use crate::{
     Result,
-    archive::{ArchiveEntry, ArchiveSummary, CancelToken, ExtractOptions, ProgressEvent},
+    archive::{
+        ArchiveEntry, ArchiveSummary, CancelToken, CompressItem, CompressOptions, ExtractOptions,
+        ProgressEvent,
+    },
 };
 
 /// Source abstraction allowing desktop path access and Android SAF raw file descriptor (`fd`) pass-through.
@@ -44,6 +49,16 @@ pub trait ArchiveEngine: Send + Sync {
         source: &ArchiveSource,
         password: Option<&str>,
         options: &ExtractOptions,
+        cancel: &CancelToken,
+        on_progress: &(dyn Fn(ProgressEvent) + Send + Sync),
+    ) -> Result<()>;
+
+    /// Create a new archive on disk with progress reporting and cooperative cancellation.
+    fn compress(
+        &self,
+        output_archive: &Path,
+        items: &[CompressItem],
+        options: &CompressOptions,
         cancel: &CancelToken,
         on_progress: &(dyn Fn(ProgressEvent) + Send + Sync),
     ) -> Result<()>;

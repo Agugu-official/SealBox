@@ -26,6 +26,16 @@ typedef enum SbStatus {
     SB_INTERNAL_ERROR = 99
 } SbStatus;
 
+typedef struct SbArchiveSummary {
+    char format_name[32];
+    uint32_t entry_count;
+    uint64_t total_uncompressed_size;
+    uint64_t total_packed_size;
+    uint8_t has_encrypted_headers;
+    uint8_t has_encrypted_entries;
+    uint8_t is_solid;
+} SbArchiveSummary;
+
 typedef struct SbEntryInfo {
     uint32_t index;
     const char* path_utf8;
@@ -61,13 +71,20 @@ typedef int (*SbEntryVisitorFn)(
 uint32_t sb_engine_abi_version(void);
 
 /**
- * Loads the platform native 7-Zip shared library (`7z.dll` / `7z.so` / `7z.dylib`).
+ * Loads the platform native 7-Zip / 7-Zip-zstd shared library (`7z.dll` / `7z.so` / `7z.dylib`)
+ * and dynamically discovers all supported archive formats and magic signatures.
  */
 int sb_engine_create(const char* sevenzip_lib_path_utf8, SbEngine** out_engine);
 void sb_engine_destroy(SbEngine* engine);
 
 /**
+ * Returns the number of archive formats dynamically discovered from the loaded 7-Zip library.
+ */
+uint32_t sb_engine_format_count(const SbEngine* engine);
+
+/**
  * Opens an archive by UTF-8 filesystem path (desktop & direct POSIX paths).
+ * Pass `password_utf8 = NULL` if no password is supplied.
  */
 int sb_archive_open_path(
     SbEngine* engine,
@@ -89,6 +106,11 @@ int sb_archive_open_fd(
 
 void sb_archive_close(SbArchive* archive);
 
+int sb_archive_get_summary(
+    SbArchive* archive,
+    SbArchiveSummary* out_summary
+);
+
 int sb_archive_list_entries(
     SbArchive* archive,
     SbEntryVisitorFn visitor,
@@ -97,8 +119,9 @@ int sb_archive_list_entries(
 
 /**
  * In-memory password verification (zero disk writes).
- * - target_entry_index < 0: verify encrypted archive header only.
- * - target_entry_index >= 0: decompress target entry into memory sink to verify password.
+ * - target_entry_index < 0: verify encrypted archive header (or first encrypted entry if headers are plain).
+ * - target_entry_index >= 0: decompress target entry into memory sink to verify password & CRC/MAC.
+ * Returns SB_OK if password is valid, SB_INVALID_PASSWORD if wrong, or another SbStatus on I/O/format error.
  */
 int sb_archive_test_password_mem(
     SbEngine* engine,
@@ -107,10 +130,49 @@ int sb_archive_test_password_mem(
     int64_t target_entry_index
 );
 
-int sb_archive_extract_all(
+typedef struct SbCompressItem {
+    const char* source_path_utf8;
+    const char* archive_path_utf8;
+    uint64_t size;
+    int64_t modified_unix_secs;
+    uint32_t attrib;
+    uint8_t is_dir;
+} SbCompressItem;
+
+typedef struct SbCompressOptions {
+    const char* format_name_utf8;
+    const char* method_utf8;
+    const char* password_utf8;
+    uint32_t level;
+    uint32_t threads;
+    uint8_t encrypt_headers;
+    uint8_t solid;
+} SbCompressOptions;
+
+/**
+ * Extracts all entries (or `selected_indices` if `selected_count > 0`) into `output_dir_utf8`.
+ */
+int sb_archive_extract(
     SbArchive* archive,
     const char* output_dir_utf8,
+    const uint32_t* selected_indices,
+    uint32_t selected_count,
     uint32_t threads,
+    SbProgressFn progress_cb,
+    void* user_data
+);
+
+/**
+ * Creates a new archive at `output_archive_path_utf8` using native 7-Zip / 7-Zip-zstd `IOutArchive`.
+ * Supports standard formats ("7z", "zip", "tar", "gzip", "xz", "bzip2") and 7-Zip-zstd codecs
+ * ("LZMA2", "FLZMA2", "zstd", "brotli", "lz4", "lz5", "lizard", "Deflate", "Store").
+ */
+int sb_archive_compress(
+    SbEngine* engine,
+    const char* output_archive_path_utf8,
+    const SbCompressItem* items,
+    uint32_t item_count,
+    const SbCompressOptions* options,
     SbProgressFn progress_cb,
     void* user_data
 );
