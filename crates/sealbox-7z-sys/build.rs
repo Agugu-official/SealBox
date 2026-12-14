@@ -12,7 +12,15 @@ fn main() {
             .build();
         println!("cargo:rustc-link-search=native={}/lib", dst.display());
         println!("cargo:rustc-link-lib=static=sealbox_engine_7z");
-        #[cfg(target_os = "windows")]
-        println!("cargo:rustc-link-lib=oleaut32");
+        match std::env::var("CARGO_CFG_TARGET_OS").as_deref() {
+            Ok("windows") => println!("cargo:rustc-link-lib=oleaut32"),
+            Ok("macos") | Ok("ios") => println!("cargo:rustc-link-lib=c++"),
+            Ok("linux") => {
+                println!("cargo:rustc-link-lib=stdc++");
+                println!("cargo:rustc-link-lib=dl");
+            }
+            Ok("android") => println!("cargo:rustc-link-lib=c++_shared"),
+            _ => {}
+        }
     }
 }
