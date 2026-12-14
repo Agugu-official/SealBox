@@ -8,7 +8,7 @@
 extern "C" {
 #endif
 
-#define SEALBOX_7Z_ABI_VERSION 1u
+#define SEALBOX_7Z_ABI_VERSION 3u
 
 typedef struct SbEngine SbEngine;
 typedef struct SbArchive SbArchive;
@@ -23,6 +23,9 @@ typedef enum SbStatus {
     SB_CANCELLED = 6,
     SB_IO_ERROR = 7,
     SB_ENGINE_NOT_LOADED = 8,
+    SB_LIMIT_EXCEEDED = 9,
+    SB_CORRUPT_ARCHIVE = 10,
+    SB_UNSAFE_PATH = 11,
     SB_INTERNAL_ERROR = 99
 } SbStatus;
 
@@ -46,6 +49,7 @@ typedef struct SbEntryInfo {
     uint32_t crc32;
     uint8_t is_dir;
     uint8_t is_encrypted;
+    uint8_t is_symlink;
 } SbEntryInfo;
 
 /**
@@ -66,6 +70,16 @@ typedef int (*SbProgressFn)(
 typedef int (*SbEntryVisitorFn)(
     void* user_data,
     const SbEntryInfo* entry
+);
+
+/**
+ * Memory write sink callback invoked during single-entry in-memory extraction.
+ * Return 0 to continue, non-zero to cancel immediately.
+ */
+typedef int (*SbMemWriteFn)(
+    void* user_data,
+    const uint8_t* data,
+    size_t len
 );
 
 uint32_t sb_engine_abi_version(void);
@@ -118,6 +132,42 @@ int sb_archive_list_entries(
 );
 
 /**
+ * Retrieves the archive-level UTF-8 comment (if any).
+ * Sets `*out_len` to the full UTF-8 byte length (0 if no comment).
+ * If `buf_utf8` is non-NULL and `buf_cap > 0`, writes up to `buf_cap - 1` bytes plus NUL terminator.
+ */
+int sb_archive_get_comment(
+    SbArchive* archive,
+    char* buf_utf8,
+    size_t buf_cap,
+    size_t* out_len
+);
+
+/**
+ * Streams a single archive entry directly into `write_cb` with zero disk writes.
+ * If `max_bytes > 0` and the entry exceeds `max_bytes`, aborts immediately and returns `SB_LIMIT_EXCEEDED`.
+ * If `write_cb` returns non-zero, returns `SB_CANCELLED`.
+ */
+int sb_archive_extract_entry_to_mem(
+    SbArchive* archive,
+    uint32_t entry_index,
+    uint64_t max_bytes,
+    SbMemWriteFn write_cb,
+    void* user_data
+);
+
+/**
+ * Verifies full archive integrity (CRC / MAC / stream decompression) with zero disk writes.
+ * Returns `SB_OK`, `SB_INVALID_PASSWORD`, `SB_PASSWORD_REQUIRED`, `SB_CORRUPT_ARCHIVE`, or `SB_CANCELLED`.
+ */
+int sb_archive_test_archive(
+    SbArchive* archive,
+    uint32_t threads,
+    SbProgressFn progress_cb,
+    void* user_data
+);
+
+/**
  * In-memory password verification (zero disk writes).
  * - target_entry_index < 0: verify encrypted archive header (or first encrypted entry if headers are plain).
  * - target_entry_index >= 0: decompress target entry into memory sink to verify password & CRC/MAC.
@@ -147,10 +197,48 @@ typedef struct SbCompressOptions {
     uint32_t threads;
     uint8_t encrypt_headers;
     uint8_t solid;
+    uint64_t dict_size_bytes;
+    uint32_t word_size;
+    uint64_t volume_size_bytes;
+    const char* zip_encryption_utf8;
+    const char* comment_utf8;
+    const char* sfx_stub_path_utf8;
 } SbCompressOptions;
+
+typedef enum SbUpdateOpKind {
+    SB_UPDATE_KEEP = 0,     /* copy existing entry unchanged (old_index) */
+    SB_UPDATE_RENAME = 1,   /* copy existing entry data with new archive_path_utf8 (old_index) */
+    SB_UPDATE_ADD = 2       /* add new file/dir from source_path_utf8 at archive_path_utf8 */
+} SbUpdateOpKind;
+
+typedef struct SbUpdateItem {
+    uint32_t op_kind;              /* SbUpdateOpKind */
+    uint32_t old_index;            /* valid for KEEP / RENAME */
+    const char* source_path_utf8;  /* valid for ADD */
+    const char* archive_path_utf8; /* valid for RENAME / ADD */
+    uint64_t size;                 /* valid for ADD */
+    int64_t modified_unix_secs;    /* valid for ADD */
+    uint32_t attrib;               /* valid for ADD */
+    uint8_t is_dir;                /* valid for ADD */
+} SbUpdateItem;
+
+typedef enum SbConflictPolicy {
+    SB_CONFLICT_OVERWRITE = 0,
+    SB_CONFLICT_SKIP = 1,
+    SB_CONFLICT_AUTO_RENAME = 2
+} SbConflictPolicy;
+
+#define SB_EXTRACT_PRESERVE_PATHS 1u
 
 /**
  * Extracts all entries (or `selected_indices` if `selected_count > 0`) into `output_dir_utf8`.
+ * If `max_output_bytes > 0`, enforces a hard cumulative uncompressed byte cap across all
+ * extracted files before bytes are written to disk, aborting immediately with
+ * `SB_LIMIT_EXCEEDED` if exceeded.
+ * `conflict_policy` selects `SbConflictPolicy` (`SB_CONFLICT_OVERWRITE`, `SB_CONFLICT_SKIP`,
+ * or `SB_CONFLICT_AUTO_RENAME`).
+ * `extract_flags` is a bitmask of `SB_EXTRACT_*` flags (set `SB_EXTRACT_PRESERVE_PATHS` to
+ * preserve archive directory hierarchy, or `0` to flatten files directly into `output_dir_utf8`).
  */
 int sb_archive_extract(
     SbArchive* archive,
@@ -158,6 +246,9 @@ int sb_archive_extract(
     const uint32_t* selected_indices,
     uint32_t selected_count,
     uint32_t threads,
+    uint64_t max_output_bytes,
+    uint32_t conflict_policy,
+    uint32_t extract_flags,
     SbProgressFn progress_cb,
     void* user_data
 );
@@ -171,6 +262,24 @@ int sb_archive_compress(
     SbEngine* engine,
     const char* output_archive_path_utf8,
     const SbCompressItem* items,
+    uint32_t item_count,
+    const SbCompressOptions* options,
+    SbProgressFn progress_cb,
+    void* user_data
+);
+
+/**
+ * Performs an incremental archive update (keep, rename, add, and delete by omission)
+ * via native 7-Zip `IOutArchive::UpdateItems` queried from the opened `IInArchive`.
+ * If `output_archive_path_utf8` refers to the same file as `existing_archive_path_utf8`,
+ * writes safely to a sibling temporary file and atomically replaces the target on success.
+ */
+int sb_archive_update(
+    SbEngine* engine,
+    const char* existing_archive_path_utf8,
+    const char* output_archive_path_utf8,
+    const char* existing_password_utf8,
+    const SbUpdateItem* items,
     uint32_t item_count,
     const SbCompressOptions* options,
     SbProgressFn progress_cb,

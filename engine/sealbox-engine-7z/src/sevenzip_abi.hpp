@@ -6,6 +6,7 @@
 
 #include <cstdint>
 #include <cstring>
+#include <limits>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -65,6 +66,8 @@ static constexpr HRESULT E_NOTIMPL = static_cast<HRESULT>(0x80004001);
 static constexpr HRESULT E_NOINTERFACE = static_cast<HRESULT>(0x80004002);
 static constexpr HRESULT E_ABORT = static_cast<HRESULT>(0x80004004);
 static constexpr HRESULT E_FAIL = static_cast<HRESULT>(0x80004005);
+static constexpr HRESULT E_OUTOFMEMORY = static_cast<HRESULT>(0x8007000E);
+static constexpr HRESULT E_INVALIDARG = static_cast<HRESULT>(0x80070057);
 static constexpr HRESULT STG_E_INVALIDFUNCTION = static_cast<HRESULT>(0x80030001);
 
 static constexpr VARIANT_BOOL VARIANT_TRUE = -1;
@@ -110,6 +113,12 @@ inline bool IsEqualGUID(const GUID& a, const GUID& b) {
 }
 
 inline BSTR sb_sys_alloc_string_len(const wchar_t* s, uint32_t len) {
+    static_assert(sizeof(size_t) >= sizeof(uint32_t), "size_t must be at least 32-bit");
+    constexpr size_t kMaxBytes = static_cast<size_t>((std::numeric_limits<uint32_t>::max)());
+    constexpr size_t kMaxBstrChars = ((kMaxBytes - sizeof(uint32_t)) / sizeof(wchar_t)) - 1;
+    if (static_cast<size_t>(len) > kMaxBstrChars) {
+        return nullptr;
+    }
     const size_t bytes = sizeof(uint32_t) + (static_cast<size_t>(len) + 1) * sizeof(wchar_t);
     auto* raw = static_cast<uint8_t*>(std::malloc(bytes));
     if (!raw) return nullptr;
@@ -186,6 +195,8 @@ inline constexpr GUID kIidICryptoGetTextPassword2 = make_7z_guid(0x05, 0x11);
 inline constexpr GUID kIidISetProperties = make_7z_guid(0x06, 0x03);
 inline constexpr GUID kIidIArchiveOpenCallback = make_7z_guid(0x06, 0x10);
 inline constexpr GUID kIidIArchiveExtractCallback = make_7z_guid(0x06, 0x20);
+inline constexpr GUID kIidIArchiveOpenVolumeCallback = make_7z_guid(0x06, 0x30);
+inline constexpr GUID kIidIInArchiveGetStream = make_7z_guid(0x06, 0x40);
 inline constexpr GUID kIidIInArchive = make_7z_guid(0x06, 0x60);
 inline constexpr GUID kIidIArchiveUpdateCallback = make_7z_guid(0x06, 0x80);
 inline constexpr GUID kIidIOutArchive = make_7z_guid(0x06, 0xA0);
@@ -201,16 +212,30 @@ namespace handler_prop {
 }
 
 namespace kpid {
+    constexpr PROPID kMainSubfile = 1;
     constexpr PROPID kPath = 3;
+    constexpr PROPID kName = 4;
     constexpr PROPID kIsDir = 6;
     constexpr PROPID kSize = 7;
     constexpr PROPID kPackSize = 8;
     constexpr PROPID kAttrib = 9;
+    constexpr PROPID kCTime = 10;
+    constexpr PROPID kATime = 11;
     constexpr PROPID kMTime = 12;
     constexpr PROPID kSolid = 13;
     constexpr PROPID kEncrypted = 15;
     constexpr PROPID kCRC = 19;
     constexpr PROPID kIsAnti = 21;
+    constexpr PROPID kComment = 28;
+    constexpr PROPID kIsVolume = 35;
+    constexpr PROPID kNumVolumes = 39;
+    constexpr PROPID kPosixAttrib = 53;
+    constexpr PROPID kSymLink = 54;
+    constexpr PROPID kError = 55;
+    constexpr PROPID kErrorFlags = 71;
+    constexpr PROPID kTotalPhySize = 79;
+    constexpr PROPID kHardLink = 90;
+    constexpr PROPID kReadOnly = 93;
 }
 
 namespace ask_mode {
@@ -271,6 +296,15 @@ struct IArchiveOpenCallback : public IUnknown {
     STDMETHOD(SetCompleted)(const uint64_t* files, const uint64_t* bytes) = 0;
 };
 
+struct IArchiveOpenVolumeCallback : public IUnknown {
+    STDMETHOD(GetProperty)(PROPID propID, PROPVARIANT* value) = 0;
+    STDMETHOD(GetStream)(const wchar_t* name, IInStream** inStream) = 0;
+};
+
+struct IInArchiveGetStream : public IUnknown {
+    STDMETHOD(GetStream)(uint32_t index, ISequentialInStream** stream) = 0;
+};
+
 struct IArchiveExtractCallback : public IProgress {
     STDMETHOD(GetStream)(uint32_t index, ISequentialOutStream** outStream, int32_t askExtractMode) = 0;
     STDMETHOD(PrepareOperation)(int32_t askExtractMode) = 0;
@@ -325,9 +359,9 @@ public:
     ComPtr(ComPtr&& other) noexcept : ptr_(other.ptr_) { other.ptr_ = nullptr; }
     ComPtr& operator=(ComPtr&& other) noexcept {
         if (this != &other) {
-            reset();
-            ptr_ = other.ptr_;
+            T* new_ptr = other.ptr_;
             other.ptr_ = nullptr;
+            reset(new_ptr);
         }
         return *this;
     }
@@ -339,8 +373,9 @@ public:
     explicit operator bool() const { return ptr_ != nullptr; }
 
     void reset(T* p = nullptr) {
-        if (ptr_) ptr_->Release();
+        T* old = ptr_;
         ptr_ = p;
+        if (old) old->Release();
     }
 
 private:

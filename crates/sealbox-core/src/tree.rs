@@ -138,6 +138,7 @@ mod tests {
                 modified_unix_secs: None,
                 crc32: None,
                 is_encrypted: false,
+                is_symlink: false,
             },
             ArchiveEntry {
                 index: 1,
@@ -148,6 +149,7 @@ mod tests {
                 modified_unix_secs: None,
                 crc32: None,
                 is_encrypted: true,
+                is_symlink: false,
             },
         ];
 

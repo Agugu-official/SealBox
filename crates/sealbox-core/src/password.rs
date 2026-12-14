@@ -1,7 +1,8 @@
 use serde::{Deserialize, Serialize};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use std::io::{self, BufRead};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-use crate::Result;
+use crate::{Result, SealBoxError};
 
 /// Wrapper for sensitive passwords that automatically wipes memory on drop.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
@@ -10,6 +11,29 @@ pub struct SecretPassword(String);
 impl SecretPassword {
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
+    }
+
+    /// Reads a single password line from `reader` into a zeroizing buffer, stripping trailing
+    /// CR/LF line endings in place so even mid-read UTF-8/I/O errors never leave plaintext behind.
+    pub fn read_line_from<R: BufRead>(mut reader: R, label: &str) -> Result<Self> {
+        let mut raw_line = Zeroizing::new(String::new());
+        let bytes_read = reader.read_line(&mut raw_line)?;
+        if bytes_read == 0 {
+            return Err(SealBoxError::Io(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                format!("no {label} provided on stdin"),
+            )));
+        }
+        while raw_line.ends_with(['\r', '\n']) {
+            raw_line.pop();
+        }
+        if raw_line.is_empty() {
+            return Err(SealBoxError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("empty {label} read from stdin"),
+            )));
+        }
+        Ok(Self(std::mem::take(&mut *raw_line)))
     }
 
     pub fn expose(&self) -> &str {
@@ -83,7 +107,7 @@ pub fn score_candidate(record: &PasswordRecord, ctx: &RankingContext) -> f64 {
     manual_term + rate_term + recency_term + tag_bonus
 }
 
-/// Abstract encrypted password vault repository (SQLCipher implementation planned in Stage 1).
+/// Abstract encrypted password vault repository (implemented by SqlitePasswordVault using rusqlite(bundled) + Argon2id + AES-256-GCM).
 pub trait PasswordVault: Send + Sync {
     fn list_records(&self) -> Result<Vec<PasswordRecord>>;
     fn get_secret(&self, id: i64) -> Result<SecretPassword>;

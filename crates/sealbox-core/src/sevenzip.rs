@@ -1,15 +1,49 @@
+use std::collections::HashSet;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use sealbox_7z_sys as ffi;
+use zeroize::Zeroize;
+
+/// NUL-terminated UTF-8 buffer for passing sensitive passwords across FFI that
+/// deterministically wipes its backing allocation on drop.
+struct ZeroizingCString {
+    buf: Vec<u8>,
+}
+
+impl ZeroizingCString {
+    fn new(s: &str) -> std::result::Result<Self, ()> {
+        if s.as_bytes().contains(&0) {
+            return Err(());
+        }
+        let mut buf = Vec::with_capacity(s.len() + 1);
+        buf.extend_from_slice(s.as_bytes());
+        buf.push(0);
+        Ok(Self { buf })
+    }
+
+    fn as_ptr(&self) -> *const c_char {
+        self.buf.as_ptr().cast::<c_char>()
+    }
+}
+
+impl Drop for ZeroizingCString {
+    fn drop(&mut self) {
+        self.buf.zeroize();
+    }
+}
 
 use crate::{
     Result, SealBoxError,
     archive::{
         ArchiveEntry, ArchiveFormat, ArchiveSummary, CancelToken, CompressItem, CompressOptions,
-        ExtractOptions, ProgressEvent,
+        ConflictPolicy, ExtractOptions, ProgressEvent, UpdateOperation,
     },
     engine::{ArchiveEngine, ArchiveSource},
 };
@@ -49,6 +83,17 @@ pub struct SevenZipEngine {
 impl SevenZipEngine {
     /// Loads a specific `7z.dll` / `7z.so` / `7z.dylib` library path.
     pub fn load(lib_path: impl AsRef<Path>) -> Result<Self> {
+        let actual_abi = unsafe { ffi::sb_engine_abi_version() };
+        if actual_abi != ffi::SEALBOX_7Z_ABI_VERSION {
+            return Err(SealBoxError::Engine {
+                code: ffi::SbStatus::InternalError as i32,
+                message: format!(
+                    "sealbox-engine-7z ABI mismatch: expected v{}, got v{actual_abi}",
+                    ffi::SEALBOX_7Z_ABI_VERSION
+                ),
+            });
+        }
+
         let path_buf = lib_path.as_ref().to_path_buf();
         let path_str = path_buf
             .to_str()
@@ -98,13 +143,29 @@ impl SevenZipEngine {
         }
 
         if let Ok(cwd) = std::env::current_dir() {
-            #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-            candidates.push(cwd.join("build/native/win-x64/7z.dll"));
-            #[cfg(all(target_os = "windows", target_arch = "aarch64"))]
-            candidates.push(cwd.join("build/native/win-arm64/7z.dll"));
+            if let Some(subdir) = workspace_native_subdir() {
+                for name in lib_names {
+                    candidates.push(cwd.join(subdir).join(name));
+                }
+            }
             for name in lib_names {
                 candidates.push(cwd.join(name));
             }
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            candidates.push(PathBuf::from("/opt/homebrew/lib/7zip/7z.so"));
+            candidates.push(PathBuf::from("/opt/homebrew/lib/7zip/7z.dylib"));
+            candidates.push(PathBuf::from("/usr/local/lib/7zip/7z.so"));
+            candidates.push(PathBuf::from("/usr/local/lib/7zip/7z.dylib"));
+            candidates.push(PathBuf::from("/usr/lib/7zip/7z.so"));
+        }
+
+        #[cfg(all(unix, not(target_os = "macos")))]
+        {
+            candidates.push(PathBuf::from("/usr/lib/7zip/7z.so"));
+            candidates.push(PathBuf::from("/usr/local/lib/7zip/7z.so"));
         }
 
         for candidate in &candidates {
@@ -129,9 +190,9 @@ impl SevenZipEngine {
 
     fn open_raw(&self, source: &ArchiveSource, password: Option<&str>) -> Result<RawArchiveHandle> {
         let c_pwd = match password {
-            Some(p) if !p.is_empty() => Some(CString::new(p).map_err(|_| {
-                SealBoxError::InvalidPassword
-            })?),
+            Some(p) if !p.is_empty() => {
+                Some(ZeroizingCString::new(p).map_err(|_| SealBoxError::InvalidPassword)?)
+            }
             _ => None,
         };
         let pwd_ptr = c_pwd.as_ref().map_or(ptr::null(), |s| s.as_ptr());
@@ -213,52 +274,7 @@ impl ArchiveEngine for SevenZipEngine {
         password: Option<&str>,
     ) -> Result<Vec<ArchiveEntry>> {
         let arc = self.open_raw(source, password)?;
-        let mut entries: Vec<ArchiveEntry> = Vec::new();
-
-        unsafe extern "C" fn visit(
-            user_data: *mut c_void,
-            entry: *const ffi::SbEntryInfo,
-        ) -> c_int {
-            if user_data.is_null() || entry.is_null() {
-                return 1;
-            }
-            let out = unsafe { &mut *(user_data as *mut Vec<ArchiveEntry>) };
-            let e = unsafe { &*entry };
-            let path = if !e.path_utf8.is_null() && e.path_len > 0 {
-                let bytes = unsafe {
-                    std::slice::from_raw_parts(e.path_utf8 as *const u8, e.path_len)
-                };
-                String::from_utf8_lossy(bytes).into_owned()
-            } else {
-                String::new()
-            };
-
-            out.push(ArchiveEntry {
-                index: e.index,
-                path,
-                is_dir: e.is_dir != 0,
-                size: e.size,
-                packed_size: e.packed_size,
-                modified_unix_secs: if e.modified_unix_secs > 0 {
-                    Some(e.modified_unix_secs)
-                } else {
-                    None
-                },
-                crc32: if e.crc32 != 0 { Some(e.crc32) } else { None },
-                is_encrypted: e.is_encrypted != 0,
-            });
-            0
-        }
-
-        let code = unsafe {
-            ffi::sb_archive_list_entries(
-                arc.0.as_ptr(),
-                Some(visit),
-                (&mut entries as *mut Vec<ArchiveEntry>).cast::<c_void>(),
-            )
-        };
-        map_status(code, "list_entries")?;
-        Ok(entries)
+        list_entries_from_raw(&arc)
     }
 
     fn test_password(
@@ -272,18 +288,19 @@ impl ArchiveEngine for SevenZipEngine {
             return Err(SealBoxError::Cancelled);
         }
 
+        #[allow(clippy::infallible_destructuring_match)]
         let path = match source {
             ArchiveSource::Path(p) => p,
             #[cfg(unix)]
             ArchiveSource::FileDescriptor { .. } => {
                 return Err(SealBoxError::UnsupportedFormat(
-                    "fd-based probing planned in Stage 3".into(),
+                    "fd-based probing planned in Stage 5".into(),
                 ));
             }
         };
 
         let c_path = CString::new(path.as_str()).map_err(|_| SealBoxError::NotFound(path.clone()))?;
-        let c_pwd = CString::new(password).map_err(|_| SealBoxError::InvalidPassword)?;
+        let c_pwd = ZeroizingCString::new(password).map_err(|_| SealBoxError::InvalidPassword)?;
         let idx = target_entry_index.map_or(-1i64, i64::from);
 
         let code = unsafe {
@@ -321,52 +338,57 @@ impl ArchiveEngine for SevenZipEngine {
         let c_out = CString::new(options.output_dir.as_str())
             .map_err(|_| SealBoxError::UnsafePath(options.output_dir.clone()))?;
 
-        struct CallbackCtx<'a> {
-            cancel: &'a CancelToken,
-            on_progress: &'a (dyn Fn(ProgressEvent) + Send + Sync),
-        }
-
-        unsafe extern "C" fn on_c_progress(
-            user_data: *mut c_void,
-            completed_bytes: u64,
-            total_bytes: u64,
-            current_entry_utf8: *const c_char,
-        ) -> c_int {
-            if user_data.is_null() {
-                return 0;
-            }
-            let ctx = unsafe { &*(user_data as *const CallbackCtx<'_>) };
-            if ctx.cancel.is_cancelled() {
-                return 1;
-            }
-            let entry = if !current_entry_utf8.is_null() {
-                unsafe { CStr::from_ptr(current_entry_utf8) }
-                    .to_string_lossy()
-                    .into_owned()
+        let zero_byte_cap = options.max_total_uncompressed_bytes == Some(0);
+        if options.preserve_paths || zero_byte_cap {
+            let entries = list_entries_from_raw(&arc)?;
+            let selected_filter: Option<HashSet<u32>> = if options.selected_indices.is_empty() {
+                None
             } else {
-                String::new()
+                Some(options.selected_indices.iter().copied().collect())
             };
-            (ctx.on_progress)(ProgressEvent {
-                completed_bytes,
-                total_bytes,
-                current_entry: entry,
-            });
-            if ctx.cancel.is_cancelled() { 1 } else { 0 }
+            let checked_entries: Vec<ArchiveEntry> = match selected_filter.as_ref() {
+                Some(set) => entries
+                    .into_iter()
+                    .filter(|e| set.contains(&e.index))
+                    .collect(),
+                None => entries,
+            };
+
+            if options.preserve_paths {
+                for collision in crate::security::detect_path_collisions(&checked_entries) {
+                    if collision.kind == crate::security::PathCollisionKind::FileDirConflict {
+                        return Err(SealBoxError::UnsafePath(format!(
+                            "file-directory path collision between '{}' and '{}'",
+                            collision.first_path, collision.second_path
+                        )));
+                    }
+                }
+            }
+
+            if zero_byte_cap && checked_entries.iter().any(|e| !e.is_dir && e.size > 0) {
+                return Err(SealBoxError::LimitExceeded(
+                    "extracted bytes exceeded max_total_uncompressed_bytes (0)".into(),
+                ));
+            }
         }
 
-        let ctx = CallbackCtx {
-            cancel,
-            on_progress,
-        };
+        let max_output_bytes = options.max_total_uncompressed_bytes.unwrap_or(0);
+        let ctx = ProgressCallbackCtx::new(cancel, on_progress, zero_byte_cap);
 
         let (sel_ptr, sel_len) = if options.selected_indices.is_empty() {
             (ptr::null(), 0u32)
         } else {
-            (
-                options.selected_indices.as_ptr(),
-                options.selected_indices.len() as u32,
-            )
+            let count = u32::try_from(options.selected_indices.len()).map_err(|_| {
+                SealBoxError::Engine {
+                    code: ffi::SbStatus::InvalidArg as i32,
+                    message: "selected_indices length exceeds u32::MAX".into(),
+                }
+            })?;
+            (options.selected_indices.as_ptr(), count)
         };
+
+        let conflict_policy = map_conflict_policy(options.conflict_policy);
+        let extract_flags = map_extract_flags(options.preserve_paths);
 
         let code = unsafe {
             ffi::sb_archive_extract(
@@ -375,10 +397,18 @@ impl ArchiveEngine for SevenZipEngine {
                 sel_ptr,
                 sel_len,
                 options.threads,
+                max_output_bytes,
+                conflict_policy,
+                extract_flags,
                 Some(on_c_progress),
-                (&ctx as *const CallbackCtx<'_>) as *mut c_void,
+                (&ctx as *const ProgressCallbackCtx<'_>) as *mut c_void,
             )
         };
+        if ctx.zero_cap_exceeded.load(Ordering::Acquire) {
+            return Err(SealBoxError::LimitExceeded(
+                "extracted bytes exceeded max_total_uncompressed_bytes (0)".into(),
+            ));
+        }
         map_status(code, &options.output_dir)
     }
 
@@ -394,27 +424,10 @@ impl ArchiveEngine for SevenZipEngine {
             return Err(SealBoxError::Cancelled);
         }
 
-        let fmt_name = options
-            .format
-            .to_7z_name()
-            .ok_or_else(|| SealBoxError::UnsupportedFormat(format!("{:?}", options.format)))?;
-        let c_fmt = CString::new(fmt_name)
-            .map_err(|_| SealBoxError::UnsupportedFormat(fmt_name.to_string()))?;
+        crate::security::reject_if_symlink_or_reparse(output_archive)?;
 
-        let c_method = match options.method.to_7z_method(&options.format) {
-            Some(m) => Some(
-                CString::new(m)
-                    .map_err(|_| SealBoxError::UnsupportedFormat(m.to_string()))?,
-            ),
-            None => None,
-        };
-
-        let c_pwd = match options.password.as_deref() {
-            Some(p) if !p.is_empty() => {
-                Some(CString::new(p).map_err(|_| SealBoxError::InvalidPassword)?)
-            }
-            _ => None,
-        };
+        let owned_opts = OwnedCompressOptions::from_options(options, true)?;
+        let ffi_opts = owned_opts.as_ffi();
 
         let out_str = output_archive
             .to_str()
@@ -449,66 +462,584 @@ impl ArchiveEngine for SevenZipEngine {
             })
             .collect();
 
-        let ffi_opts = ffi::SbCompressOptions {
-            format_name_utf8: c_fmt.as_ptr(),
-            method_utf8: c_method.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
-            password_utf8: c_pwd.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
-            level: options.level.unwrap_or(u32::MAX),
-            threads: options.threads,
-            encrypt_headers: u8::from(options.encrypt_headers),
-            solid: u8::from(options.solid),
+        let ctx = ProgressCallbackCtx::new(cancel, on_progress, false);
+
+        let items_ptr = if ffi_items.is_empty() {
+            ptr::null()
+        } else {
+            ffi_items.as_ptr()
         };
 
-        struct CallbackCtx<'a> {
-            cancel: &'a CancelToken,
-            on_progress: &'a (dyn Fn(ProgressEvent) + Send + Sync),
-        }
-
-        unsafe extern "C" fn on_c_progress(
-            user_data: *mut c_void,
-            completed_bytes: u64,
-            total_bytes: u64,
-            current_entry_utf8: *const c_char,
-        ) -> c_int {
-            if user_data.is_null() {
-                return 0;
-            }
-            let ctx = unsafe { &*(user_data as *const CallbackCtx<'_>) };
-            if ctx.cancel.is_cancelled() {
-                return 1;
-            }
-            let entry = if !current_entry_utf8.is_null() {
-                unsafe { CStr::from_ptr(current_entry_utf8) }
-                    .to_string_lossy()
-                    .into_owned()
-            } else {
-                String::new()
-            };
-            (ctx.on_progress)(ProgressEvent {
-                completed_bytes,
-                total_bytes,
-                current_entry: entry,
-            });
-            if ctx.cancel.is_cancelled() { 1 } else { 0 }
-        }
-
-        let ctx = CallbackCtx {
-            cancel,
-            on_progress,
-        };
+        let item_count = u32::try_from(ffi_items.len()).map_err(|_| SealBoxError::Engine {
+            code: ffi::SbStatus::InvalidArg as i32,
+            message: "compress items length exceeds u32::MAX".into(),
+        })?;
 
         let code = unsafe {
             ffi::sb_archive_compress(
                 self.inner.0.as_ptr(),
                 c_out.as_ptr(),
-                ffi_items.as_ptr(),
-                ffi_items.len() as u32,
+                items_ptr,
+                item_count,
                 &ffi_opts,
                 Some(on_c_progress),
-                (&ctx as *const CallbackCtx<'_>) as *mut c_void,
+                (&ctx as *const ProgressCallbackCtx<'_>) as *mut c_void,
             )
         };
         map_status(code, out_str)
+    }
+
+    fn get_comment(
+        &self,
+        source: &ArchiveSource,
+        password: Option<&str>,
+    ) -> Result<Option<String>> {
+        let arc = self.open_raw(source, password)?;
+        let mut len: usize = 0;
+        let code = unsafe {
+            ffi::sb_archive_get_comment(arc.0.as_ptr(), ptr::null_mut(), 0, &mut len)
+        };
+        map_status(code, "get_comment")?;
+        if len == 0 {
+            return Ok(None);
+        }
+
+        let mut buf = vec![0u8; len.saturating_add(1)];
+        let mut actual_len: usize = 0;
+        let code = unsafe {
+            ffi::sb_archive_get_comment(
+                arc.0.as_ptr(),
+                buf.as_mut_ptr().cast::<c_char>(),
+                buf.len(),
+                &mut actual_len,
+            )
+        };
+        map_status(code, "get_comment")?;
+        if actual_len == 0 {
+            return Ok(None);
+        }
+
+        buf.truncate(actual_len.min(len));
+        let comment = String::from_utf8(buf)
+            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+        Ok(Some(comment))
+    }
+
+    fn extract_entry_to_mem(
+        &self,
+        source: &ArchiveSource,
+        password: Option<&str>,
+        entry_index: u32,
+        max_bytes: u64,
+        cancel: &CancelToken,
+    ) -> Result<Vec<u8>> {
+        if cancel.is_cancelled() {
+            return Err(SealBoxError::Cancelled);
+        }
+
+        let arc = self.open_raw(source, password)?;
+
+        struct MemSinkCtx<'a> {
+            cancel: &'a CancelToken,
+            buf: Vec<u8>,
+            max_bytes: u64,
+            limit_exceeded: bool,
+        }
+
+        unsafe extern "C" fn on_mem_write(
+            user_data: *mut c_void,
+            data: *const u8,
+            len: usize,
+        ) -> c_int {
+            catch_unwind(AssertUnwindSafe(|| {
+                if user_data.is_null() {
+                    return 1;
+                }
+                let ctx = unsafe { &mut *(user_data as *mut MemSinkCtx<'_>) };
+                if ctx.cancel.is_cancelled() {
+                    return 1;
+                }
+                if len > 0 {
+                    if data.is_null() {
+                        return 1;
+                    }
+                    if ctx.max_bytes > 0
+                        && (ctx.buf.len() as u64).saturating_add(len as u64) > ctx.max_bytes
+                    {
+                        ctx.limit_exceeded = true;
+                        return 1;
+                    }
+                    let slice = unsafe { std::slice::from_raw_parts(data, len) };
+                    ctx.buf.extend_from_slice(slice);
+                }
+                if ctx.cancel.is_cancelled() { 1 } else { 0 }
+            }))
+            .unwrap_or(1)
+        }
+
+        let mut ctx = MemSinkCtx {
+            cancel,
+            buf: Vec::new(),
+            max_bytes,
+            limit_exceeded: false,
+        };
+
+        let code = unsafe {
+            ffi::sb_archive_extract_entry_to_mem(
+                arc.0.as_ptr(),
+                entry_index,
+                max_bytes,
+                Some(on_mem_write),
+                (&mut ctx as *mut MemSinkCtx<'_>).cast::<c_void>(),
+            )
+        };
+
+        if ctx.limit_exceeded {
+            return Err(SealBoxError::LimitExceeded(format!(
+                "entry {entry_index} exceeded max_bytes ({max_bytes})"
+            )));
+        }
+        map_status(code, &format!("extract_entry_to_mem({entry_index})"))?;
+        Ok(ctx.buf)
+    }
+
+    fn test_archive(
+        &self,
+        source: &ArchiveSource,
+        password: Option<&str>,
+        threads: u32,
+        cancel: &CancelToken,
+        on_progress: &(dyn Fn(ProgressEvent) + Send + Sync),
+    ) -> Result<()> {
+        if cancel.is_cancelled() {
+            return Err(SealBoxError::Cancelled);
+        }
+
+        let arc = self.open_raw(source, password)?;
+        let ctx = ProgressCallbackCtx::new(cancel, on_progress, false);
+
+        let code = unsafe {
+            ffi::sb_archive_test_archive(
+                arc.0.as_ptr(),
+                threads,
+                Some(on_c_progress),
+                (&ctx as *const ProgressCallbackCtx<'_>) as *mut c_void,
+            )
+        };
+        map_status(code, "test_archive")
+    }
+
+    fn update_archive(
+        &self,
+        existing_archive: &Path,
+        output_archive: &Path,
+        existing_password: Option<&str>,
+        ops: &[UpdateOperation],
+        options: &CompressOptions,
+        cancel: &CancelToken,
+        on_progress: &(dyn Fn(ProgressEvent) + Send + Sync),
+    ) -> Result<()> {
+        if cancel.is_cancelled() {
+            return Err(SealBoxError::Cancelled);
+        }
+
+        let existing_str = existing_archive
+            .to_str()
+            .ok_or_else(|| SealBoxError::NotFound(existing_archive.display().to_string()))?;
+        let c_existing = CString::new(existing_str)
+            .map_err(|_| SealBoxError::NotFound(existing_archive.display().to_string()))?;
+
+        crate::security::reject_if_symlink_or_reparse(output_archive)?;
+
+        let out_str = output_archive
+            .to_str()
+            .ok_or_else(|| SealBoxError::UnsafePath(output_archive.display().to_string()))?;
+        let c_out = CString::new(out_str)
+            .map_err(|_| SealBoxError::UnsafePath(output_archive.display().to_string()))?;
+
+        let c_existing_pwd = match existing_password {
+            Some(p) if !p.is_empty() => {
+                Some(ZeroizingCString::new(p).map_err(|_| SealBoxError::InvalidPassword)?)
+            }
+            _ => None,
+        };
+
+        let owned_opts = OwnedCompressOptions::from_options(options, false)?;
+        let ffi_opts = owned_opts.as_ffi();
+
+        struct OwnedUpdateStrings {
+            source_path: Option<CString>,
+            archive_path: Option<CString>,
+        }
+
+        let mut owned_strings: Vec<OwnedUpdateStrings> = Vec::with_capacity(ops.len());
+        for op in ops {
+            match op {
+                UpdateOperation::Keep(_) => {
+                    owned_strings.push(OwnedUpdateStrings {
+                        source_path: None,
+                        archive_path: None,
+                    });
+                }
+                UpdateOperation::Rename { new_path, .. } => {
+                    let c_arc = CString::new(new_path.as_str())
+                        .map_err(|_| SealBoxError::UnsafePath(new_path.clone()))?;
+                    owned_strings.push(OwnedUpdateStrings {
+                        source_path: None,
+                        archive_path: Some(c_arc),
+                    });
+                }
+                UpdateOperation::Add(item) => {
+                    let c_src = if item.is_dir {
+                        match item.source_path.to_str() {
+                            Some(s) if !s.is_empty() => Some(CString::new(s).map_err(|_| {
+                                SealBoxError::NotFound(item.source_path.display().to_string())
+                            })?),
+                            _ => None,
+                        }
+                    } else {
+                        let src_str = item.source_path.to_str().ok_or_else(|| {
+                            SealBoxError::NotFound(item.source_path.display().to_string())
+                        })?;
+                        Some(CString::new(src_str).map_err(|_| {
+                            SealBoxError::NotFound(item.source_path.display().to_string())
+                        })?)
+                    };
+                    let c_arc = CString::new(item.archive_path.as_str())
+                        .map_err(|_| SealBoxError::UnsafePath(item.archive_path.clone()))?;
+                    owned_strings.push(OwnedUpdateStrings {
+                        source_path: c_src,
+                        archive_path: Some(c_arc),
+                    });
+                }
+            }
+        }
+
+        let ffi_items: Vec<ffi::SbUpdateItem> = ops
+            .iter()
+            .zip(owned_strings.iter())
+            .map(|(op, strs)| match op {
+                UpdateOperation::Keep(old_index) => ffi::SbUpdateItem {
+                    op_kind: ffi::SbUpdateOpKind::Keep as u32,
+                    old_index: *old_index,
+                    source_path_utf8: ptr::null(),
+                    archive_path_utf8: ptr::null(),
+                    size: 0,
+                    modified_unix_secs: 0,
+                    attrib: 0,
+                    is_dir: 0,
+                },
+                UpdateOperation::Rename { old_index, .. } => ffi::SbUpdateItem {
+                    op_kind: ffi::SbUpdateOpKind::Rename as u32,
+                    old_index: *old_index,
+                    source_path_utf8: ptr::null(),
+                    archive_path_utf8: strs
+                        .archive_path
+                        .as_ref()
+                        .map_or(ptr::null(), |s| s.as_ptr()),
+                    size: 0,
+                    modified_unix_secs: 0,
+                    attrib: 0,
+                    is_dir: 0,
+                },
+                UpdateOperation::Add(item) => ffi::SbUpdateItem {
+                    op_kind: ffi::SbUpdateOpKind::Add as u32,
+                    old_index: 0,
+                    source_path_utf8: strs
+                        .source_path
+                        .as_ref()
+                        .map_or(ptr::null(), |s| s.as_ptr()),
+                    archive_path_utf8: strs
+                        .archive_path
+                        .as_ref()
+                        .map_or(ptr::null(), |s| s.as_ptr()),
+                    size: item.size,
+                    modified_unix_secs: item.modified_unix_secs,
+                    attrib: 0,
+                    is_dir: u8::from(item.is_dir),
+                },
+            })
+            .collect();
+
+        let ctx = ProgressCallbackCtx::new(cancel, on_progress, false);
+
+        let items_ptr = if ffi_items.is_empty() {
+            ptr::null()
+        } else {
+            ffi_items.as_ptr()
+        };
+
+        let item_count = u32::try_from(ffi_items.len()).map_err(|_| SealBoxError::Engine {
+            code: ffi::SbStatus::InvalidArg as i32,
+            message: "update items length exceeds u32::MAX".into(),
+        })?;
+
+        let code = unsafe {
+            ffi::sb_archive_update(
+                self.inner.0.as_ptr(),
+                c_existing.as_ptr(),
+                c_out.as_ptr(),
+                c_existing_pwd.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+                items_ptr,
+                item_count,
+                &ffi_opts,
+                Some(on_c_progress),
+                (&ctx as *const ProgressCallbackCtx<'_>) as *mut c_void,
+            )
+        };
+        map_status(code, out_str)
+    }
+}
+
+fn list_entries_from_raw(arc: &RawArchiveHandle) -> Result<Vec<ArchiveEntry>> {
+    let mut entries: Vec<ArchiveEntry> = Vec::new();
+
+    unsafe extern "C" fn visit(user_data: *mut c_void, entry: *const ffi::SbEntryInfo) -> c_int {
+        catch_unwind(AssertUnwindSafe(|| {
+            if user_data.is_null() || entry.is_null() {
+                return 1;
+            }
+            let out = unsafe { &mut *(user_data as *mut Vec<ArchiveEntry>) };
+            let e = unsafe { &*entry };
+            let path = if !e.path_utf8.is_null() && e.path_len > 0 {
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(e.path_utf8 as *const u8, e.path_len)
+                };
+                String::from_utf8_lossy(bytes).into_owned()
+            } else {
+                String::new()
+            };
+
+            out.push(ArchiveEntry {
+                index: e.index,
+                path,
+                is_dir: e.is_dir != 0,
+                size: e.size,
+                packed_size: e.packed_size,
+                modified_unix_secs: if e.modified_unix_secs > 0 {
+                    Some(e.modified_unix_secs)
+                } else {
+                    None
+                },
+                crc32: if e.crc32 != 0 { Some(e.crc32) } else { None },
+                is_encrypted: e.is_encrypted != 0,
+                is_symlink: e.is_symlink != 0,
+            });
+            0
+        }))
+        .unwrap_or(1)
+    }
+
+    let code = unsafe {
+        ffi::sb_archive_list_entries(
+            arc.0.as_ptr(),
+            Some(visit),
+            (&mut entries as *mut Vec<ArchiveEntry>).cast::<c_void>(),
+        )
+    };
+    map_status(code, "list_entries")?;
+    Ok(entries)
+}
+
+struct ProgressCallbackCtx<'a> {
+    cancel: &'a CancelToken,
+    on_progress: &'a (dyn Fn(ProgressEvent) + Send + Sync),
+    enforce_zero_cap: bool,
+    zero_cap_exceeded: AtomicBool,
+}
+
+impl<'a> ProgressCallbackCtx<'a> {
+    fn new(
+        cancel: &'a CancelToken,
+        on_progress: &'a (dyn Fn(ProgressEvent) + Send + Sync),
+        enforce_zero_cap: bool,
+    ) -> Self {
+        Self {
+            cancel,
+            on_progress,
+            enforce_zero_cap,
+            zero_cap_exceeded: AtomicBool::new(false),
+        }
+    }
+}
+
+unsafe extern "C" fn on_c_progress(
+    user_data: *mut c_void,
+    completed_bytes: u64,
+    total_bytes: u64,
+    current_entry_utf8: *const c_char,
+) -> c_int {
+    catch_unwind(AssertUnwindSafe(|| {
+        if user_data.is_null() {
+            return 0;
+        }
+        let ctx = unsafe { &*(user_data as *const ProgressCallbackCtx<'_>) };
+        if ctx.cancel.is_cancelled() {
+            return 1;
+        }
+        if ctx.enforce_zero_cap && completed_bytes > 0 {
+            ctx.zero_cap_exceeded.store(true, Ordering::Release);
+            return 1;
+        }
+        let entry = if !current_entry_utf8.is_null() {
+            unsafe { CStr::from_ptr(current_entry_utf8) }
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            String::new()
+        };
+        (ctx.on_progress)(ProgressEvent {
+            completed_bytes,
+            total_bytes,
+            current_entry: entry,
+        });
+        if ctx.cancel.is_cancelled() { 1 } else { 0 }
+    }))
+    .unwrap_or(1)
+}
+
+struct OwnedCompressOptions {
+    c_fmt: Option<CString>,
+    c_method: Option<CString>,
+    c_pwd: Option<ZeroizingCString>,
+    c_zip_enc: Option<CString>,
+    c_comment: Option<CString>,
+    c_sfx_stub: Option<CString>,
+    level: u32,
+    threads: u32,
+    encrypt_headers: u8,
+    solid: u8,
+    dict_size_bytes: u64,
+    word_size: u32,
+    volume_size_bytes: u64,
+}
+
+impl OwnedCompressOptions {
+    fn from_options(options: &CompressOptions, require_format: bool) -> Result<Self> {
+        let c_fmt = match options.format.to_7z_name() {
+            Some(fmt_name) => Some(
+                CString::new(fmt_name)
+                    .map_err(|_| SealBoxError::UnsupportedFormat(fmt_name.to_string()))?,
+            ),
+            None if require_format => {
+                return Err(SealBoxError::UnsupportedFormat(format!(
+                    "{:?}",
+                    options.format
+                )));
+            }
+            None => None,
+        };
+
+        let c_method = match options.method.to_7z_method(&options.format) {
+            Some(m) => {
+                Some(CString::new(m).map_err(|_| SealBoxError::UnsupportedFormat(m.to_string()))?)
+            }
+            None => None,
+        };
+
+        let c_pwd = match options.password.as_ref() {
+            Some(p) if !p.is_empty() => {
+                Some(ZeroizingCString::new(p.expose()).map_err(|_| SealBoxError::InvalidPassword)?)
+            }
+            _ => None,
+        };
+
+        let c_zip_enc = match options.zip_encryption.as_deref() {
+            Some(enc) if !enc.is_empty() => Some(
+                CString::new(enc)
+                    .map_err(|_| SealBoxError::UnsupportedFormat("invalid zip_encryption".into()))?,
+            ),
+            _ => None,
+        };
+
+        let c_comment = match options.comment.as_deref() {
+            Some(comment) if !comment.is_empty() => Some(
+                CString::new(comment)
+                    .map_err(|_| SealBoxError::UnsafePath("archive comment contains NUL".into()))?,
+            ),
+            _ => None,
+        };
+
+        let c_sfx_stub = match options.sfx_stub_path.as_deref() {
+            Some(path) => {
+                let s = path
+                    .to_str()
+                    .ok_or_else(|| SealBoxError::NotFound(path.display().to_string()))?;
+                Some(
+                    CString::new(s)
+                        .map_err(|_| SealBoxError::UnsafePath(path.display().to_string()))?,
+                )
+            }
+            None => None,
+        };
+
+        Ok(Self {
+            c_fmt,
+            c_method,
+            c_pwd,
+            c_zip_enc,
+            c_comment,
+            c_sfx_stub,
+            level: options.level.unwrap_or(u32::MAX),
+            threads: options.threads,
+            encrypt_headers: u8::from(options.encrypt_headers),
+            solid: u8::from(options.solid),
+            dict_size_bytes: options.dict_size_bytes.unwrap_or(0),
+            word_size: options.word_size.unwrap_or(0),
+            volume_size_bytes: options.volume_size_bytes.unwrap_or(0),
+        })
+    }
+
+    fn as_ffi(&self) -> ffi::SbCompressOptions {
+        ffi::SbCompressOptions {
+            format_name_utf8: self.c_fmt.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+            method_utf8: self.c_method.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+            password_utf8: self.c_pwd.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+            level: self.level,
+            threads: self.threads,
+            encrypt_headers: self.encrypt_headers,
+            solid: self.solid,
+            dict_size_bytes: self.dict_size_bytes,
+            word_size: self.word_size,
+            volume_size_bytes: self.volume_size_bytes,
+            zip_encryption_utf8: self.c_zip_enc.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+            comment_utf8: self.c_comment.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+            sfx_stub_path_utf8: self.c_sfx_stub.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
+        }
+    }
+}
+
+fn workspace_native_subdir() -> Option<&'static str> {
+    if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        Some("build/native/win-x64")
+    } else if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
+        Some("build/native/win-arm64")
+    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
+        Some("build/native/linux-x64")
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        Some("build/native/linux-arm64")
+    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        Some("build/native/macos-arm64")
+    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
+        Some("build/native/macos-x64")
+    } else {
+        None
+    }
+}
+
+fn map_conflict_policy(policy: ConflictPolicy) -> u32 {
+    match policy {
+        ConflictPolicy::Overwrite | ConflictPolicy::Ask => ffi::SbConflictPolicy::Overwrite as u32,
+        ConflictPolicy::Skip => ffi::SbConflictPolicy::Skip as u32,
+        ConflictPolicy::AutoRename => ffi::SbConflictPolicy::AutoRename as u32,
+    }
+}
+
+fn map_extract_flags(preserve_paths: bool) -> u32 {
+    if preserve_paths {
+        ffi::SB_EXTRACT_PRESERVE_PATHS
+    } else {
+        0
     }
 }
 
@@ -522,10 +1053,70 @@ fn map_status(code: c_int, context: &str) -> Result<()> {
         ffi::SbStatus::PasswordRequired => Err(SealBoxError::PasswordRequired),
         ffi::SbStatus::InvalidPassword => Err(SealBoxError::InvalidPassword),
         ffi::SbStatus::Cancelled => Err(SealBoxError::Cancelled),
-        ffi::SbStatus::InvalidArg => Err(SealBoxError::UnsafePath(context.to_string())),
+        ffi::SbStatus::UnsafePath => Err(SealBoxError::UnsafePath(context.to_string())),
+        ffi::SbStatus::LimitExceeded => Err(SealBoxError::LimitExceeded(context.to_string())),
+        ffi::SbStatus::CorruptArchive => Err(SealBoxError::CorruptArchive(context.to_string())),
         other => Err(SealBoxError::Engine {
             code,
             message: format!("{other:?} ({context})"),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::password::SecretPassword;
+
+    #[test]
+    fn extract_policy_and_flags_map_to_abi_v3() {
+        assert_eq!(
+            map_conflict_policy(ConflictPolicy::Overwrite),
+            ffi::SbConflictPolicy::Overwrite as u32
+        );
+        assert_eq!(
+            map_conflict_policy(ConflictPolicy::Ask),
+            ffi::SbConflictPolicy::Overwrite as u32
+        );
+        assert_eq!(
+            map_conflict_policy(ConflictPolicy::Skip),
+            ffi::SbConflictPolicy::Skip as u32
+        );
+        assert_eq!(
+            map_conflict_policy(ConflictPolicy::AutoRename),
+            ffi::SbConflictPolicy::AutoRename as u32
+        );
+        assert_eq!(map_extract_flags(true), ffi::SB_EXTRACT_PRESERVE_PATHS);
+        assert_eq!(map_extract_flags(false), 0);
+    }
+
+    #[test]
+    fn owned_compress_options_treats_empty_secret_password_as_null() {
+        let empty = CompressOptions {
+            password: Some(SecretPassword::new("")),
+            ..CompressOptions::default()
+        };
+        let owned_empty = OwnedCompressOptions::from_options(&empty, true)
+            .expect("empty secret password should convert cleanly");
+        assert!(owned_empty.as_ffi().password_utf8.is_null());
+
+        let present = CompressOptions {
+            password: Some(SecretPassword::new("TopSecret#3")),
+            ..CompressOptions::default()
+        };
+        let owned_present = OwnedCompressOptions::from_options(&present, true)
+            .expect("non-empty secret password should convert cleanly");
+        let ffi_opts = owned_present.as_ffi();
+        assert!(!ffi_opts.password_utf8.is_null());
+        let raw = unsafe { CStr::from_ptr(ffi_opts.password_utf8) };
+        assert_eq!(raw.to_str().unwrap(), "TopSecret#3");
+    }
+
+    #[test]
+    fn linked_native_engine_matches_expected_abi_v3() {
+        assert_eq!(
+            unsafe { ffi::sb_engine_abi_version() },
+            ffi::SEALBOX_7Z_ABI_VERSION
+        );
     }
 }

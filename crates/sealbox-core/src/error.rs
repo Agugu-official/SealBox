@@ -22,6 +22,12 @@ pub enum SealBoxError {
     #[error("operation cancelled by user")]
     Cancelled,
 
+    #[error("size limit exceeded: {0}")]
+    LimitExceeded(String),
+
+    #[error("corrupt archive: {0}")]
+    CorruptArchive(String),
+
     #[error("vault error: {0}")]
     Vault(String),
 

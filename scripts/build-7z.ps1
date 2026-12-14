@@ -4,7 +4,9 @@ param(
     [string]$Tag = "v26.05-v1.5.7-R1",
     [ValidateSet("x64", "arm64")]
     [string]$Arch = "x64",
-    [switch]$BuildCliTool
+    [switch]$BuildCliTool,
+    [switch]$BuildSfx,
+    [switch]$SkipMainDll
 )
 
 $ErrorActionPreference = "Stop"
@@ -42,21 +44,23 @@ $vcvars = if ($Arch -eq "x64") {
 
 New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
-$bundleDir = Join-Path $vendorDir "CPP\7zip\Bundles\Format7zF"
-Write-Host "Building native 7z.dll ($Upstream / $Arch) via nmake..."
+if (-not $SkipMainDll) {
+    $bundleDir = Join-Path $vendorDir "CPP\7zip\Bundles\Format7zF"
+    Write-Host "Building native 7z.dll ($Upstream / $Arch) via nmake..."
 
-$cmd = "call `"$vcvars`" >nul && cd /d `"$bundleDir`" && nmake /NOLOGO PLATFORM=$Arch MY_STATIC_LINK=1"
-cmd.exe /c $cmd
-if ($LASTEXITCODE -ne 0) { throw "nmake failed for Format7zF" }
+    $cmd = "call `"$vcvars`" >nul && cd /d `"$bundleDir`" && nmake /NOLOGO PLATFORM=$Arch MY_STATIC_LINK=1"
+    cmd.exe /c $cmd
+    if ($LASTEXITCODE -ne 0) { throw "nmake failed for Format7zF" }
 
-$builtDll = Join-Path $bundleDir "$Arch\7z.dll"
-if (-not (Test-Path $builtDll)) {
-    throw "Expected 7z.dll not found at $builtDll"
+    $builtDll = Join-Path $bundleDir "$Arch\7z.dll"
+    if (-not (Test-Path $builtDll)) {
+        throw "Expected 7z.dll not found at $builtDll"
+    }
+
+    Copy-Item $builtDll (Join-Path $outDir "7z.dll") -Force
+    $sizeMb = [math]::Round((Get-Item (Join-Path $outDir "7z.dll")).Length / 1MB, 2)
+    Write-Host "Built: $(Join-Path $outDir '7z.dll') ($sizeMb MB)"
 }
-
-Copy-Item $builtDll (Join-Path $outDir "7z.dll") -Force
-$sizeMb = [math]::Round((Get-Item (Join-Path $outDir "7z.dll")).Length / 1MB, 2)
-Write-Host "Built: $(Join-Path $outDir '7z.dll') ($sizeMb MB)"
 
 if ($BuildCliTool) {
     $cliDir = Join-Path $vendorDir "CPP\7zip\UI\Console"
@@ -68,5 +72,30 @@ if ($BuildCliTool) {
     if (Test-Path $builtExe) {
         Copy-Item $builtExe (Join-Path $outDir "7z.exe") -Force
         Write-Host "Built helper: $(Join-Path $outDir '7z.exe')"
+    }
+}
+
+if ($BuildSfx) {
+    $sfxTargets = @(
+        @{ Bundle = "SFXWin"; Output = "7z.sfx" },
+        @{ Bundle = "SFXCon"; Output = "7zCon.sfx" }
+    )
+
+    foreach ($target in $sfxTargets) {
+        $sfxDir = Join-Path $vendorDir ("CPP\7zip\Bundles\" + $target.Bundle)
+        Write-Host "Building SFX module $($target.Output) ($($target.Bundle) / $Arch) via nmake..."
+        $sfxCmd = "call `"$vcvars`" >nul && cd /d `"$sfxDir`" && nmake /NOLOGO PLATFORM=$Arch MY_STATIC_LINK=1"
+        cmd.exe /c $sfxCmd
+        if ($LASTEXITCODE -ne 0) { throw "nmake failed for $($target.Bundle)" }
+
+        $builtSfx = Join-Path $sfxDir "$Arch\$($target.Output)"
+        if (-not (Test-Path $builtSfx)) {
+            throw "Expected $($target.Output) not found at $builtSfx"
+        }
+
+        $destSfx = Join-Path $outDir $target.Output
+        Copy-Item $builtSfx $destSfx -Force
+        $sizeKb = [math]::Round((Get-Item $destSfx).Length / 1KB, 2)
+        Write-Host "Built SFX: $destSfx ($sizeKb KB)"
     }
 }

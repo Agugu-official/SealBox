@@ -33,7 +33,20 @@ encoding_rs = "0.8.44"
 zeroize = { version = "1.9.2", features = ["derive"] }
 argon2 = "0.5.3"
 aes-gcm = "0.10.3"
+hkdf = "0.12"
+hmac = "0.12"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
+
+# Hashing & checksums (pure Rust, zero OpenSSL)
+crc32fast = "1.5.6"
+blake2 = "0.10.6"
+blake3 = "1.8"
+sha2 = "0.10"
+sha1 = "0.10"
+md-5 = "0.10"
+
+# Lightweight image decoding (pure Rust, minimal format set)
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp", "gif", "bmp"] }
 
 # CLI, FFI & Desktop UI
 clap = { version = "4.6.10", features = ["derive"] }

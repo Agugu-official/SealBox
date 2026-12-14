@@ -6,6 +6,8 @@
 
 use core::ffi::{c_char, c_int, c_void};
 
+pub const SEALBOX_7Z_ABI_VERSION: u32 = 3;
+
 #[repr(C)]
 pub struct SbEngine {
     _private: [u8; 0],
@@ -28,6 +30,9 @@ pub enum SbStatus {
     Cancelled = 6,
     IoError = 7,
     EngineNotLoaded = 8,
+    LimitExceeded = 9,
+    CorruptArchive = 10,
+    UnsafePath = 11,
     InternalError = 99,
 }
 
@@ -43,6 +48,9 @@ impl SbStatus {
             6 => Self::Cancelled,
             7 => Self::IoError,
             8 => Self::EngineNotLoaded,
+            9 => Self::LimitExceeded,
+            10 => Self::CorruptArchive,
+            11 => Self::UnsafePath,
             _ => Self::InternalError,
         }
     }
@@ -72,6 +80,7 @@ pub struct SbEntryInfo {
     pub crc32: u32,
     pub is_dir: u8,
     pub is_encrypted: u8,
+    pub is_symlink: u8,
 }
 
 #[repr(C)]
@@ -95,7 +104,44 @@ pub struct SbCompressOptions {
     pub threads: u32,
     pub encrypt_headers: u8,
     pub solid: u8,
+    pub dict_size_bytes: u64,
+    pub word_size: u32,
+    pub volume_size_bytes: u64,
+    pub zip_encryption_utf8: *const c_char,
+    pub comment_utf8: *const c_char,
+    pub sfx_stub_path_utf8: *const c_char,
 }
+
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SbUpdateOpKind {
+    Keep = 0,
+    Rename = 1,
+    Add = 2,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct SbUpdateItem {
+    pub op_kind: u32,
+    pub old_index: u32,
+    pub source_path_utf8: *const c_char,
+    pub archive_path_utf8: *const c_char,
+    pub size: u64,
+    pub modified_unix_secs: i64,
+    pub attrib: u32,
+    pub is_dir: u8,
+}
+
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SbConflictPolicy {
+    Overwrite = 0,
+    Skip = 1,
+    AutoRename = 2,
+}
+
+pub const SB_EXTRACT_PRESERVE_PATHS: u32 = 1;
 
 pub type SbProgressFn = Option<
     unsafe extern "C" fn(
@@ -108,6 +154,9 @@ pub type SbProgressFn = Option<
 
 pub type SbEntryVisitorFn =
     Option<unsafe extern "C" fn(user_data: *mut c_void, entry: *const SbEntryInfo) -> c_int>;
+
+pub type SbMemWriteFn =
+    Option<unsafe extern "C" fn(user_data: *mut c_void, data: *const u8, len: usize) -> c_int>;
 
 #[cfg(feature = "native-engine")]
 unsafe extern "C" {
@@ -150,6 +199,28 @@ unsafe extern "C" {
         user_data: *mut c_void,
     ) -> c_int;
 
+    pub fn sb_archive_get_comment(
+        archive: *mut SbArchive,
+        buf_utf8: *mut c_char,
+        buf_cap: usize,
+        out_len: *mut usize,
+    ) -> c_int;
+
+    pub fn sb_archive_extract_entry_to_mem(
+        archive: *mut SbArchive,
+        entry_index: u32,
+        max_bytes: u64,
+        write_cb: SbMemWriteFn,
+        user_data: *mut c_void,
+    ) -> c_int;
+
+    pub fn sb_archive_test_archive(
+        archive: *mut SbArchive,
+        threads: u32,
+        progress_cb: SbProgressFn,
+        user_data: *mut c_void,
+    ) -> c_int;
+
     pub fn sb_archive_test_password_mem(
         engine: *mut SbEngine,
         archive_path_utf8: *const c_char,
@@ -163,6 +234,9 @@ unsafe extern "C" {
         selected_indices: *const u32,
         selected_count: u32,
         threads: u32,
+        max_output_bytes: u64,
+        conflict_policy: u32,
+        extract_flags: u32,
         progress_cb: SbProgressFn,
         user_data: *mut c_void,
     ) -> c_int;
@@ -176,4 +250,37 @@ unsafe extern "C" {
         progress_cb: SbProgressFn,
         user_data: *mut c_void,
     ) -> c_int;
+
+    pub fn sb_archive_update(
+        engine: *mut SbEngine,
+        existing_archive_path_utf8: *const c_char,
+        output_archive_path_utf8: *const c_char,
+        existing_password_utf8: *const c_char,
+        items: *const SbUpdateItem,
+        item_count: u32,
+        options: *const SbCompressOptions,
+        progress_cb: SbProgressFn,
+        user_data: *mut c_void,
+    ) -> c_int;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn abi_v3_constants_match_header() {
+        assert_eq!(SEALBOX_7Z_ABI_VERSION, 3);
+        assert_eq!(SbConflictPolicy::Overwrite as u32, 0);
+        assert_eq!(SbConflictPolicy::Skip as u32, 1);
+        assert_eq!(SbConflictPolicy::AutoRename as u32, 2);
+        assert_eq!(SB_EXTRACT_PRESERVE_PATHS, 1);
+    }
+
+    #[cfg(feature = "native-engine")]
+    #[test]
+    fn native_engine_reports_abi_v3() {
+        let abi = unsafe { sb_engine_abi_version() };
+        assert_eq!(abi, SEALBOX_7Z_ABI_VERSION);
+    }
 }
