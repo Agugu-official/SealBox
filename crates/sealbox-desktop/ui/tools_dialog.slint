@@ -1,0 +1,1389 @@
+import {
+    Button,
+    CheckBox,
+    ComboBox,
+    LineEdit,
+    ListView,
+    ProgressIndicator,
+    ScrollView,
+    Slider,
+    TextEdit,
+} from "std-widgets.slint";
+import { Theme, HashDigestRow } from "./theme.slint";
+
+component ToolTabButton inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 36px;
+    horizontal-stretch: 1;
+    border-radius: 6px;
+    background: root.active
+        ? Theme.bg-selected
+        : tab-touch.has-hover
+            ? Theme.bg-hover
+            : transparent;
+    border-width: 1px;
+    border-color: root.active ? Theme.accent : transparent;
+
+    animate background, border-color { duration: 120ms; }
+
+    Text {
+        text: root.label;
+        color: root.active ? Theme.text-primary : Theme.text-secondary;
+        font-size: 12.5px;
+        font-weight: root.active ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: TextOverflow.elide;
+    }
+
+    tab-touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component ModePill inherits Rectangle {
+    in property <string> label: "";
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 30px;
+    horizontal-stretch: 1;
+    border-radius: 6px;
+    background: root.active
+        ? Theme.accent
+        : pill-touch.has-hover
+            ? Theme.bg-hover
+            : Theme.bg-base;
+    border-width: 1px;
+    border-color: root.active ? Theme.accent : Theme.border;
+
+    animate background, border-color { duration: 120ms; }
+
+    Text {
+        text: root.label;
+        color: root.active ? #FFFFFF : Theme.text-secondary;
+        font-size: 12px;
+        font-weight: root.active ? 600 : 400;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    pill-touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component CompactActionButton inherits Rectangle {
+    in property <string> label: "复制";
+    callback clicked();
+
+    height: 26px;
+    min-width: 50px;
+    border-radius: 5px;
+    background: btn-touch.pressed
+        ? Theme.accent
+        : btn-touch.has-hover
+            ? Theme.bg-hover
+            : Theme.bg-elevated;
+    border-width: 1px;
+    border-color: btn-touch.has-hover || btn-touch.pressed ? Theme.accent : Theme.border;
+
+    animate background, border-color { duration: 120ms; }
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 10px;
+        Text {
+            text: root.label;
+            color: btn-touch.pressed ? #FFFFFF : Theme.text-primary;
+            font-size: 11.5px;
+            vertical-alignment: center;
+            horizontal-alignment: center;
+        }
+    }
+
+    btn-touch := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component ToolsDialog {
+    in-out property <int> active-tab: 0; // 0=PAR2, 1=Repair, 2=Hash, 3=BatchConvert, 4=Recovery
+    in property <bool> busy: false;
+
+    // Tab 0: PAR2 Recovery
+    in-out property <string> par2-input-path: "";
+    in-out property <int> par2-redundancy: 10;
+    private property <float> par2-redundancy-slider: root.par2-redundancy;
+    in property <string> par2-log: "";
+
+    changed par2-redundancy => {
+        if (round(root.par2-redundancy-slider) != root.par2-redundancy) {
+            root.par2-redundancy-slider = root.par2-redundancy;
+        }
+    }
+
+    // Tab 1: Damaged Archive Repair
+    in-out property <string> repair-input-path: "";
+    in-out property <string> repair-output-path: "";
+    in property <string> repair-log: "";
+
+    // Tab 2: Multi-Algorithm Checksum / Manifest
+    in-out property <string> hash-file-path: "";
+    in-out property <string> hash-manifest-path: "";
+    in property <[HashDigestRow]> hash-rows: [];
+    in property <string> hash-status: "";
+
+    // Tab 3: Batch Format Conversion
+    in property <string> convert-inputs-summary: "";
+    in-out property <string> convert-output-dir: "";
+    in-out property <int> convert-format-idx: 0; // 0=7z, 1=zip, 2=tar, 3=zstd
+    in-out property <int> convert-method-idx: 0; // 0=Default, 1=LZMA2, 2=Fast-LZMA2, 3=Zstd, 4=Brotli, 5=LZ4, 6=Deflate, 7=Store
+    in-out property <int> convert-level: 5;
+    private property <float> convert-level-slider: root.convert-level;
+    in-out property <bool> convert-delete-originals: false;
+    in property <string> convert-log: "";
+
+    changed convert-level => {
+        if (round(root.convert-level-slider) != root.convert-level) {
+            root.convert-level-slider = root.convert-level;
+        }
+    }
+
+    // Tab 4: Password Recovery
+    in-out property <string> recovery-archive-path: "";
+    in-out property <int> recovery-mode: 0; // 0=掩码模式, 1=字典模式
+    in-out property <string> recovery-mask: "";
+    in-out property <string> recovery-wordlist-path: "";
+    in-out property <bool> recovery-rule-lower: true;
+    in-out property <bool> recovery-rule-upper: false;
+    in-out property <bool> recovery-rule-capitalize: true;
+    in-out property <bool> recovery-rule-leet: false;
+    in-out property <string> recovery-checkpoint-path: "";
+    in property <bool> recovery-running: false;
+    in property <float> recovery-progress: 0.0;
+    in property <string> recovery-attempts-text: "0";
+    in property <string> recovery-rate-text: "0 /s";
+    in property <string> recovery-status-text: "";
+    in property <bool> recovery-found: false;
+    in property <string> recovery-result-text: "";
+    in-out property <bool> recovery-reveal: false;
+
+    callback close();
+
+    // Tab 0 callbacks
+    callback par2-pick-input();
+    callback par2-create();
+    callback par2-verify();
+    callback par2-repair();
+
+    // Tab 1 callbacks
+    callback repair-pick-input();
+    callback repair-pick-output();
+    callback repair-zip();
+    callback repair-diagnose-7z();
+
+    // Tab 2 callbacks
+    callback hash-pick-file();
+    callback hash-pick-manifest();
+    callback hash-compute-all();
+    callback hash-verify-manifest();
+    callback hash-copy-digest(string);
+
+    // Tab 3 callbacks
+    callback convert-pick-inputs();
+    callback convert-pick-output-dir();
+    callback convert-start();
+
+    // Tab 4 callbacks
+    callback recovery-pick-archive();
+    callback recovery-pick-wordlist();
+    callback recovery-pick-checkpoint();
+    callback recovery-start();
+    callback recovery-cancel();
+    callback recovery-toggle-reveal();
+
+    width: 100%;
+    height: 100%;
+
+    if root.visible : FocusScope {
+        width: 100%;
+        height: 100%;
+
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            return reject;
+        }
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.dark-mode ? #000000A8 : #00000066;
+
+            TouchArea {
+                clicked => { root.close(); }
+            }
+
+            // Centered Fluent Tools dialog (never exceeds parent viewport)
+            Rectangle {
+                width: min(820px, parent.width - 24px);
+                height: min(680px, parent.height - 24px);
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            background: Theme.bg-surface;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: 10px;
+            drop-shadow-blur: 28px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Theme.dark-mode ? #00000080 : #0000002E;
+            clip: true;
+
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 0px;
+                spacing: 0px;
+
+                // Header bar
+                Rectangle {
+                    height: 52px;
+                    background: Theme.bg-elevated;
+
+                    VerticalLayout {
+                        alignment: center;
+                        padding-left: 18px;
+                        padding-right: 14px;
+
+                        HorizontalLayout {
+                            spacing: 10px;
+                            alignment: space-between;
+
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 2px;
+
+                                Text {
+                                    text: "SealBox 高级工具箱";
+                                    color: Theme.text-primary;
+                                    font-size: 15px;
+                                    font-weight: 600;
+                                }
+
+                                Text {
+                                    text: "PAR2 容错恢复 · 损坏修复诊断 · 9 算法哈希校验 · 批量转码 · 离线密码恢复";
+                                    color: Theme.text-muted;
+                                    font-size: 11px;
+                                }
+                            }
+
+                            Button {
+                                text: "关闭";
+                                clicked => { root.close(); }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border;
+                }
+
+                // 5-Tab Bar
+                Rectangle {
+                    height: 48px;
+                    background: Theme.bg-base;
+
+                    VerticalLayout {
+                        alignment: center;
+                        padding-left: 14px;
+                        padding-right: 14px;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+
+                            ToolTabButton {
+                                label: "PAR2 恢复";
+                                active: root.active-tab == 0;
+                                clicked => { root.active-tab = 0; }
+                            }
+
+                            ToolTabButton {
+                                label: "损坏修复";
+                                active: root.active-tab == 1;
+                                clicked => { root.active-tab = 1; }
+                            }
+
+                            ToolTabButton {
+                                label: "哈希校验";
+                                active: root.active-tab == 2;
+                                clicked => { root.active-tab = 2; }
+                            }
+
+                            ToolTabButton {
+                                label: "批量转换";
+                                active: root.active-tab == 3;
+                                clicked => { root.active-tab = 3; }
+                            }
+
+                            ToolTabButton {
+                                label: "密码恢复";
+                                active: root.active-tab == 4;
+                                clicked => { root.active-tab = 4; }
+                            }
+                        }
+                    }
+                }
+
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border;
+                }
+
+                // ============================================================
+                // Tab 0: PAR2 Recovery
+                // ============================================================
+                if root.active-tab == 0 : VerticalLayout {
+                    vertical-stretch: 1;
+                    padding: 18px;
+                    spacing: 12px;
+
+                    Rectangle {
+                        background: Theme.bg-elevated;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        border-radius: 8px;
+
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 12px;
+
+                            Text {
+                                text: "PAR2 2.0 Reed-Solomon GF(2¹⁶) 冗余校验与修复";
+                                color: Theme.text-primary;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+
+                            Text {
+                                text: "创建恢复卷时请选择目标归档或数据文件；校验或修复时请选择 .par2 索引文件。完全兼容 MultiPar 与 par2cmdline。";
+                                color: Theme.text-muted;
+                                font-size: 11.5px;
+                                wrap: TextWrap.word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+
+                                Text {
+                                    text: "目标路径";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    width: 68px;
+                                    vertical-alignment: center;
+                                }
+
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    placeholder-text: "输入源文件（用于创建）或 .par2 索引文件路径（用于校验/修复）...";
+                                    text <=> root.par2-input-path;
+                                }
+
+                                Button {
+                                    text: "选择文件...";
+                                    clicked => { root.par2-pick-input(); }
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 4px;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+
+                                    Text {
+                                        text: "冗余度百分比（仅创建恢复卷时生效）";
+                                        color: Theme.text-secondary;
+                                        font-size: 12px;
+                                    }
+
+                                    Text {
+                                        text: root.par2-redundancy + "%";
+                                        color: Theme.accent;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                    }
+                                }
+
+                                Slider {
+                                    minimum: 5;
+                                    maximum: 50;
+                                    step: 1;
+                                    value <=> root.par2-redundancy-slider;
+                                    changed(val) => {
+                                        let rounded = round(val);
+                                        if (root.par2-redundancy != rounded) {
+                                            root.par2-redundancy = rounded;
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: start;
+
+                                Button {
+                                    text: "创建 PAR2 恢复卷";
+                                    primary: true;
+                                    enabled: !root.busy;
+                                    clicked => { root.par2-create(); }
+                                }
+
+                                Button {
+                                    text: "校验完整性";
+                                    enabled: !root.busy;
+                                    clicked => { root.par2-verify(); }
+                                }
+
+                                Button {
+                                    text: "执行修复";
+                                    enabled: !root.busy;
+                                    clicked => { root.par2-repair(); }
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "执行日志与报告";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        font-weight: 600;
+                    }
+
+                    TextEdit {
+                        vertical-stretch: 1;
+                        read-only: true;
+                        font-family: "Cascadia Mono";
+                        font-size: 12px;
+                        wrap: TextWrap.word-wrap;
+                        text: root.par2-log == "" ? "等待执行 PAR2 任务..." : root.par2-log;
+                    }
+                }
+
+                // ============================================================
+                // Tab 1: Damaged Archive Repair & 7z Diagnostics
+                // ============================================================
+                if root.active-tab == 1 : VerticalLayout {
+                    vertical-stretch: 1;
+                    padding: 18px;
+                    spacing: 12px;
+
+                    Rectangle {
+                        background: Theme.bg-elevated;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        border-radius: 8px;
+
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 10px;
+
+                            Text {
+                                text: "损坏 ZIP 结构重建与 7z 头部/尾部完整性诊断";
+                                color: Theme.text-primary;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+
+                            Text {
+                                text: "ZIP 修复采用流式扫描所有可用 Local File Header 并重建中央目录（原文件只读不改写）；7z 诊断检测 32 字节签名头与尾偏移截断状态。";
+                                color: Theme.text-muted;
+                                font-size: 11.5px;
+                                wrap: TextWrap.word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+
+                                Text {
+                                    text: "损坏归档";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    width: 68px;
+                                    vertical-alignment: center;
+                                }
+
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    placeholder-text: "选择待修复的 .zip 或待诊断的 .7z 归档...";
+                                    text <=> root.repair-input-path;
+                                }
+
+                                Button {
+                                    text: "浏览...";
+                                    clicked => { root.repair-pick-input(); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+
+                                Text {
+                                    text: "修复输出";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    width: 68px;
+                                    vertical-alignment: center;
+                                }
+
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    placeholder-text: "修复后的新 ZIP 保存路径（仅修复 ZIP 需要）...";
+                                    text <=> root.repair-output-path;
+                                }
+
+                                Button {
+                                    text: "保存至...";
+                                    clicked => { root.repair-pick-output(); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                padding-top: 4px;
+
+                                Button {
+                                    text: "修复损坏 ZIP";
+                                    primary: true;
+                                    enabled: !root.busy;
+                                    clicked => { root.repair-zip(); }
+                                }
+
+                                Button {
+                                    text: "诊断 7z 结构";
+                                    enabled: !root.busy;
+                                    clicked => { root.repair-diagnose-7z(); }
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "修复与诊断结果";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        font-weight: 600;
+                    }
+
+                    TextEdit {
+                        vertical-stretch: 1;
+                        read-only: true;
+                        font-family: "Cascadia Mono";
+                        font-size: 12px;
+                        wrap: TextWrap.word-wrap;
+                        text: root.repair-log == "" ? "选择损坏归档后点击「修复损坏 ZIP」或「诊断 7z 结构」..." : root.repair-log;
+                    }
+                }
+
+                // ============================================================
+                // Tab 2: Single-Pass 9-Algorithm Hash & Manifest Verification
+                // ============================================================
+                if root.active-tab == 2 : VerticalLayout {
+                    vertical-stretch: 1;
+                    padding: 18px;
+                    spacing: 12px;
+
+                    Rectangle {
+                        background: Theme.bg-elevated;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        border-radius: 8px;
+
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 10px;
+
+                            Text {
+                                text: "单遍流式 9 算法校验和与清单验证";
+                                color: Theme.text-primary;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+
+                            Text {
+                                text: "一次 64 KiB 顺序流扫描同时计算 CRC32 / CRC64 / MD5 / SHA-1 / SHA-256 / SHA-512 / BLAKE2b-256 / BLAKE2b-512 / BLAKE3。";
+                                color: Theme.text-muted;
+                                font-size: 11.5px;
+                                wrap: TextWrap.word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+
+                                Text {
+                                    text: "目标文件";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    width: 68px;
+                                    vertical-alignment: center;
+                                }
+
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    placeholder-text: "选择要计算校验和的文件...";
+                                    text <=> root.hash-file-path;
+                                }
+
+                                Button {
+                                    text: "选择文件...";
+                                    clicked => { root.hash-pick-file(); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+
+                                Text {
+                                    text: "校验清单";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    width: 68px;
+                                    vertical-alignment: center;
+                                }
+
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    placeholder-text: "可选 GNU 清单文件 (.sha256 / .md5 / .b3sum)...";
+                                    text <=> root.hash-manifest-path;
+                                }
+
+                                Button {
+                                    text: "选择清单...";
+                                    clicked => { root.hash-pick-manifest(); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: space-between;
+                                padding-top: 2px;
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+
+                                    Button {
+                                        text: "计算全部 9 种哈希";
+                                        primary: true;
+                                        enabled: !root.busy;
+                                        clicked => { root.hash-compute-all(); }
+                                    }
+
+                                    Button {
+                                        text: "验证校验清单";
+                                        enabled: !root.busy;
+                                        clicked => { root.hash-verify-manifest(); }
+                                    }
+                                }
+
+                                if root.hash-status != "" : Text {
+                                    text: root.hash-status;
+                                    color: Theme.accent;
+                                    font-size: 12px;
+                                    vertical-alignment: center;
+                                    overflow: TextOverflow.elide;
+                                }
+                            }
+                        }
+                    }
+
+                    // Hash results table
+                    Rectangle {
+                        vertical-stretch: 1;
+                        background: Theme.bg-base;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        border-radius: 8px;
+                        clip: true;
+
+                        VerticalLayout {
+                            padding: 0px;
+                            spacing: 0px;
+
+                            Rectangle {
+                                height: 32px;
+                                background: Theme.bg-elevated;
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 12px;
+                                    spacing: 10px;
+
+                                    Text {
+                                        text: "算法";
+                                        color: Theme.text-secondary;
+                                        font-size: 11.5px;
+                                        font-weight: 600;
+                                        width: 116px;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Text {
+                                        text: "十六进制摘要";
+                                        color: Theme.text-secondary;
+                                        font-size: 11.5px;
+                                        font-weight: 600;
+                                        horizontal-stretch: 1;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Text {
+                                        text: "操作";
+                                        color: Theme.text-secondary;
+                                        font-size: 11.5px;
+                                        font-weight: 600;
+                                        width: 58px;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                height: 1px;
+                                background: Theme.border;
+                            }
+
+                            if root.hash-rows.length == 0 : VerticalLayout {
+                                vertical-stretch: 1;
+                                alignment: center;
+                                padding: 20px;
+
+                                Text {
+                                    text: "选择目标文件后点击「计算全部 9 种哈希」查看结果。";
+                                    color: Theme.text-muted;
+                                    font-size: 12.5px;
+                                    horizontal-alignment: center;
+                                }
+                            }
+
+                            if root.hash-rows.length > 0 : ListView {
+                                vertical-stretch: 1;
+
+                                for row in root.hash-rows : Rectangle {
+                                    height: 36px;
+                                    background: hash-touch.has-hover ? Theme.bg-hover : transparent;
+
+                                    hash-touch := TouchArea {}
+
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 12px;
+                                        spacing: 10px;
+
+                                        Text {
+                                            text: row.algorithm;
+                                            color: Theme.accent;
+                                            font-size: 12px;
+                                            font-weight: 600;
+                                            width: 116px;
+                                            vertical-alignment: center;
+                                        }
+
+                                        Text {
+                                            text: row.hex;
+                                            color: Theme.text-primary;
+                                            font-family: "Cascadia Mono";
+                                            font-size: 11.5px;
+                                            horizontal-stretch: 1;
+                                            vertical-alignment: center;
+                                            overflow: TextOverflow.elide;
+                                        }
+
+                                        VerticalLayout {
+                                            width: 58px;
+                                            alignment: center;
+
+                                            CompactActionButton {
+                                                label: "复制";
+                                                clicked => { root.hash-copy-digest(row.hex); }
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        y: parent.height - 1px;
+                                        width: 100%;
+                                        height: 1px;
+                                        background: Theme.border;
+                                        opacity: 0.45;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ============================================================
+                // Tab 3: Batch Format Conversion
+                // ============================================================
+                if root.active-tab == 3 : VerticalLayout {
+                    vertical-stretch: 1;
+                    padding: 18px;
+                    spacing: 12px;
+
+                    Rectangle {
+                        background: Theme.bg-elevated;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        border-radius: 8px;
+
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 10px;
+
+                            Text {
+                                text: "批量归档格式转换";
+                                color: Theme.text-primary;
+                                font-size: 13px;
+                                font-weight: 600;
+                            }
+
+                            Text {
+                                text: "批量将多个源归档安全解包至临时沙箱后重新压缩为目标格式与算法（保留 Zip-Slip 防护）。";
+                                color: Theme.text-muted;
+                                font-size: 11.5px;
+                                wrap: TextWrap.word-wrap;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+
+                                Text {
+                                    text: "源归档集";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    width: 68px;
+                                    vertical-alignment: center;
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 1;
+                                    min-height: 32px;
+                                    background: Theme.bg-base;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    border-radius: 4px;
+
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        Text {
+                                            text: root.convert-inputs-summary == "" ? "尚未选择待转换的归档文件" : root.convert-inputs-summary;
+                                            color: root.convert-inputs-summary == "" ? Theme.text-muted : Theme.text-primary;
+                                            font-size: 12px;
+                                            vertical-alignment: center;
+                                            overflow: TextOverflow.elide;
+                                        }
+                                    }
+                                }
+
+                                Button {
+                                    text: "选择归档...";
+                                    clicked => { root.convert-pick-inputs(); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 8px;
+
+                                Text {
+                                    text: "输出目录";
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    width: 68px;
+                                    vertical-alignment: center;
+                                }
+
+                                LineEdit {
+                                    horizontal-stretch: 1;
+                                    placeholder-text: "转换后的归档输出目录...";
+                                    text <=> root.convert-output-dir;
+                                }
+
+                                Button {
+                                    text: "选择目录...";
+                                    clicked => { root.convert-pick-output-dir(); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 12px;
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 4px;
+
+                                    Text {
+                                        text: "目标格式";
+                                        color: Theme.text-secondary;
+                                        font-size: 12px;
+                                    }
+
+                                    ComboBox {
+                                        model: ["7z (.7z)", "ZIP (.zip)", "TAR (.tar)", "Zstd (.tar.zst)"];
+                                        current-index <=> root.convert-format-idx;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    horizontal-stretch: 1;
+                                    spacing: 4px;
+
+                                    Text {
+                                        text: "压缩算法";
+                                        color: Theme.text-secondary;
+                                        font-size: 12px;
+                                    }
+
+                                    ComboBox {
+                                        model: [
+                                            "Default (自动)",
+                                            "LZMA2",
+                                            "Fast-LZMA2",
+                                            "Zstd",
+                                            "Brotli",
+                                            "LZ4",
+                                            "Deflate",
+                                            "Store"
+                                        ];
+                                        current-index <=> root.convert-method-idx;
+                                    }
+                                }
+                            }
+
+                            VerticalLayout {
+                                spacing: 4px;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+                                    Text {
+                                        text: "压缩级别";
+                                        color: Theme.text-secondary;
+                                        font-size: 12px;
+                                    }
+                                    Text {
+                                        text: "级别 " + root.convert-level;
+                                        color: Theme.accent;
+                                        font-size: 12px;
+                                        font-weight: 600;
+                                    }
+                                }
+
+                                Slider {
+                                    minimum: 0;
+                                    maximum: 9;
+                                    step: 1;
+                                    value <=> root.convert-level-slider;
+                                    changed(val) => {
+                                        let rounded = round(val);
+                                        if (root.convert-level != rounded) {
+                                            root.convert-level = rounded;
+                                        }
+                                    }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                alignment: space-between;
+                                spacing: 10px;
+                                padding-top: 2px;
+
+                                CheckBox {
+                                    text: "校验新归档成功后删除原归档（分卷归档将自动跳过删除）";
+                                    checked <=> root.convert-delete-originals;
+                                }
+
+                                Button {
+                                    text: "开始批量转换";
+                                    primary: true;
+                                    enabled: !root.busy;
+                                    clicked => { root.convert-start(); }
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "转换日志";
+                        color: Theme.text-secondary;
+                        font-size: 12px;
+                        font-weight: 600;
+                    }
+
+                    TextEdit {
+                        vertical-stretch: 1;
+                        read-only: true;
+                        font-family: "Cascadia Mono";
+                        font-size: 12px;
+                        wrap: TextWrap.word-wrap;
+                        text: root.convert-log == "" ? "等待开始批量转换..." : root.convert-log;
+                    }
+                }
+
+                // ============================================================
+                // Tab 4: Offline Password Recovery (Mask / Dictionary + Rules)
+                // ============================================================
+                if root.active-tab == 4 : ScrollView {
+                    vertical-stretch: 1;
+                    horizontal-stretch: 1;
+                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+
+                    VerticalLayout {
+                        padding: 18px;
+                        spacing: 12px;
+
+                        Rectangle {
+                            background: Theme.bg-elevated;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            border-radius: 8px;
+
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+
+                                Text {
+                                    text: "本地遗忘密码恢复（多线程 + 断点续算）";
+                                    color: Theme.text-primary;
+                                    font-size: 13px;
+                                    font-weight: 600;
+                                }
+
+                                // Archive path
+                                HorizontalLayout {
+                                    spacing: 8px;
+
+                                    Text {
+                                        text: "目标归档";
+                                        color: Theme.text-secondary;
+                                        font-size: 12px;
+                                        width: 68px;
+                                        vertical-alignment: center;
+                                    }
+
+                                    LineEdit {
+                                        horizontal-stretch: 1;
+                                        placeholder-text: "选择加密的 ZIP / 7z / RAR 归档...";
+                                        text <=> root.recovery-archive-path;
+                                    }
+
+                                    Button {
+                                        text: "浏览...";
+                                        clicked => { root.recovery-pick-archive(); }
+                                    }
+                                }
+
+                                // Mode selector
+                                HorizontalLayout {
+                                    spacing: 8px;
+
+                                    ModePill {
+                                        label: "掩码模式 (Mask)";
+                                        active: root.recovery-mode == 0;
+                                        clicked => { root.recovery-mode = 0; }
+                                    }
+
+                                    ModePill {
+                                        label: "字典模式 (Wordlist + 规则变异)";
+                                        active: root.recovery-mode == 1;
+                                        clicked => { root.recovery-mode = 1; }
+                                    }
+                                }
+
+                                // Mode 0: Mask pattern
+                                if root.recovery-mode == 0 : VerticalLayout {
+                                    spacing: 4px;
+
+                                    Text {
+                                        text: "掩码表达式（占位符：?l 小写 · ?u 大写 · ?d 数字 · ?s 符号 · ?a 全部可见 ASCII）";
+                                        color: Theme.text-muted;
+                                        font-size: 11.5px;
+                                    }
+
+                                    LineEdit {
+                                        placeholder-text: "例如：ab?d?d 或 work?u?d?d?d";
+                                        text <=> root.recovery-mask;
+                                    }
+                                }
+
+                                // Mode 1: Wordlist + mutation rules
+                                if root.recovery-mode == 1 : VerticalLayout {
+                                    spacing: 8px;
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+
+                                        Text {
+                                            text: "字典文件";
+                                            color: Theme.text-secondary;
+                                            font-size: 12px;
+                                            width: 68px;
+                                            vertical-alignment: center;
+                                        }
+
+                                        LineEdit {
+                                            horizontal-stretch: 1;
+                                            placeholder-text: "选择 UTF-8 词表文件 (.txt)...";
+                                            text <=> root.recovery-wordlist-path;
+                                        }
+
+                                        Button {
+                                            text: "选择字典...";
+                                            clicked => { root.recovery-pick-wordlist(); }
+                                        }
+                                    }
+
+                                    Text {
+                                        text: "字典变换规则";
+                                        color: Theme.text-secondary;
+                                        font-size: 12px;
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 16px;
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 8px;
+
+                                            CheckBox {
+                                                text: "全小写 (lowercase)";
+                                                checked <=> root.recovery-rule-lower;
+                                            }
+
+                                            CheckBox {
+                                                text: "首字母大写 (Capitalize)";
+                                                checked <=> root.recovery-rule-capitalize;
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            horizontal-stretch: 1;
+                                            spacing: 8px;
+
+                                            CheckBox {
+                                                text: "全大写 (UPPERCASE)";
+                                                checked <=> root.recovery-rule-upper;
+                                            }
+
+                                            CheckBox {
+                                                text: "Leet 替换 (a→4, e→3, o→0)";
+                                                checked <=> root.recovery-rule-leet;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Checkpoint path
+                                HorizontalLayout {
+                                    spacing: 8px;
+
+                                    Text {
+                                        text: "断点文件";
+                                        color: Theme.text-secondary;
+                                        font-size: 12px;
+                                        width: 68px;
+                                        vertical-alignment: center;
+                                    }
+
+                                    LineEdit {
+                                        horizontal-stretch: 1;
+                                        placeholder-text: "可选断点续算 JSON 路径（每 10,000 次自动原子落盘）...";
+                                        text <=> root.recovery-checkpoint-path;
+                                    }
+
+                                    Button {
+                                        text: "选择路径...";
+                                        clicked => { root.recovery-pick-checkpoint(); }
+                                    }
+                                }
+
+                                // Start / Cancel controls
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    padding-top: 4px;
+
+                                    Button {
+                                        text: "开始恢复";
+                                        primary: true;
+                                        enabled: !root.recovery-running;
+                                        clicked => { root.recovery-start(); }
+                                    }
+
+                                    Button {
+                                        text: "停止并保存断点";
+                                        enabled: root.recovery-running;
+                                        clicked => { root.recovery-cancel(); }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Live progress card
+                        Rectangle {
+                            background: Theme.bg-elevated;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            border-radius: 8px;
+
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+
+                                    Text {
+                                        text: "实时吞吐与进度";
+                                        color: Theme.text-primary;
+                                        font-size: 12.5px;
+                                        font-weight: 600;
+                                    }
+
+                                    Text {
+                                        text: root.recovery-running ? "运行中" : "已就绪";
+                                        color: root.recovery-running ? Theme.accent : Theme.text-muted;
+                                        font-size: 11.5px;
+                                        font-weight: 600;
+                                    }
+                                }
+
+                                ProgressIndicator {
+                                    height: 6px;
+                                    indeterminate: root.recovery-running && root.recovery-progress <= 0.0;
+                                    progress: root.recovery-progress;
+                                }
+
+                                HorizontalLayout {
+                                    spacing: 12px;
+
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        background: Theme.bg-base;
+                                        border-width: 1px;
+                                        border-color: Theme.border;
+                                        border-radius: 6px;
+
+                                        VerticalLayout {
+                                            padding: 10px;
+                                            spacing: 2px;
+
+                                            Text {
+                                                text: "当前速率";
+                                                color: Theme.text-muted;
+                                                font-size: 11px;
+                                            }
+                                            Text {
+                                                text: root.recovery-rate-text;
+                                                color: Theme.accent;
+                                                font-size: 15px;
+                                                font-weight: 600;
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        horizontal-stretch: 1;
+                                        background: Theme.bg-base;
+                                        border-width: 1px;
+                                        border-color: Theme.border;
+                                        border-radius: 6px;
+
+                                        VerticalLayout {
+                                            padding: 10px;
+                                            spacing: 2px;
+
+                                            Text {
+                                                text: "累计尝试次数";
+                                                color: Theme.text-muted;
+                                                font-size: 11px;
+                                            }
+                                            Text {
+                                                text: root.recovery-attempts-text;
+                                                color: Theme.text-primary;
+                                                font-size: 15px;
+                                                font-weight: 600;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if root.recovery-status-text != "" : Text {
+                                    text: root.recovery-status-text;
+                                    color: Theme.text-secondary;
+                                    font-size: 12px;
+                                    wrap: TextWrap.word-wrap;
+                                }
+                            }
+                        }
+
+                        // Recovery result card (masked by default with explicit reveal toggle)
+                        if root.recovery-found : Rectangle {
+                            background: Theme.bg-elevated;
+                            border-width: 1px;
+                            border-color: Theme.success;
+                            border-radius: 8px;
+
+                            VerticalLayout {
+                                padding: 14px;
+                                spacing: 8px;
+
+                                HorizontalLayout {
+                                    alignment: space-between;
+
+                                    Text {
+                                        text: "已成功恢复归档密码";
+                                        color: Theme.success;
+                                        font-size: 13px;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+
+                                    Button {
+                                        text: root.recovery-reveal ? "隐藏密码" : "显示明文";
+                                        clicked => { root.recovery-toggle-reveal(); }
+                                    }
+                                }
+
+                                LineEdit {
+                                    read-only: true;
+                                    input-type: root.recovery-reveal ? InputType.text : InputType.password;
+                                    text: root.recovery-result-text;
+                                }
+
+                                Text {
+                                    text: "提示：恢复结果仅驻留当前会话内存，默认掩码显示，绝不自动写入日志。";
+                                    color: Theme.text-muted;
+                                    font-size: 11px;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+}

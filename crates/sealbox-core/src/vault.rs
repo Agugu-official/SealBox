@@ -296,6 +296,78 @@ impl SqlitePasswordVault {
         Ok(out)
     }
 
+    /// Scans active (non-deleted) vault records and returns the first record whose decrypted
+    /// secret matches `secret`, without logging or persisting plaintext.
+    pub fn find_record_by_secret(&self, secret: &SecretPassword) -> Result<Option<PasswordRecord>> {
+        let conn = self.lock_conn()?;
+        find_record_by_secret_conn(&conn, &self.key, secret)
+    }
+
+    /// Saves a newly discovered archive password into the vault without creating duplicates or
+    /// overwriting unrelated entries that happen to share `suggested_label`.
+    ///
+    /// - If the exact secret value is already stored in an active record, returns
+    ///   `Ok((existing.id, false))`.
+    /// - Otherwise, picks a non-colliding label (`suggested_label`, or `suggested_label (2)`,
+    ///   `suggested_label (3)`, ... if `suggested_label` is already taken) and inserts a new
+    ///   record atomically, returning `Ok((new_id, true))`.
+    pub fn save_discovered_password(
+        &self,
+        suggested_label: &str,
+        secret: &SecretPassword,
+        tags: &[String],
+    ) -> Result<(i64, bool)> {
+        let mut conn = self.lock_conn()?;
+        let tx = conn
+            .transaction()
+            .map_err(|e| SealBoxError::Vault(format!("failed to begin save tx: {e}")))?;
+
+        if let Some(existing) = find_record_by_secret_conn(&tx, &self.key, secret)? {
+            return Ok((existing.id, false));
+        }
+
+        let chosen_label = resolve_discovered_label(&tx, suggested_label)?;
+        let now = now_unix_secs();
+        let uuid = generate_uuid_v4();
+        let tags_json =
+            serde_json::to_string(tags).map_err(|e| SealBoxError::Vault(e.to_string()))?;
+        let (nonce, ct) = encrypt_bytes(
+            &self.key,
+            secret.expose().as_bytes(),
+            chosen_label.as_bytes(),
+        )?;
+
+        tx.execute(
+            "INSERT INTO passwords (
+                 uuid, label, secret_nonce, secret_ct, tags_json, manual_priority,
+                 created_unix, updated_unix, updated_at, deleted
+             )
+             VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6, ?6, ?6, 0)",
+            params![
+                uuid,
+                chosen_label,
+                nonce.as_slice(),
+                ct.as_slice(),
+                tags_json,
+                now
+            ],
+        )
+        .map_err(|e| SealBoxError::Vault(e.to_string()))?;
+
+        let new_id: i64 = tx
+            .query_row(
+                "SELECT id FROM passwords WHERE label = ?1",
+                params![&chosen_label],
+                |row| row.get(0),
+            )
+            .map_err(|e| SealBoxError::Vault(e.to_string()))?;
+
+        tx.commit()
+            .map_err(|e| SealBoxError::Vault(format!("failed to commit save tx: {e}")))?;
+
+        Ok((new_id, true))
+    }
+
     /// Soft-deletes an entry by `id`, recording a syncable tombstone (`deleted = 1`) at `now_unix`
     /// and overwriting the stored ciphertext with an empty payload.
     ///
@@ -1409,6 +1481,106 @@ fn migrate_schema(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+fn find_record_by_secret_conn(
+    conn: &Connection,
+    key: &MasterKey,
+    secret: &SecretPassword,
+) -> Result<Option<PasswordRecord>> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT id, label, secret_nonce, secret_ct, tags_json, manual_priority,
+                    success_count, failure_count, last_success_unix
+             FROM passwords
+             WHERE deleted = 0
+             ORDER BY id ASC",
+        )
+        .map_err(|e| SealBoxError::Vault(e.to_string()))?;
+
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Vec<u8>>(2)?,
+                row.get::<_, Vec<u8>>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i32>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, Option<i64>>(8)?,
+            ))
+        })
+        .map_err(|e| SealBoxError::Vault(e.to_string()))?;
+
+    for row in rows {
+        let (
+            id,
+            label,
+            nonce,
+            ct,
+            tags_json,
+            manual_priority,
+            success_count,
+            failure_count,
+            last_success_unix,
+        ) = row.map_err(|e| SealBoxError::Vault(e.to_string()))?;
+
+        let candidate = decrypt_secret(key, &nonce, &ct, label.as_bytes())?;
+        if candidate.expose() == secret.expose() {
+            let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+            return Ok(Some(PasswordRecord {
+                id,
+                label,
+                tags,
+                manual_priority,
+                success_count: success_count.max(0) as u64,
+                failure_count: failure_count.max(0) as u64,
+                last_success_unix,
+            }));
+        }
+    }
+
+    Ok(None)
+}
+
+fn resolve_discovered_label(conn: &Connection, suggested: &str) -> Result<String> {
+    let base = {
+        let trimmed = suggested.trim();
+        if trimmed.is_empty() {
+            "discovered"
+        } else {
+            trimmed
+        }
+    };
+
+    let exists = |candidate: &str| -> Result<bool> {
+        let found: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM passwords WHERE label = ?1",
+                params![candidate],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| SealBoxError::Vault(e.to_string()))?;
+        Ok(found.is_some())
+    };
+
+    if !exists(base)? {
+        return Ok(base.to_string());
+    }
+
+    for suffix in 2u32..=100_000 {
+        let candidate = format!("{base} ({suffix})");
+        if !exists(&candidate)? {
+            return Ok(candidate);
+        }
+    }
+
+    Err(SealBoxError::Vault(format!(
+        "unable to allocate unique label for '{base}'"
+    )))
+}
+
 fn resolve_unique_label(conn: &Connection, desired: &str, owner_uuid: &str) -> Result<String> {
     let collides = |candidate: &str| -> Result<bool> {
         let existing_uuid: Option<String> = conn
@@ -2076,6 +2248,174 @@ mod tests {
             Err(SealBoxError::UnsafePath(_))
         ));
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn find_record_by_secret_matches_active_entries_and_ignores_soft_deleted() {
+        let dir = temp_vault_dir("find_by_secret");
+        let db_path = dir.join("find.sbvault");
+        let master = SecretPassword::new("FindMaster#2026");
+        let vault = SqlitePasswordVault::open(&db_path, &master).unwrap();
+
+        let id1 = vault
+            .upsert_password(
+                "alpha-archive",
+                &SecretPassword::new("secret-alpha"),
+                &["tag-a".into()],
+                3,
+            )
+            .unwrap();
+        let id2 = vault
+            .upsert_password(
+                "beta-archive",
+                &SecretPassword::new("secret-beta"),
+                &["tag-b".into()],
+                1,
+            )
+            .unwrap();
+
+        let found_alpha = vault
+            .find_record_by_secret(&SecretPassword::new("secret-alpha"))
+            .unwrap()
+            .expect("must find active alpha secret");
+        assert_eq!(found_alpha.id, id1);
+        assert_eq!(found_alpha.label, "alpha-archive");
+        assert_eq!(found_alpha.tags, vec!["tag-a".to_string()]);
+        assert_eq!(found_alpha.manual_priority, 3);
+
+        let found_beta = vault
+            .find_record_by_secret(&SecretPassword::new("secret-beta"))
+            .unwrap()
+            .expect("must find active beta secret");
+        assert_eq!(found_beta.id, id2);
+        assert_eq!(found_beta.label, "beta-archive");
+
+        assert!(
+            vault
+                .find_record_by_secret(&SecretPassword::new("not-in-vault"))
+                .unwrap()
+                .is_none()
+        );
+
+        // Soft-deleted records must not be returned by find_record_by_secret.
+        assert!(vault.delete_password_by_id(id1, 1_765_000_000).unwrap());
+        assert!(
+            vault
+                .find_record_by_secret(&SecretPassword::new("secret-alpha"))
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            vault
+                .find_record_by_secret(&SecretPassword::new("secret-beta"))
+                .unwrap()
+                .expect("beta must remain searchable")
+                .id,
+            id2
+        );
+
+        drop(vault);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_discovered_password_deduplicates_secrets_and_never_overwrites_same_label() {
+        let dir = temp_vault_dir("save_discovered");
+        let db_path = dir.join("discovered.sbvault");
+        let master = SecretPassword::new("DiscoverMaster#2026");
+        let vault = SqlitePasswordVault::open(&db_path, &master).unwrap();
+
+        let pass_one = SecretPassword::new("ArchivePass#One!");
+        let pass_two = SecretPassword::new("ArchivePass#Two!");
+        let pass_three = SecretPassword::new("ArchivePass#Three!");
+
+        // Seed an existing entry under "release.7z".
+        let id1 = vault
+            .upsert_password("release.7z", &pass_one, &["seed".into()], 5)
+            .unwrap();
+
+        // Saving the same secret under a different suggested label must deduplicate (despite
+        // random AES-GCM nonces) and return the original record ID with inserted == false.
+        let (dedup_id, inserted) = vault
+            .save_discovered_password("completely-different.7z", &pass_one, &["auto".into()])
+            .unwrap();
+        assert_eq!(dedup_id, id1);
+        assert!(!inserted);
+        assert_eq!(vault.list_records().unwrap().len(), 1);
+
+        // Saving a DIFFERENT secret with the SAME suggested label "release.7z" must NOT overwrite
+        // the existing entry; it must allocate "release.7z (2)".
+        let (id2, inserted2) = vault
+            .save_discovered_password("release.7z", &pass_two, &["discovered".into()])
+            .unwrap();
+        assert!(inserted2);
+        assert_ne!(id2, id1);
+
+        // A third distinct secret sharing "release.7z" must allocate "release.7z (3)".
+        let (id3, inserted3) = vault
+            .save_discovered_password("release.7z", &pass_three, &[])
+            .unwrap();
+        assert!(inserted3);
+        assert_ne!(id3, id1);
+        assert_ne!(id3, id2);
+
+        // Re-discovering pass_two under any label deduplicates back to id2.
+        let (dedup2, inserted_again) = vault
+            .save_discovered_password("release.7z", &pass_two, &[])
+            .unwrap();
+        assert_eq!(dedup2, id2);
+        assert!(!inserted_again);
+
+        let records = vault.list_records().unwrap();
+        assert_eq!(records.len(), 3);
+        assert_eq!(records[0].label, "release.7z");
+        assert_eq!(records[1].label, "release.7z (2)");
+        assert_eq!(records[1].tags, vec!["discovered".to_string()]);
+        assert_eq!(records[2].label, "release.7z (3)");
+
+        // All three secrets must remain intact and decrypt cleanly under their disambiguated AAD labels.
+        assert_eq!(vault.get_secret(id1).unwrap().expose(), pass_one.expose());
+        assert_eq!(vault.get_secret(id2).unwrap().expose(), pass_two.expose());
+        assert_eq!(vault.get_secret(id3).unwrap().expose(), pass_three.expose());
+
+        // Soft-deleting id1 leaves a tombstone on "release.7z"; saving a new secret with
+        // suggested_label "release.7z" must avoid the tombstone label cleanly ("release.7z (4)").
+        assert!(vault.delete_password_by_id(id1, 1_765_000_500).unwrap());
+        let pass_four = SecretPassword::new("ArchivePass#Four!");
+        let (id4, inserted4) = vault
+            .save_discovered_password("release.7z", &pass_four, &[])
+            .unwrap();
+        assert!(inserted4);
+        let rec4 = vault
+            .list_records()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == id4)
+            .expect("inserted record must exist");
+        assert_eq!(rec4.label, "release.7z (4)");
+        assert_eq!(vault.get_secret(id4).unwrap().expose(), pass_four.expose());
+
+        // Blank suggested label falls back cleanly and disambiguates on subsequent distinct secrets.
+        let (blank_id1, blank_ins1) = vault
+            .save_discovered_password("   ", &SecretPassword::new("BlankPass#1"), &[])
+            .unwrap();
+        let (blank_id2, blank_ins2) = vault
+            .save_discovered_password("", &SecretPassword::new("BlankPass#2"), &[])
+            .unwrap();
+        assert!(blank_ins1);
+        assert!(blank_ins2);
+        let active = vault.list_records().unwrap();
+        assert_eq!(
+            active.iter().find(|r| r.id == blank_id1).unwrap().label,
+            "discovered"
+        );
+        assert_eq!(
+            active.iter().find(|r| r.id == blank_id2).unwrap().label,
+            "discovered (2)"
+        );
+
+        drop(vault);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -52,6 +52,8 @@ clap = { version = "4.6.10", features = ["derive"] }
 uniffi = "0.33.0"
 slint = "1.19.1"
 slint-build = "1.19.1"
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+windows-sys = "0.61"
 cmake = "0.1.58"
 
 # Size & speed optimized release profile for desktop and mobile distribution

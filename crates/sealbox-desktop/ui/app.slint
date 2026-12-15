@@ -1,91 +1,2712 @@
-import { Button, HorizontalBox, VerticalBox, LineEdit, ListView } from "std-widgets.slint";
+// SealBox Desktop UI — Main Application Window (Windows 11 Fluent Utility)
+// Supports Full Workbench Mode, Keka-style Mini Drop-Zone Mode, Gallery View,
+// Virtualized Multi-Column File Table, Fast Drag-Out, and All Modal Dialogs.
 
-export struct FileRow {
-    name: string,
-    size: string,
-    packed: string,
-    encrypted: bool,
+import { ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
+import {
+    Theme,
+    TabRow,
+    BreadcrumbRow,
+    DirNodeRow,
+    FileRow,
+    GalleryThumbRow,
+    GalleryGridRow,
+    VaultRow,
+    PresetOption,
+    HashDigestRow,
+    RecentItem,
+} from "./theme.slint";
+import {
+    ToolbarBtn,
+    IconPill,
+    Badge,
+    SectionHeader,
+    Divider,
+    ProgressTrack,
+} from "./components.slint";
+import { PreviewOverlay } from "./preview_overlay.slint";
+import { CompressDialog } from "./compress_dialog.slint";
+import { VaultDialog } from "./vault_dialog.slint";
+import { ToolsDialog } from "./tools_dialog.slint";
+import {
+    PasswordPromptDialog,
+    ExtractDialog,
+    RenameDialog,
+    SavePasswordBanner,
+} from "./prompt_dialogs.slint";
+
+export {
+    Theme,
+    TabRow,
+    BreadcrumbRow,
+    DirNodeRow,
+    FileRow,
+    GalleryThumbRow,
+    GalleryGridRow,
+    VaultRow,
+    PresetOption,
+    HashDigestRow,
+    RecentItem,
 }
 
-export component MainWindow inherits Window {
-    title: "SealBox";
-    preferred-width: 960px;
-    preferred-height: 620px;
-    background: #181a1f;
+// ============================================================================
+// Internal Workbench Sub-Components
+// ============================================================================
 
-    in-out property <string> current-archive: "";
-    in-out property <string> current-dir: "/";
-    in-out property <string> status-text: "Ready";
-    in-out property <[FileRow]> rows: [];
+component TabChip inherits Rectangle {
+    in property <TabRow> tab;
+    callback activated();
+    callback closed();
 
-    callback open-archive();
-    callback extract-clicked();
-    callback smart-probe-clicked();
-    callback open-vault-clicked();
+    height: 30px;
+    min-width: 112px;
+    max-width: 240px;
+    border-radius: Theme.radius-sm;
+    border-width: 1px;
+    background: tab.active
+        ? Theme.surface
+        : (tab-ta.has-hover ? Theme.card-hover : Colors.transparent);
+    border-color: tab.active
+        ? Theme.border
+        : (tab-ta.has-hover ? Theme.border-subtle : Colors.transparent);
+    clip: true;
 
-    VerticalBox {
-        padding: 8px;
+    animate background, border-color { duration: 110ms; easing: ease-out; }
+
+    tab-ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.activated(); }
+    }
+
+    // Top Fluent accent bar on active tab
+    if tab.active : Rectangle {
+        x: 10px;
+        y: 0px;
+        width: parent.width - 20px;
+        height: 2px;
+        border-radius: 1px;
+        background: tab.is-nested ? Theme.purple : Theme.accent;
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 6px;
         spacing: 6px;
 
-        // Compact desktop utility toolbar
-        HorizontalBox {
-            spacing: 6px;
-            Button { text: "Open"; clicked => { root.open-archive(); } }
-            Button { text: "Extract"; clicked => { root.extract-clicked(); } }
-            Button { text: "Smart Unlock"; clicked => { root.smart-probe-clicked(); } }
-            Button { text: "Password Vault"; clicked => { root.open-vault-clicked(); } }
-            Rectangle { horizontal-stretch: 1; }
-            LineEdit {
-                placeholder-text: "Filter files...";
-                width: 220px;
+        if tab.is-nested : Text {
+            text: "↳";
+            color: Theme.purple;
+            font-size: Theme.font-sm;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+
+        if tab.format-badge != "" : VerticalLayout {
+            alignment: center;
+            Badge {
+                text: tab.format-badge;
+                tone: tab.is-nested ? "purple" : (tab.active ? "accent" : "neutral");
+                compact: true;
             }
         }
 
-        // Archive path bar
-        Rectangle {
-            height: 28px;
-            background: #20232a;
-            border-radius: 4px;
-            HorizontalBox {
-                padding-left: 8px;
-                padding-right: 8px;
+        Text {
+            text: tab.title;
+            color: tab.active ? Theme.text-primary : Theme.text-secondary;
+            font-size: Theme.font-sm;
+            font-weight: tab.active ? 600 : 400;
+            vertical-alignment: center;
+            overflow: TextOverflow.elide;
+            horizontal-stretch: 1;
+        }
+
+        VerticalLayout {
+            alignment: center;
+            Rectangle {
+                width: 18px;
+                height: 18px;
+                border-radius: Theme.radius-xs;
+                background: close-ta.pressed
+                    ? Theme.danger
+                    : (close-ta.has-hover ? Theme.danger-soft : Colors.transparent);
+
+                animate background { duration: 100ms; }
+
+                close-ta := TouchArea {
+                    mouse-cursor: MouseCursor.pointer;
+                    clicked => { root.closed(); }
+                }
+
                 Text {
-                    text: root.current-archive == "" ? "Drop an archive here or click Open" : root.current-archive + "  [" + root.current-dir + "]";
-                    color: #cfd5df;
+                    text: "×";
+                    color: close-ta.pressed
+                        ? Theme.text-on-accent
+                        : (close-ta.has-hover ? Theme.danger : Theme.text-muted);
+                    font-size: 13px;
+                    font-weight: 600;
+                    horizontal-alignment: center;
                     vertical-alignment: center;
                 }
             }
         }
+    }
+}
 
-        // Virtualized file list area (Stage 3 expands into full multi-column sortable table)
-        Rectangle {
-            vertical-stretch: 1;
-            background: #14161a;
-            border-color: #2b303a;
-            border-width: 1px;
-            border-radius: 4px;
+component ColumnHeaderCell inherits Rectangle {
+    in property <string> label: "";
+    in property <int> col-id: 0;
+    in property <int> active-sort-col: 0;
+    in property <bool> sort-ascending: true;
+    in property <TextHorizontalAlignment> text-align: TextHorizontalAlignment.left;
+    in property <bool> clickable: true;
+    callback sort-clicked(int);
 
-            ListView {
-                for row in root.rows : HorizontalBox {
-                    height: 26px;
-                    padding-left: 8px;
-                    padding-right: 8px;
-                    Text { text: row.name; color: #e6ebf2; horizontal-stretch: 3; vertical-alignment: center; }
-                    Text { text: row.size; color: #9aa3b2; horizontal-stretch: 1; vertical-alignment: center; }
-                    Text { text: row.packed; color: #9aa3b2; horizontal-stretch: 1; vertical-alignment: center; }
+    private property <bool> is-active: root.clickable && root.col-id == root.active-sort-col;
+    private property <string> indicator: root.is-active
+        ? (root.sort-ascending ? " ▲" : " ▼")
+        : "";
+
+    height: 100%;
+    background: root.clickable && hdr-ta.pressed
+        ? Theme.card-active
+        : (root.clickable && hdr-ta.has-hover ? Theme.card-hover : Colors.transparent);
+    border-radius: Theme.radius-xs;
+
+    animate background { duration: 100ms; }
+
+    hdr-ta := TouchArea {
+        enabled: root.clickable;
+        mouse-cursor: root.clickable ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.sort-clicked(root.col-id); }
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+
+        Text {
+            text: root.label + root.indicator;
+            color: root.is-active ? Theme.accent : Theme.text-muted;
+            font-size: Theme.font-xs;
+            font-weight: root.is-active ? 700 : 600;
+            vertical-alignment: center;
+            horizontal-alignment: root.text-align;
+            overflow: TextOverflow.elide;
+            horizontal-stretch: 1;
+        }
+    }
+}
+
+component DirTreeRow inherits Rectangle {
+    in property <DirNodeRow> node;
+    callback clicked(string);
+
+    height: 28px;
+    background: node.active
+        ? Theme.row-selected
+        : (tree-ta.has-hover ? Theme.row-hover : Colors.transparent);
+
+    animate background { duration: 100ms; }
+
+    tree-ta := TouchArea {
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.clicked(root.node.path); }
+    }
+
+    if node.active : Rectangle {
+        x: 0px;
+        y: 4px;
+        width: 3px;
+        height: parent.height - 8px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+
+    HorizontalLayout {
+        padding-left: 10px + min(root.node.depth, 8) * 14px;
+        padding-right: 8px;
+        spacing: 6px;
+
+        Text {
+            text: root.node.active ? "▾" : "▸";
+            color: root.node.active ? Theme.accent : Theme.text-muted;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+
+        Text {
+            text: root.node.name;
+            color: root.node.active ? Theme.text-primary : Theme.text-secondary;
+            font-size: Theme.font-sm;
+            font-weight: root.node.active ? 600 : 400;
+            vertical-alignment: center;
+            overflow: TextOverflow.elide;
+            horizontal-stretch: 1;
+        }
+
+        if root.node.child-count > 0 : Text {
+            text: root.node.child-count;
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            vertical-alignment: center;
+        }
+    }
+}
+
+component FileListRow inherits Rectangle {
+    in property <FileRow> item;
+    in property <bool> striped: false;
+
+    callback row-clicked(int);
+    callback row-double-clicked(int);
+    callback row-drag-out(int);
+
+    height: 32px;
+    background: item.selected
+        ? (row-ta.has-hover ? Theme.row-selected-hover : Theme.row-selected)
+        : (row-ta.has-hover ? Theme.row-hover : (striped ? Theme.row-stripe : Theme.bg));
+
+    animate background { duration: 90ms; }
+
+    row-ta := TouchArea {
+        property <bool> drag-fired: false;
+        mouse-cursor: MouseCursor.pointer;
+
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                self.drag-fired = false;
+            }
+        }
+
+        moved => {
+            if (self.pressed && !self.drag-fired && root.item.entry-index >= 0) {
+                if ((self.mouse-x - self.pressed-x) > 10px
+                    || (self.pressed-x - self.mouse-x) > 10px
+                    || (self.mouse-y - self.pressed-y) > 10px
+                    || (self.pressed-y - self.mouse-y) > 10px) {
+                    self.drag-fired = true;
+                    root.row-drag-out(root.item.entry-index);
                 }
             }
         }
 
-        // Status bar
-        HorizontalBox {
-            height: 22px;
+        clicked => {
+            root.row-clicked(root.item.row-index);
+        }
+
+        double-clicked => {
+            root.row-double-clicked(root.item.row-index);
+        }
+    }
+
+    // Left Fluent accent selection indicator
+    if item.selected : Rectangle {
+        x: 0px;
+        y: 4px;
+        width: 3px;
+        height: parent.height - 8px;
+        border-radius: 1.5px;
+        background: Theme.accent;
+    }
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 0px;
+
+        // Column 0: Icon + Name + Inline Badges
+        HorizontalLayout {
+            horizontal-stretch: 1;
+            min-width: 220px;
+            padding-left: 4px;
+            padding-right: 8px;
+            spacing: 7px;
+
+            // Semantic file-type glyph chip
+            VerticalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 20px;
+                    height: 20px;
+                    border-radius: 5px;
+                    background: item.is-dir ? Theme.warning-soft
+                        : item.is-nested-archive ? Theme.purple-soft
+                        : item.is-symlink ? Theme.danger-soft
+                        : item.is-image ? Theme.info-soft
+                        : item.is-encrypted ? Theme.warning-soft
+                        : Theme.card;
+                    border-width: 1px;
+                    border-color: item.is-dir ? Theme.warning-border
+                        : item.is-nested-archive ? Theme.purple-border
+                        : item.is-symlink ? Theme.danger-border
+                        : item.is-image ? Theme.info-border
+                        : item.is-encrypted ? Theme.warning-border
+                        : Theme.border-subtle;
+
+                    Text {
+                        text: item.is-dir ? "▸"
+                            : item.is-nested-archive ? "◈"
+                            : item.is-symlink ? "↗"
+                            : item.is-image ? "▣"
+                            : item.is-encrypted ? "∗"
+                            : "▪";
+                        color: item.is-dir ? Theme.warning
+                            : item.is-nested-archive ? Theme.purple
+                            : item.is-symlink ? Theme.danger
+                            : item.is-image ? Theme.info
+                            : item.is-encrypted ? Theme.warning
+                            : Theme.text-muted;
+                        font-size: 11px;
+                        font-weight: 700;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
             Text {
-                text: root.status-text;
-                color: #8b95a5;
-                font-size: 12px;
+                text: item.name;
+                color: item.is-symlink ? Theme.danger : Theme.text-primary;
+                font-size: Theme.font-md;
+                font-weight: (item.is-dir || item.selected) ? 600 : 400;
                 vertical-alignment: center;
+                overflow: TextOverflow.elide;
+                horizontal-stretch: 1;
+            }
+
+            if item.is-encrypted : VerticalLayout {
+                alignment: center;
+                Badge { text: "加密"; tone: "warning"; compact: true; }
+            }
+
+            if item.is-nested-archive : VerticalLayout {
+                alignment: center;
+                Badge { text: "嵌套"; tone: "purple"; compact: true; }
+            }
+
+            if item.is-symlink : VerticalLayout {
+                alignment: center;
+                Badge { text: "链接"; tone: "danger"; compact: true; }
+            }
+
+            if item.badge != "" : VerticalLayout {
+                alignment: center;
+                Badge { text: item.badge; tone: "neutral"; compact: true; }
             }
         }
+
+        // Column 1: Uncompressed Size
+        Text {
+            width: 96px;
+            text: item.size-text;
+            color: Theme.text-secondary;
+            font-size: Theme.font-sm;
+            horizontal-alignment: TextHorizontalAlignment.right;
+            vertical-alignment: center;
+            overflow: TextOverflow.elide;
+        }
+
+        // Column 2: Packed Size
+        Text {
+            width: 96px;
+            text: item.packed-text;
+            color: Theme.text-muted;
+            font-size: Theme.font-sm;
+            horizontal-alignment: TextHorizontalAlignment.right;
+            vertical-alignment: center;
+            overflow: TextOverflow.elide;
+        }
+
+        // Column 3: Compression Ratio
+        Text {
+            width: 74px;
+            text: item.ratio-text;
+            color: item.is-dir ? Theme.text-muted : Theme.success;
+            font-size: Theme.font-sm;
+            horizontal-alignment: TextHorizontalAlignment.right;
+            vertical-alignment: center;
+            overflow: TextOverflow.elide;
+        }
+
+        // Column 4: Modified Timestamp
+        Text {
+            width: 138px;
+            text: item.modified-text;
+            color: Theme.text-muted;
+            font-size: Theme.font-sm;
+            horizontal-alignment: TextHorizontalAlignment.right;
+            vertical-alignment: center;
+            overflow: TextOverflow.elide;
+        }
+
+        // Column 5: CRC32
+        Text {
+            width: 84px;
+            text: item.crc-text;
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            horizontal-alignment: TextHorizontalAlignment.right;
+            vertical-alignment: center;
+            overflow: TextOverflow.elide;
+        }
+    }
+
+    // Subtle hairline divider at row bottom
+    Rectangle {
+        x: 0px;
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: Theme.border-subtle;
+        opacity: 0.45;
+    }
+}
+
+component GalleryCard inherits Rectangle {
+    in property <GalleryThumbRow> item;
+
+    callback clicked();
+    callback double-clicked();
+    callback drag-out();
+
+    border-radius: Theme.radius-md;
+    border-width: item.selected ? 2px : 1px;
+    background: item.selected
+        ? Theme.row-selected
+        : (card-ta.has-hover ? Theme.card-hover : Theme.card);
+    border-color: item.selected
+        ? Theme.accent
+        : (card-ta.has-hover ? Theme.border-strong : Theme.border);
+    clip: true;
+
+    animate background, border-color { duration: 110ms; easing: ease-out; }
+
+    card-ta := TouchArea {
+        property <bool> drag-fired: false;
+        mouse-cursor: MouseCursor.pointer;
+
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down) {
+                self.drag-fired = false;
+            }
+        }
+
+        moved => {
+            if (self.pressed && !self.drag-fired && root.item.entry-index >= 0) {
+                if ((self.mouse-x - self.pressed-x) > 10px
+                    || (self.pressed-x - self.mouse-x) > 10px
+                    || (self.mouse-y - self.pressed-y) > 10px
+                    || (self.pressed-y - self.mouse-y) > 10px) {
+                    self.drag-fired = true;
+                    root.drag-out();
+                }
+            }
+        }
+
+        clicked => { root.clicked(); }
+        double-clicked => { root.double-clicked(); }
+    }
+
+    VerticalLayout {
+        padding: 6px;
+        spacing: 6px;
+
+        // Thumbnail preview stage
+        Rectangle {
+            vertical-stretch: 1;
+            border-radius: Theme.radius-sm;
+            background: Theme.well-bg;
+            border-width: 1px;
+            border-color: Theme.border-subtle;
+            clip: true;
+
+            if item.loaded : Image {
+                x: 4px;
+                y: 4px;
+                width: parent.width - 8px;
+                height: parent.height - 8px;
+                source: item.thumb;
+                image-fit: ImageFit.contain;
+            }
+
+            if !item.loaded : VerticalLayout {
+                alignment: center;
+                spacing: 4px;
+
+                Text {
+                    text: "▣";
+                    color: Theme.text-muted;
+                    font-size: 20px;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: "解码缩略图...";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-xs;
+                    horizontal-alignment: center;
+                }
+            }
+        }
+
+        // Caption strip
+        VerticalLayout {
+            spacing: 2px;
+            padding-left: 2px;
+            padding-right: 2px;
+
+            Text {
+                text: item.name;
+                color: Theme.text-primary;
+                font-size: Theme.font-sm;
+                font-weight: item.selected ? 600 : 500;
+                overflow: TextOverflow.elide;
+            }
+
+            HorizontalLayout {
+                alignment: space-between;
+                spacing: 4px;
+
+                Text {
+                    text: item.size-text;
+                    color: Theme.text-muted;
+                    font-size: Theme.font-xs;
+                    overflow: TextOverflow.elide;
+                }
+
+                if item.selected || card-ta.has-hover : Text {
+                    text: "Space 看图";
+                    color: Theme.accent;
+                    font-size: 10px;
+                    font-weight: 600;
+                }
+            }
+        }
+    }
+}
+
+component VirtualizedFileList inherits Rectangle {
+    in property <[FileRow]> rows: [];
+    in property <int> focused-row: -1;
+
+    callback row-clicked(int);
+    callback row-double-clicked(int);
+    callback row-drag-out(int);
+
+    background: Colors.transparent;
+
+    changed focused-row => {
+        if (root.focused-row >= 0) {
+            if (-(root.focused-row * 32px) > lv.content-y) {
+                lv.content-y = -(root.focused-row * 32px);
+            } else if (lv.content-y > -((root.focused-row + 1) * 32px - lv.visible-height)) {
+                lv.content-y = min(0px, -((root.focused-row + 1) * 32px - lv.visible-height));
+            }
+        }
+    }
+
+    lv := ListView {
+        width: 100%;
+        height: 100%;
+
+        for row[idx] in root.rows : FileListRow {
+            item: row;
+            striped: mod(idx, 2) == 1;
+            row-clicked(r) => { root.row-clicked(r); }
+            row-double-clicked(r) => { root.row-double-clicked(r); }
+            row-drag-out(entry-idx) => { root.row-drag-out(entry-idx); }
+        }
+    }
+}
+
+component VirtualizedGalleryGrid inherits Rectangle {
+    in property <[GalleryGridRow]> grid-rows: [];
+
+    callback columns-changed(int);
+    callback card-clicked(int);
+    callback card-double-clicked(int);
+    callback card-drag-out(int);
+
+    property <int> computed-cols: max(1, floor((self.width - 24px + 12px) / (168px + 12px)));
+
+    background: Colors.transparent;
+
+    init => {
+        root.columns-changed(root.computed-cols);
+    }
+
+    changed computed-cols => {
+        root.columns-changed(root.computed-cols);
+    }
+
+    ListView {
+        width: 100%;
+        height: 100%;
+
+        for grid-row in root.grid-rows : Rectangle {
+            height: 204px;
+            background: Colors.transparent;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                padding-top: 6px;
+                padding-bottom: 6px;
+                spacing: 12px;
+                alignment: start;
+
+                for item in grid-row.items : GalleryCard {
+                    width: 168px;
+                    height: 192px;
+                    item: item;
+
+                    clicked => { root.card-clicked(item.entry-index); }
+                    double-clicked => { root.card-double-clicked(item.entry-index); }
+                    drag-out => { root.card-drag-out(item.entry-index); }
+                }
+            }
+        }
+    }
+}
+
+// ============================================================================
+// MainWindow
+// ============================================================================
+
+export component MainWindow inherits Window {
+    title: root.window-title;
+    preferred-width: root.mini-drop-mode ? 400px : 1180px;
+    preferred-height: root.mini-drop-mode ? 340px : 740px;
+    min-width: root.mini-drop-mode ? 320px : 840px;
+    min-height: root.mini-drop-mode ? 280px : 540px;
+    background: Theme.bg;
+    forward-focus: root-fs;
+
+    // ------------------------------------------------------------------------
+    // Global Window, Theme & View Mode Properties
+    // ------------------------------------------------------------------------
+    in-out property <string> window-title: "SealBox";
+    in-out property <bool> dark-mode <=> Theme.dark-mode;
+    in-out property <bool> mini-drop-mode: false;
+    in-out property <bool> drag-hover-active: false;
+    in-out property <bool> show-dir-tree: true;
+    in-out property <bool> gallery-mode: false;
+    in-out property <bool> smart-extract-enabled: true;
+
+    init => {
+        Palette.color-scheme = root.dark-mode ? ColorScheme.dark : ColorScheme.light;
+        root-fs.focus();
+    }
+
+    changed dark-mode => {
+        Palette.color-scheme = root.dark-mode ? ColorScheme.dark : ColorScheme.light;
+    }
+
+    changed preview-open => { root-fs.focus(); }
+    changed compress-dialog-open => { root-fs.focus(); }
+    changed vault-dialog-open => { root-fs.focus(); }
+    changed tools-dialog-open => { root-fs.focus(); }
+    changed password-prompt-open => { root-fs.focus(); }
+    changed extract-dialog-open => { root-fs.focus(); }
+    changed rename-dialog-open => { root-fs.focus(); }
+    changed save-password-banner-visible => {
+        if (!root.save-password-banner-visible && !root.any-modal-open) {
+            root-fs.focus();
+        }
+    }
+    changed mini-drop-mode => {
+        if (!root.any-modal-open) {
+            root-fs.focus();
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Tabs, Navigation, Tree, Table, Gallery & Recent Files
+    // ------------------------------------------------------------------------
+    in property <[TabRow]> tabs: [];
+    in property <bool> has-archive: false;
+    in-out property <string> current-archive: "";
+    in-out property <string> current-dir: "/";
+    in property <bool> can-navigate-up: false;
+    in property <bool> is-nested-archive: false;
+    in property <string> nested-stack-label: "";
+    in property <[BreadcrumbRow]> breadcrumbs: [];
+    in property <[DirNodeRow]> dir-nodes: [];
+    in property <string> dir-count-text: "";
+    in property <[RecentItem]> recent-items: [];
+
+    in-out property <[FileRow]> rows: [];
+    in-out property <string> filter-query: "";
+    in-out property <int> sort-column: 0; // 0=Name, 1=Size, 2=Packed, 3=Ratio, 4=Modified
+    in-out property <bool> sort-ascending: true;
+    in-out property <int> selected-row-index: -1;
+    in property <int> selected-count: 0;
+    in property <bool> has-selection: false;
+
+    in property <[string]> codepage-options: [];
+    in-out property <int> codepage-index: 0;
+
+    in property <[GalleryGridRow]> gallery-grid-rows: [];
+    in property <int> gallery-item-count: 0;
+    in property <string> gallery-count-text: "";
+
+    // Mini Drop-Zone Preset Bar
+    in property <[string]> preset-names: [
+        "Balanced 7z",
+        "Ultra 7z (LZMA2)",
+        "Fast Zstd",
+        "Universal ZIP",
+        "Store Only (Fastest)",
+    ];
+    in-out property <int> default-preset-index: 0;
+    in property <string> default-preset-summary: "7z · LZMA2 · 均衡压缩率与速度";
+
+    // Non-blocking SavePasswordBanner State
+    in-out property <bool> save-password-banner-visible: false;
+    in-out property <string> save-password-label: "";
+    in property <string> save-password-archive-hint: "";
+
+    // Task Progress & Status Bar
+    in-out property <bool> task-active: false;
+    in-out property <string> task-title: "";
+    in-out property <string> task-detail: "";
+    in-out property <float> task-progress: 0.0;
+    in-out property <string> status-text: "就绪";
+    in property <string> archive-format-badge: "";
+    in property <bool> archive-is-solid: false;
+    in property <bool> archive-is-encrypted: false;
+    in property <string> security-alert-text: "";
+    in property <string> archive-summary-text: "";
+
+    // ------------------------------------------------------------------------
+    // Overlay / Modal Dialog State (synced 1:1 with S3-9 dialog files)
+    // ------------------------------------------------------------------------
+    // 1) PreviewOverlay
+    in-out property <bool> preview-open: false;
+    in property <string> preview-title: "";
+    in property <string> preview-mode: "loading";
+    in property <image> preview-image;
+    in property <string> preview-image-dims: "";
+    in property <string> preview-image-index-text: "";
+    in property <bool> preview-can-prev: false;
+    in property <bool> preview-can-next: false;
+    in property <int> preview-zoom-percent: 100;
+    in property <string> preview-text-content: "";
+    in property <string> preview-encoding-label: "";
+    in property <bool> preview-truncated: false;
+    in property <string> preview-error-text: "";
+
+    // 2) CompressDialog
+    in-out property <bool> compress-dialog-open: false;
+    in property <string> compress-input-summary: "";
+    in-out property <string> compress-output-path: "";
+    in property <[PresetOption]> compress-presets: [];
+    in-out property <int> compress-selected-preset-idx: -1;
+    in-out property <int> compress-format-idx: 0;
+    in-out property <int> compress-method-idx: 0;
+    in-out property <int> compress-level: 5;
+    in-out property <bool> compress-solid: true;
+    in-out property <bool> compress-high-speed: false;
+    in-out property <bool> compress-exclude-junk: true;
+    in-out property <bool> compress-respect-gitignore: false;
+    in-out property <string> compress-volume-size-mb: "";
+    in-out property <string> compress-password: "";
+    in-out property <bool> compress-encrypt-headers: true;
+    in-out property <string> compress-keyfile-path: "";
+    in-out property <string> compress-comment: "";
+    in property <string> compress-cli-preview: "";
+    in-out property <bool> compress-cli-dialect-ps: true;
+
+    // 3) VaultDialog
+    in-out property <bool> vault-dialog-open: false;
+    in property <bool> vault-unlocked: false;
+    in-out property <string> vault-path: "";
+    in-out property <string> vault-master-password: "";
+    in-out property <bool> vault-remember-in-keyring: false;
+    in property <string> vault-status-message: "";
+    in property <[VaultRow]> vault-records: [];
+    in-out property <string> vault-new-label: "";
+    in-out property <string> vault-new-password: "";
+    in-out property <string> vault-new-tags: "";
+    in-out property <string> vault-new-priority: "0";
+    in-out property <string> vault-sync-dir: "";
+
+    // 4) ToolsDialog
+    in-out property <bool> tools-dialog-open: false;
+    in-out property <int> tools-active-tab: 0;
+    in property <bool> tools-busy: false;
+    in-out property <string> tools-par2-input-path: "";
+    in-out property <int> tools-par2-redundancy: 10;
+    in property <string> tools-par2-log: "";
+    in-out property <string> tools-repair-input-path: "";
+    in-out property <string> tools-repair-output-path: "";
+    in property <string> tools-repair-log: "";
+    in-out property <string> tools-hash-file-path: "";
+    in-out property <string> tools-hash-manifest-path: "";
+    in property <[HashDigestRow]> tools-hash-rows: [];
+    in property <string> tools-hash-status: "";
+    in property <string> tools-convert-inputs-summary: "";
+    in-out property <string> tools-convert-output-dir: "";
+    in-out property <int> tools-convert-format-idx: 0;
+    in-out property <int> tools-convert-method-idx: 0;
+    in-out property <int> tools-convert-level: 5;
+    in-out property <bool> tools-convert-delete-originals: false;
+    in property <string> tools-convert-log: "";
+    in-out property <string> tools-recovery-archive-path: "";
+    in-out property <int> tools-recovery-mode: 0;
+    in-out property <string> tools-recovery-mask: "";
+    in-out property <string> tools-recovery-wordlist-path: "";
+    in-out property <bool> tools-recovery-rule-lower: true;
+    in-out property <bool> tools-recovery-rule-upper: false;
+    in-out property <bool> tools-recovery-rule-capitalize: true;
+    in-out property <bool> tools-recovery-rule-leet: false;
+    in-out property <string> tools-recovery-checkpoint-path: "";
+    in property <bool> tools-recovery-running: false;
+    in property <float> tools-recovery-progress: 0.0;
+    in property <string> tools-recovery-attempts-text: "0";
+    in property <string> tools-recovery-rate-text: "0 /s";
+    in property <string> tools-recovery-status-text: "";
+    in property <bool> tools-recovery-found: false;
+    in property <string> tools-recovery-result-text: "";
+    in-out property <bool> tools-recovery-reveal: false;
+
+    // 5) Prompt Dialogs (PasswordPrompt, Extract, Rename)
+    in-out property <bool> password-prompt-open: false;
+    in property <string> password-prompt-archive-title: "";
+    in-out property <string> password-prompt-password: "";
+    in-out property <string> password-prompt-keyfile-path: "";
+    in property <string> password-prompt-error-message: "";
+    in property <bool> password-prompt-vault-available: true;
+
+    in-out property <bool> extract-dialog-open: false;
+    in property <string> extract-archive-title: "";
+    in-out property <string> extract-output-dir: "";
+    in-out property <bool> extract-smart: true;
+    in-out property <bool> extract-strip-redundant-dir: false;
+    in-out property <int> extract-conflict-policy-idx: 2;
+    in-out property <bool> extract-preserve-paths: true;
+    in-out property <bool> extract-open-folder-after: true;
+    in-out property <bool> extract-selected-only: false;
+
+    in-out property <bool> rename-dialog-open: false;
+    in property <string> rename-dialog-title: "重命名归档条目";
+    in property <string> rename-confirm-label: "确认重命名";
+    in property <string> rename-current-path: "";
+    in-out property <string> rename-new-path: "";
+    in property <string> rename-error-message: "";
+
+    private property <bool> any-modal-open:
+        root.preview-open
+        || root.compress-dialog-open
+        || root.vault-dialog-open
+        || root.tools-dialog-open
+        || root.password-prompt-open
+        || root.extract-dialog-open
+        || root.rename-dialog-open;
+
+    // ------------------------------------------------------------------------
+    // Workbench Callbacks
+    // ------------------------------------------------------------------------
+    callback theme-toggled(bool);
+    callback toggle-mini-mode();
+    callback toggle-dir-tree();
+    callback toggle-gallery-mode();
+    callback default-preset-changed(int);
+    callback smart-extract-toggled(bool);
+
+    callback open-archive();
+    callback open-recent(string);
+    callback clear-recent();
+    callback select-tab(int);
+    callback close-tab(int);
+
+    callback smart-extract-clicked();
+    callback open-extract-dialog();
+    callback open-compress-dialog();
+    callback add-files-clicked();
+    callback create-folder-clicked();
+    callback open-rename-dialog();
+    callback delete-selected-clicked();
+    callback drag-out-selected();
+    callback start-drag-out(int);
+    callback test-archive-clicked();
+    callback smart-probe-clicked();
+    callback open-vault-clicked();
+    callback open-tools-dialog();
+    callback cancel-task-clicked();
+
+    callback navigate-up();
+    callback navigate-to-dir(string);
+    callback pop-nested-archive();
+    callback codepage-changed(int);
+    callback filter-changed(string);
+    callback sort-by-column(int);
+
+    callback select-row(int);
+    callback activate-row(int);
+    callback select-prev-row();
+    callback select-next-row();
+    callback open-selected-entry();
+    callback quick-look-selected();
+    callback select-gallery-entry(int);
+    callback open-gallery-entry(int);
+    callback gallery-columns-changed(int);
+
+    // SavePasswordBanner Callbacks
+    callback save-password-confirm();
+    callback save-password-dismiss();
+
+    // PreviewOverlay Callbacks
+    callback preview-close();
+    callback preview-prev();
+    callback preview-next();
+    callback preview-zoom-in();
+    callback preview-zoom-out();
+    callback preview-zoom-reset();
+    callback preview-open-external();
+    callback preview-toggle-hex();
+
+    // CompressDialog Callbacks
+    callback compress-close();
+    callback compress-pick-inputs-files();
+    callback compress-pick-inputs-folder();
+    callback compress-pick-output-path();
+    callback compress-pick-keyfile();
+    callback compress-apply-preset(int);
+    callback compress-refresh-cli-preview();
+    callback compress-start();
+
+    // VaultDialog Callbacks
+    callback vault-close();
+    callback vault-pick-path();
+    callback vault-unlock();
+    callback vault-lock();
+    callback vault-add-password();
+    callback vault-delete-password(int);
+    callback vault-pick-sync-dir();
+    callback vault-sync-now();
+    callback vault-generate-keyfile();
+
+    // ToolsDialog Callbacks
+    callback tools-close();
+    callback tools-par2-pick-input();
+    callback tools-par2-create();
+    callback tools-par2-verify();
+    callback tools-par2-repair();
+    callback tools-repair-pick-input();
+    callback tools-repair-pick-output();
+    callback tools-repair-zip();
+    callback tools-repair-diagnose-7z();
+    callback tools-hash-pick-file();
+    callback tools-hash-pick-manifest();
+    callback tools-hash-compute-all();
+    callback tools-hash-verify-manifest();
+    callback tools-hash-copy-digest(string);
+    callback tools-convert-pick-inputs();
+    callback tools-convert-pick-output-dir();
+    callback tools-convert-start();
+    callback tools-recovery-pick-archive();
+    callback tools-recovery-pick-wordlist();
+    callback tools-recovery-pick-checkpoint();
+    callback tools-recovery-start();
+    callback tools-recovery-cancel();
+    callback tools-recovery-toggle-reveal();
+
+    // Prompt Dialog Callbacks
+    callback password-prompt-pick-keyfile();
+    callback password-prompt-try-vault();
+    callback password-prompt-confirm();
+    callback password-prompt-cancel();
+
+    callback extract-pick-output-dir();
+    callback extract-start();
+    callback extract-cancel();
+
+    callback rename-confirm();
+    callback rename-cancel();
+
+    // ------------------------------------------------------------------------
+    // Root Keyboard Shortcut FocusScope
+    // ------------------------------------------------------------------------
+    root-fs := FocusScope {
+        width: 100%;
+        height: 100%;
+
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                if (root.any-modal-open) {
+                    if (root.password-prompt-open) {
+                        root.password-prompt-cancel();
+                    } else if (root.rename-dialog-open) {
+                        root.rename-cancel();
+                    } else if (root.extract-dialog-open) {
+                        root.extract-cancel();
+                    } else if (root.preview-open) {
+                        root.preview-close();
+                    } else if (root.compress-dialog-open) {
+                        root.compress-close();
+                    } else if (root.vault-dialog-open) {
+                        root.vault-close();
+                    } else if (root.tools-dialog-open) {
+                        root.tools-close();
+                    }
+                    return accept;
+                }
+                root-fs.focus();
+                return accept;
+            }
+            if (root.preview-open && !root.password-prompt-open && !root.rename-dialog-open && !root.extract-dialog-open) {
+                if (root.preview-mode == "image" || root.preview-mode == "loading") {
+                    if (event.text == Key.LeftArrow) {
+                        if (root.preview-can-prev) {
+                            root.preview-prev();
+                        }
+                        return accept;
+                    }
+                    if (event.text == Key.RightArrow) {
+                        if (root.preview-can-next) {
+                            root.preview-next();
+                        }
+                        return accept;
+                    }
+                }
+                if (root.preview-mode == "image") {
+                    if (event.text == "+" || event.text == "=") {
+                        root.preview-zoom-in();
+                        return accept;
+                    }
+                    if (event.text == "-") {
+                        root.preview-zoom-out();
+                        return accept;
+                    }
+                    if (event.text == "0") {
+                        root.preview-zoom-reset();
+                        return accept;
+                    }
+                }
+            }
+            return reject;
+        }
+
+        key-pressed(event) => {
+            if (root.any-modal-open || root.mini-drop-mode) {
+                return reject;
+            }
+            if (event.text == Key.Space) {
+                root.quick-look-selected();
+                return accept;
+            }
+            if (event.text == Key.Return) {
+                root.open-selected-entry();
+                return accept;
+            }
+            if (event.text == Key.Backspace) {
+                root.navigate-up();
+                return accept;
+            }
+            if (event.text == Key.Delete) {
+                root.delete-selected-clicked();
+                return accept;
+            }
+            if (event.text == Key.F2) {
+                root.open-rename-dialog();
+                return accept;
+            }
+            if (event.text == Key.UpArrow) {
+                root.select-prev-row();
+                return accept;
+            }
+            if (event.text == Key.DownArrow) {
+                root.select-next-row();
+                return accept;
+            }
+            return reject;
+        }
+
+        // ====================================================================
+        // MODE 1: Keka-Style Mini Drop-Zone Mode
+        // ====================================================================
+        if root.mini-drop-mode : VerticalLayout {
+            padding: 12px;
+            spacing: 10px;
+
+            // Compact top bar
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 7px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 22px;
+                            height: 22px;
+                            border-radius: 6px;
+                            background: Theme.accent;
+
+                            Text {
+                                text: "◆";
+                                color: Theme.text-on-accent;
+                                font-size: 12px;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: "SealBox";
+                        color: Theme.text-primary;
+                        font-size: Theme.font-lg;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Badge { text: "迷你拖放"; tone: "accent"; compact: true; }
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 4px;
+
+                    ToolbarBtn {
+                        compact: true;
+                        icon: root.dark-mode ? "☀" : "☾";
+                        clicked => {
+                            root.dark-mode = !root.dark-mode;
+                            root.theme-toggled(root.dark-mode);
+                        }
+                    }
+
+                    ToolbarBtn {
+                        compact: true;
+                        text: "展开完整工作台";
+                        clicked => { root.toggle-mini-mode(); }
+                    }
+                }
+            }
+
+            // Sleek interactive drop target card
+            Rectangle {
+                vertical-stretch: 1;
+                border-radius: Theme.radius-lg;
+                border-width: root.drag-hover-active ? 2px : 1px;
+                background: root.drag-hover-active ? Theme.accent-soft : Theme.surface;
+                border-color: root.drag-hover-active ? Theme.accent : Theme.border;
+
+                animate background, border-color { duration: 140ms; easing: ease-out; }
+
+                VerticalLayout {
+                    alignment: center;
+                    padding: 16px;
+                    spacing: 8px;
+
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 48px;
+                            height: 48px;
+                            border-radius: 14px;
+                            background: root.drag-hover-active ? Theme.accent : Theme.accent-soft;
+                            border-width: 1px;
+                            border-color: Theme.accent-border;
+
+                            Text {
+                                text: root.drag-hover-active ? "⬇" : "⇪";
+                                color: root.drag-hover-active ? Theme.text-on-accent : Theme.accent;
+                                font-size: 22px;
+                                font-weight: 700;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
+                            }
+                        }
+                    }
+
+                    Text {
+                        text: root.drag-hover-active
+                            ? "松开即可智能处理"
+                            : "拖入归档智能解压 · 拖入文件快速压缩";
+                        color: Theme.text-primary;
+                        font-size: Theme.font-lg;
+                        font-weight: 600;
+                        horizontal-alignment: center;
+                        wrap: TextWrap.word-wrap;
+                    }
+
+                    Text {
+                        text: root.default-preset-summary;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-sm;
+                        horizontal-alignment: center;
+                        overflow: TextOverflow.elide;
+                    }
+
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 8px;
+                        padding-top: 4px;
+
+                        ToolbarBtn {
+                            compact: true;
+                            text: "打开归档";
+                            clicked => { root.open-archive(); }
+                        }
+
+                        ToolbarBtn {
+                            compact: true;
+                            primary: true;
+                            text: "新建压缩";
+                            clicked => { root.open-compress-dialog(); }
+                        }
+                    }
+                }
+            }
+
+            // Preset selector & smart extract toggle row
+            Rectangle {
+                height: 42px;
+                border-radius: Theme.radius-md;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 8px;
+
+                    Text {
+                        text: "预设";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-xs;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        ComboBox {
+                            model: root.preset-names;
+                            current-index <=> root.default-preset-index;
+                            selected(_) => {
+                                root.default-preset-changed(root.default-preset-index);
+                            }
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        IconPill {
+                            icon: root.smart-extract-enabled ? "✓" : "○";
+                            text: "智能解压";
+                            active: root.smart-extract-enabled;
+                            tone: "success";
+                            clicked => {
+                                root.smart-extract-enabled = !root.smart-extract-enabled;
+                                root.smart-extract-toggled(root.smart-extract-enabled);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Compact bottom progress strip when busy in mini mode
+            if root.task-active : Rectangle {
+                height: 36px;
+                border-radius: Theme.radius-sm;
+                background: Theme.surface;
+                border-width: 1px;
+                border-color: Theme.border;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 8px;
+                    spacing: 8px;
+
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 4px;
+
+                        Text {
+                            text: root.task-title + (root.task-detail != "" ? " · " + root.task-detail : "");
+                            color: Theme.text-secondary;
+                            font-size: Theme.font-xs;
+                            overflow: TextOverflow.elide;
+                        }
+
+                        ProgressTrack {
+                            progress: root.task-progress;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        ToolbarBtn {
+                            compact: true;
+                            danger: true;
+                            text: "取消";
+                            clicked => { root.cancel-task-clicked(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        // ====================================================================
+        // MODE 2: Full Desktop Workbench Mode
+        // ====================================================================
+        if !root.mini-drop-mode : VerticalLayout {
+            padding: 0px;
+            spacing: 0px;
+
+            // ----------------------------------------------------------------
+            // Layer 1: Multi-Tab Chrome Strip
+            // ----------------------------------------------------------------
+            Rectangle {
+                height: 40px;
+                background: Theme.bg;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 10px;
+                    spacing: 8px;
+
+                    // SealBox Brand Mark
+                    HorizontalLayout {
+                        spacing: 7px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Rectangle {
+                                width: 22px;
+                                height: 22px;
+                                border-radius: 6px;
+                                background: Theme.accent;
+
+                                Text {
+                                    text: "◆";
+                                    color: Theme.text-on-accent;
+                                    font-size: 12px;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                }
+                            }
+                        }
+
+                        Text {
+                            text: "SealBox";
+                            color: Theme.text-primary;
+                            font-size: Theme.font-md;
+                            font-weight: 700;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        Divider { vertical: true; height: 18px; }
+                    }
+
+                    // Active Archive Tabs (horizontally scrollable so right-side mode controls never clip)
+                    HorizontalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 4px;
+
+                        Flickable {
+                            horizontal-stretch: 1;
+                            height: 40px;
+                            content-width: max(self.width, tabs-strip.preferred-width);
+                            content-height: self.height;
+
+                            tabs-strip := HorizontalLayout {
+                                x: 0px;
+                                y: 0px;
+                                height: 40px;
+                                spacing: 4px;
+                                alignment: start;
+
+                                for tab in root.tabs : VerticalLayout {
+                                    alignment: center;
+                                    TabChip {
+                                        tab: tab;
+                                        activated => {
+                                            root-fs.focus();
+                                            root.select-tab(tab.id);
+                                        }
+                                        closed => {
+                                            root-fs.focus();
+                                            root.close-tab(tab.id);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            ToolbarBtn {
+                                compact: true;
+                                icon: "+";
+                                clicked => { root.open-archive(); }
+                            }
+                        }
+                    }
+
+                    // Right Window Mode Controls
+                    HorizontalLayout {
+                        spacing: 6px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            IconPill {
+                                icon: "◱";
+                                text: "迷你模式";
+                                active: false;
+                                clicked => { root.toggle-mini-mode(); }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            ToolbarBtn {
+                                compact: true;
+                                icon: root.dark-mode ? "☀" : "☾";
+                                text: root.dark-mode ? "浅色" : "暗色";
+                                clicked => {
+                                    root.dark-mode = !root.dark-mode;
+                                    root.theme-toggled(root.dark-mode);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Divider {}
+
+            // ----------------------------------------------------------------
+            // Layer 2: Fluent Primary Command Toolbar
+            // ----------------------------------------------------------------
+            Rectangle {
+                height: 46px;
+                background: Theme.surface;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 4px;
+
+                    // Archive I/O group
+                    ToolbarBtn {
+                        icon: "▤";
+                        text: "打开";
+                        clicked => { root.open-archive(); }
+                    }
+
+                    ToolbarBtn {
+                        icon: "⬇";
+                        text: "智能解压";
+                        primary: true;
+                        enabled: root.has-archive;
+                        clicked => { root.smart-extract-clicked(); }
+                    }
+
+                    ToolbarBtn {
+                        icon: "⤵";
+                        text: "解压到...";
+                        enabled: root.has-archive;
+                        clicked => { root.open-extract-dialog(); }
+                    }
+
+                    ToolbarBtn {
+                        icon: "＋";
+                        text: "压缩";
+                        clicked => { root.open-compress-dialog(); }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        padding-left: 3px;
+                        padding-right: 3px;
+                        Divider { vertical: true; height: 20px; }
+                    }
+
+                    // In-place editing & Fast Drag Out group
+                    ToolbarBtn {
+                        icon: "⊕";
+                        text: "添加";
+                        enabled: root.has-archive;
+                        clicked => { root.add-files-clicked(); }
+                    }
+
+                    ToolbarBtn {
+                        icon: "⊞";
+                        text: "新建目录";
+                        enabled: root.has-archive;
+                        clicked => { root.create-folder-clicked(); }
+                    }
+
+                    ToolbarBtn {
+                        icon: "✎";
+                        text: "重命名";
+                        enabled: root.has-archive && root.has-selection;
+                        clicked => { root.open-rename-dialog(); }
+                    }
+
+                    ToolbarBtn {
+                        icon: "✕";
+                        text: "删除";
+                        danger: true;
+                        enabled: root.has-archive && root.has-selection;
+                        clicked => { root.delete-selected-clicked(); }
+                    }
+
+                    ToolbarBtn {
+                        icon: "↗";
+                        text: "拖出";
+                        enabled: root.has-archive && root.has-selection;
+                        clicked => { root.drag-out-selected(); }
+                    }
+
+                    VerticalLayout {
+                        alignment: center;
+                        padding-left: 3px;
+                        padding-right: 3px;
+                        Divider { vertical: true; height: 20px; }
+                    }
+
+                    // Verify, Preview, Vault & Tools group
+                    ToolbarBtn {
+                        icon: "✓";
+                        text: "校验";
+                        enabled: root.has-archive;
+                        clicked => { root.test-archive-clicked(); }
+                    }
+
+                    ToolbarBtn {
+                        icon: "◎";
+                        text: "预览";
+                        enabled: root.has-archive && root.has-selection;
+                        clicked => { root.quick-look-selected(); }
+                    }
+
+                    ToolbarBtn {
+                        icon: "⚡";
+                        text: "自动试密";
+                        enabled: root.has-archive;
+                        clicked => { root.smart-probe-clicked(); }
+                    }
+
+                    ToolbarBtn {
+                        icon: "◈";
+                        text: "密码本";
+                        clicked => { root.open-vault-clicked(); }
+                    }
+
+                    ToolbarBtn {
+                        icon: "⚙";
+                        text: "工具箱";
+                        clicked => { root.open-tools-dialog(); }
+                    }
+
+                    Rectangle { horizontal-stretch: 1; }
+
+                    // View Mode Controls
+                    HorizontalLayout {
+                        spacing: 6px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            IconPill {
+                                icon: "☰";
+                                text: "目录树";
+                                active: root.show-dir-tree;
+                                enabled: root.has-archive;
+                                clicked => {
+                                    root.show-dir-tree = !root.show-dir-tree;
+                                    root.toggle-dir-tree();
+                                }
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            IconPill {
+                                icon: root.gallery-mode ? "▣" : "≡";
+                                text: root.gallery-mode ? "画廊" : "列表";
+                                active: root.gallery-mode;
+                                enabled: root.has-archive;
+                                clicked => { root.toggle-gallery-mode(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Divider {}
+
+            // ----------------------------------------------------------------
+            // Layer 3: Navigation, Breadcrumbs, Codepage & Filter Bar
+            // ----------------------------------------------------------------
+            Rectangle {
+                height: 40px;
+                background: Theme.surface-alt;
+
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 8px;
+
+                    VerticalLayout {
+                        alignment: center;
+                        ToolbarBtn {
+                            compact: true;
+                            icon: "↑";
+                            text: "上级";
+                            enabled: root.has-archive && root.can-navigate-up;
+                            clicked => { root.navigate-up(); }
+                        }
+                    }
+
+                    if root.is-nested-archive : HorizontalLayout {
+                        spacing: 6px;
+
+                        VerticalLayout {
+                            alignment: center;
+                            Badge {
+                                text: root.nested-stack-label != "" ? root.nested-stack-label : "嵌套归档";
+                                tone: "purple";
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            ToolbarBtn {
+                                compact: true;
+                                icon: "↩";
+                                text: "返回外层";
+                                clicked => { root.pop-nested-archive(); }
+                            }
+                        }
+                    }
+
+                    // Breadcrumb path well
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+
+                        Rectangle {
+                            height: 28px;
+                            border-radius: Theme.radius-sm;
+                            background: Theme.input-bg;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            clip: true;
+
+                            HorizontalLayout {
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                spacing: 4px;
+                                alignment: start;
+
+                                if !root.has-archive : Text {
+                                    text: "拖入归档立即浏览，或点击左上角“打开”选择文件";
+                                    color: Theme.text-muted;
+                                    font-size: Theme.font-sm;
+                                    vertical-alignment: center;
+                                    overflow: TextOverflow.elide;
+                                }
+
+                                if root.has-archive && root.breadcrumbs.length == 0 : Text {
+                                    text: root.current-archive + "  [" + root.current-dir + "]";
+                                    color: Theme.text-secondary;
+                                    font-size: Theme.font-sm;
+                                    vertical-alignment: center;
+                                    overflow: TextOverflow.elide;
+                                }
+
+                                for crumb[idx] in root.breadcrumbs : HorizontalLayout {
+                                    spacing: 4px;
+
+                                    if idx > 0 : Text {
+                                        text: "›";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-sm;
+                                        vertical-alignment: center;
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
+                                        Rectangle {
+                                            height: 22px;
+                                            border-radius: Theme.radius-xs;
+                                            background: bc-ta.has-hover ? Theme.card-hover : Colors.transparent;
+
+                                            bc-ta := TouchArea {
+                                                mouse-cursor: MouseCursor.pointer;
+                                                clicked => { root.navigate-to-dir(crumb.dir-path); }
+                                            }
+
+                                            HorizontalLayout {
+                                                padding-left: 6px;
+                                                padding-right: 6px;
+                                                Text {
+                                                    text: crumb.label;
+                                                    color: idx == root.breadcrumbs.length - 1
+                                                        ? Theme.text-primary
+                                                        : Theme.text-secondary;
+                                                    font-size: Theme.font-sm;
+                                                    font-weight: idx == root.breadcrumbs.length - 1 ? 600 : 400;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Codepage override selector (when archive is open)
+                    if root.has-archive && root.codepage-options.length > 0 : HorizontalLayout {
+                        spacing: 5px;
+
+                        Text {
+                            text: "编码";
+                            color: Theme.text-muted;
+                            font-size: Theme.font-xs;
+                            vertical-alignment: center;
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            ComboBox {
+                                width: 126px;
+                                model: root.codepage-options;
+                                current-index <=> root.codepage-index;
+                                selected(_) => {
+                                    root.codepage-changed(root.codepage-index);
+                                    root-fs.focus();
+                                }
+                            }
+                        }
+                    }
+
+                    // Real-time Filter Search Box
+                    VerticalLayout {
+                        alignment: center;
+                        LineEdit {
+                            width: 224px;
+                            placeholder-text: "实时过滤文件名...";
+                            text <=> root.filter-query;
+                            edited(q) => { root.filter-changed(q); }
+                        }
+                    }
+                }
+            }
+
+            Divider {}
+
+            // ----------------------------------------------------------------
+            // Layer 4: Non-Blocking SavePasswordBanner Strip
+            // ----------------------------------------------------------------
+            HorizontalLayout {
+                padding-left: root.save-password-banner-visible ? 10px : 0px;
+                padding-right: root.save-password-banner-visible ? 10px : 0px;
+                padding-top: root.save-password-banner-visible ? 6px : 0px;
+                padding-bottom: root.save-password-banner-visible ? 4px : 0px;
+                max-height: root.save-password-banner-visible ? 96px : 0px;
+
+                SavePasswordBanner {
+                    visible: root.save-password-banner-visible;
+                    label <=> root.save-password-label;
+                    archive-hint: root.save-password-archive-hint;
+                    save => { root.save-password-confirm(); }
+                    dismiss => { root.save-password-dismiss(); }
+                }
+            }
+
+            // ----------------------------------------------------------------
+            // Layer 5: Main Split Workspace (Welcome / Table / Gallery)
+            // ----------------------------------------------------------------
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.bg;
+
+                // 5A) Welcome & Recent Archives Screen (when no archive open)
+                if !root.has-archive : ScrollView {
+                    width: 100%;
+                    height: 100%;
+                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+
+                    VerticalLayout {
+                        alignment: center;
+                        padding: 28px;
+                        spacing: 20px;
+
+                        HorizontalLayout {
+                            alignment: center;
+
+                            Rectangle {
+                                width: min(680px, max(440px, root.width - 72px));
+                                border-radius: Theme.radius-lg;
+                                background: Theme.surface;
+                                border-width: 1px;
+                                border-color: Theme.border;
+
+                                VerticalLayout {
+                                    padding: 28px;
+                                    spacing: 16px;
+
+                                    HorizontalLayout {
+                                        spacing: 14px;
+
+                                        VerticalLayout {
+                                            alignment: center;
+                                            Rectangle {
+                                                width: 48px;
+                                                height: 48px;
+                                                border-radius: 12px;
+                                                background: Theme.accent-soft;
+                                                border-width: 1px;
+                                                border-color: Theme.accent-border;
+
+                                                Text {
+                                                    text: "◆";
+                                                    color: Theme.accent;
+                                                    font-size: 22px;
+                                                    horizontal-alignment: center;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            spacing: 4px;
+                                            horizontal-stretch: 1;
+
+                                            Text {
+                                                text: "拖放归档到窗口立即浏览，或拖入文件快速压缩";
+                                                color: Theme.text-primary;
+                                                font-size: Theme.font-title;
+                                                font-weight: 700;
+                                                wrap: TextWrap.word-wrap;
+                                            }
+
+                                            Text {
+                                                text: "纯原生 7-Zip-zstd 引擎 · 支持 65+ 格式 · 零临时目录快速拖出 · 本地 Argon2id 加密密码本";
+                                                color: Theme.text-muted;
+                                                font-size: Theme.font-sm;
+                                                wrap: TextWrap.word-wrap;
+                                            }
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+                                        alignment: start;
+
+                                        ToolbarBtn {
+                                            primary: true;
+                                            icon: "▤";
+                                            text: "打开归档";
+                                            clicked => { root.open-archive(); }
+                                        }
+
+                                        ToolbarBtn {
+                                            icon: "＋";
+                                            text: "新建压缩包";
+                                            clicked => { root.open-compress-dialog(); }
+                                        }
+
+                                        ToolbarBtn {
+                                            icon: "◈";
+                                            text: "密码本";
+                                            clicked => { root.open-vault-clicked(); }
+                                        }
+
+                                        ToolbarBtn {
+                                            icon: "⚙";
+                                            text: "工具箱（PAR2 / 哈希 / 转换）";
+                                            clicked => { root.open-tools-dialog(); }
+                                        }
+                                    }
+
+                                    // Recent Archives list
+                                    if root.recent-items.length > 0 : VerticalLayout {
+                                        spacing: 8px;
+                                        padding-top: 6px;
+
+                                        Divider {}
+
+                                        HorizontalLayout {
+                                            alignment: space-between;
+
+                                            SectionHeader {
+                                                title: "最近打开的归档";
+                                                horizontal-stretch: 1;
+                                            }
+
+                                            ToolbarBtn {
+                                                compact: true;
+                                                text: "清空记录";
+                                                clicked => { root.clear-recent(); }
+                                            }
+                                        }
+
+                                        VerticalLayout {
+                                            spacing: 4px;
+
+                                            for recent in root.recent-items : Rectangle {
+                                                height: 36px;
+                                                border-radius: Theme.radius-sm;
+                                                background: rec-ta.has-hover ? Theme.card-hover : Theme.surface-alt;
+                                                border-width: 1px;
+                                                border-color: rec-ta.has-hover ? Theme.border-strong : Theme.border-subtle;
+
+                                                animate background, border-color { duration: 100ms; }
+
+                                                rec-ta := TouchArea {
+                                                    mouse-cursor: MouseCursor.pointer;
+                                                    clicked => { root.open-recent(recent.path); }
+                                                }
+
+                                                HorizontalLayout {
+                                                    padding-left: 10px;
+                                                    padding-right: 10px;
+                                                    spacing: 10px;
+
+                                                    Text {
+                                                        text: "◈";
+                                                        color: Theme.accent;
+                                                        font-size: Theme.font-sm;
+                                                        vertical-alignment: center;
+                                                    }
+
+                                                    Text {
+                                                        text: recent.name;
+                                                        color: Theme.text-primary;
+                                                        font-size: Theme.font-md;
+                                                        font-weight: 500;
+                                                        vertical-alignment: center;
+                                                    }
+
+                                                    Text {
+                                                        text: recent.path;
+                                                        color: Theme.text-muted;
+                                                        font-size: Theme.font-xs;
+                                                        vertical-alignment: center;
+                                                        overflow: TextOverflow.elide;
+                                                        horizontal-stretch: 1;
+                                                        horizontal-alignment: TextHorizontalAlignment.right;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // 5B) Active Archive Split Workbench
+                if root.has-archive : HorizontalLayout {
+                    padding: 0px;
+                    spacing: 0px;
+
+                    // Collapsible Directory Tree Sidebar
+                    if root.show-dir-tree : Rectangle {
+                        width: 228px;
+                        background: Theme.surface-alt;
+
+                        VerticalLayout {
+                            padding: 0px;
+                            spacing: 0px;
+
+                            Rectangle {
+                                height: 32px;
+                                background: Theme.surface-alt;
+
+                                HorizontalLayout {
+                                    padding-left: 10px;
+                                    padding-right: 10px;
+
+                                    SectionHeader {
+                                        title: "目录结构";
+                                        trailing: root.dir-count-text;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+                            }
+
+                            Divider {}
+
+                            ListView {
+                                vertical-stretch: 1;
+
+                                for node in root.dir-nodes : DirTreeRow {
+                                    node: node;
+                                    clicked(path) => {
+                                        root-fs.focus();
+                                        root.navigate-to-dir(path);
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if root.show-dir-tree : Divider { vertical: true; }
+
+                    // Right Main Content Area: Virtualized Table OR Gallery View
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        background: Theme.bg;
+
+                        // View Mode A: Virtualized Multi-Column Sortable Table
+                        if !root.gallery-mode : VerticalLayout {
+                            padding: 0px;
+                            spacing: 0px;
+
+                            // Clickable Sortable Column Header Strip
+                            Rectangle {
+                                height: 32px;
+                                background: Theme.surface-alt;
+
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 0px;
+
+                                    ColumnHeaderCell {
+                                        horizontal-stretch: 1;
+                                        min-width: 220px;
+                                        label: "名称";
+                                        col-id: 0;
+                                        active-sort-col: root.sort-column;
+                                        sort-ascending: root.sort-ascending;
+                                        text-align: TextHorizontalAlignment.left;
+                                        sort-clicked(c) => { root.sort-by-column(c); }
+                                    }
+
+                                    ColumnHeaderCell {
+                                        width: 96px;
+                                        label: "大小";
+                                        col-id: 1;
+                                        active-sort-col: root.sort-column;
+                                        sort-ascending: root.sort-ascending;
+                                        text-align: TextHorizontalAlignment.right;
+                                        sort-clicked(c) => { root.sort-by-column(c); }
+                                    }
+
+                                    ColumnHeaderCell {
+                                        width: 96px;
+                                        label: "压缩后";
+                                        col-id: 2;
+                                        active-sort-col: root.sort-column;
+                                        sort-ascending: root.sort-ascending;
+                                        text-align: TextHorizontalAlignment.right;
+                                        sort-clicked(c) => { root.sort-by-column(c); }
+                                    }
+
+                                    ColumnHeaderCell {
+                                        width: 74px;
+                                        label: "压缩率";
+                                        col-id: 3;
+                                        active-sort-col: root.sort-column;
+                                        sort-ascending: root.sort-ascending;
+                                        text-align: TextHorizontalAlignment.right;
+                                        sort-clicked(c) => { root.sort-by-column(c); }
+                                    }
+
+                                    ColumnHeaderCell {
+                                        width: 138px;
+                                        label: "修改时间";
+                                        col-id: 4;
+                                        active-sort-col: root.sort-column;
+                                        sort-ascending: root.sort-ascending;
+                                        text-align: TextHorizontalAlignment.right;
+                                        sort-clicked(c) => { root.sort-by-column(c); }
+                                    }
+
+                                    ColumnHeaderCell {
+                                        width: 84px;
+                                        label: "CRC32";
+                                        clickable: false;
+                                        text-align: TextHorizontalAlignment.right;
+                                    }
+                                }
+                            }
+
+                            Divider {}
+
+                            // Virtualized 100k+ Row ListView
+                            Rectangle {
+                                vertical-stretch: 1;
+                                background: Theme.bg;
+
+                                VirtualizedFileList {
+                                    width: 100%;
+                                    height: 100%;
+                                    rows: root.rows;
+                                    focused-row: root.selected-row-index;
+
+                                    row-clicked(r) => {
+                                        root-fs.focus();
+                                        root.select-row(r);
+                                    }
+                                    row-double-clicked(r) => {
+                                        root-fs.focus();
+                                        root.activate-row(r);
+                                    }
+                                    row-drag-out(entry-idx) => {
+                                        root.start-drag-out(entry-idx);
+                                    }
+                                }
+
+                                // Empty folder / filter state overlay
+                                if root.rows.length == 0 : VerticalLayout {
+                                    alignment: center;
+                                    spacing: 6px;
+
+                                    Text {
+                                        text: root.filter-query != ""
+                                            ? "未找到匹配“" + root.filter-query + "”的条目"
+                                            : "当前目录为空";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.font-lg;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                    }
+
+                                    Text {
+                                        text: root.filter-query != ""
+                                            ? "清空右上角过滤框以查看当前目录全部内容"
+                                            : "你可以直接拖入文件以增量添加到此归档";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-sm;
+                                        horizontal-alignment: center;
+                                    }
+                                }
+                            }
+                        }
+
+                        // View Mode B: Mano3Viewer-Inspired Crisp Gallery View
+                        if root.gallery-mode : VerticalLayout {
+                            padding: 0px;
+                            spacing: 0px;
+
+                            Rectangle {
+                                height: 34px;
+                                background: Theme.surface-alt;
+
+                                HorizontalLayout {
+                                    padding-left: 12px;
+                                    padding-right: 10px;
+                                    spacing: 8px;
+                                    alignment: space-between;
+
+                                    HorizontalLayout {
+                                        spacing: 8px;
+
+                                        Text {
+                                            text: root.gallery-count-text != ""
+                                                ? root.gallery-count-text
+                                                : "包内画廊视图";
+                                            color: Theme.text-primary;
+                                            font-size: Theme.font-sm;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+
+                                        Text {
+                                            text: "双击或按 Space 连续看图 · 左右方向键翻页 · 支持直接拖出";
+                                            color: Theme.text-muted;
+                                            font-size: Theme.font-xs;
+                                            vertical-alignment: center;
+                                            overflow: TextOverflow.elide;
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        spacing: 6px;
+
+                                        ToolbarBtn {
+                                            compact: true;
+                                            icon: "◎";
+                                            text: "打开看图器";
+                                            enabled: root.gallery-item-count > 0;
+                                            clicked => { root.quick-look-selected(); }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Divider {}
+
+                            Rectangle {
+                                vertical-stretch: 1;
+                                background: Theme.bg;
+
+                                if root.gallery-item-count == 0 : VerticalLayout {
+                                    alignment: center;
+                                    spacing: 6px;
+
+                                    Text {
+                                        text: "当前归档中没有可预览的图片";
+                                        color: Theme.text-secondary;
+                                        font-size: Theme.font-lg;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                    }
+
+                                    Text {
+                                        text: "支持 JPG / PNG / WebP / GIF / BMP 纯内存异步解码";
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-sm;
+                                        horizontal-alignment: center;
+                                    }
+                                }
+
+                                if root.gallery-item-count > 0 : VirtualizedGalleryGrid {
+                                    width: 100%;
+                                    height: 100%;
+                                    grid-rows: root.gallery-grid-rows;
+
+                                    columns-changed(cols) => {
+                                        root.gallery-columns-changed(cols);
+                                    }
+                                    card-clicked(entry-idx) => {
+                                        root-fs.focus();
+                                        root.select-gallery-entry(entry-idx);
+                                    }
+                                    card-double-clicked(entry-idx) => {
+                                        root-fs.focus();
+                                        root.open-gallery-entry(entry-idx);
+                                    }
+                                    card-drag-out(entry-idx) => {
+                                        root.start-drag-out(entry-idx);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ----------------------------------------------------------------
+            // Layer 6: Active Background Task Progress Bar
+            // ----------------------------------------------------------------
+            if root.task-active : VerticalLayout {
+                padding: 0px;
+                spacing: 0px;
+
+                Divider {}
+
+                Rectangle {
+                    height: 46px;
+                    background: Theme.surface;
+
+                    HorizontalLayout {
+                        padding-left: 12px;
+                        padding-right: 12px;
+                        spacing: 12px;
+
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: center;
+                            spacing: 5px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                alignment: space-between;
+
+                                HorizontalLayout {
+                                    spacing: 8px;
+                                    horizontal-stretch: 1;
+
+                                    Text {
+                                        text: root.task-title != "" ? root.task-title : "正在执行后台任务...";
+                                        color: Theme.text-primary;
+                                        font-size: Theme.font-sm;
+                                        font-weight: 600;
+                                        vertical-alignment: center;
+                                    }
+
+                                    if root.task-detail != "" : Text {
+                                        text: root.task-detail;
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-xs;
+                                        vertical-alignment: center;
+                                        overflow: TextOverflow.elide;
+                                        horizontal-stretch: 1;
+                                    }
+                                }
+
+                                Text {
+                                    text: round(max(0.0, min(1.0, root.task-progress)) * 100) + "%";
+                                    color: Theme.accent;
+                                    font-size: Theme.font-xs;
+                                    font-weight: 700;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            ProgressTrack {
+                                progress: root.task-progress;
+                            }
+                        }
+
+                        VerticalLayout {
+                            alignment: center;
+                            ToolbarBtn {
+                                compact: true;
+                                danger: true;
+                                text: "取消任务";
+                                clicked => { root.cancel-task-clicked(); }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // ----------------------------------------------------------------
+            // Layer 7: Archive Summary Status Bar
+            // ----------------------------------------------------------------
+            Divider {}
+
+            Rectangle {
+                height: 28px;
+                background: Theme.surface-alt;
+
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 8px;
+
+                    Text {
+                        text: root.status-text;
+                        color: Theme.text-muted;
+                        font-size: Theme.font-xs;
+                        vertical-alignment: center;
+                        overflow: TextOverflow.elide;
+                        horizontal-stretch: 1;
+                    }
+
+                    if root.security-alert-text != "" : VerticalLayout {
+                        alignment: center;
+                        Badge {
+                            text: root.security-alert-text;
+                            tone: "danger";
+                            compact: true;
+                        }
+                    }
+
+                    if root.has-archive && root.archive-format-badge != "" : VerticalLayout {
+                        alignment: center;
+                        Badge {
+                            text: root.archive-format-badge;
+                            tone: "accent";
+                            compact: true;
+                        }
+                    }
+
+                    if root.has-archive && root.archive-is-solid : VerticalLayout {
+                        alignment: center;
+                        Badge {
+                            text: "固实";
+                            tone: "info";
+                            compact: true;
+                        }
+                    }
+
+                    if root.has-archive && root.archive-is-encrypted : VerticalLayout {
+                        alignment: center;
+                        Badge {
+                            text: "加密";
+                            tone: "warning";
+                            compact: true;
+                        }
+                    }
+
+                    if root.archive-summary-text != "" : Text {
+                        text: root.archive-summary-text;
+                        color: Theme.text-secondary;
+                        font-size: Theme.font-xs;
+                        font-weight: 500;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+
+        // ====================================================================
+        // Layer 8: OS Drag-and-Drop Glowing Overlay (inside root-fs)
+        // ====================================================================
+        if root.drag-hover-active && !root.mini-drop-mode : Rectangle {
+        width: 100%;
+        height: 100%;
+        background: Theme.scrim;
+
+        Rectangle {
+            width: min(460px, max(300px, parent.width - 80px));
+            height: 184px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            border-radius: Theme.radius-lg;
+            background: Theme.surface;
+            border-width: 2px;
+            border-color: Theme.accent;
+            drop-shadow-blur: 28px;
+            drop-shadow-color: Theme.accent-border;
+
+            VerticalLayout {
+                alignment: center;
+                padding: 20px;
+                spacing: 10px;
+
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 44px;
+                        height: 44px;
+                        border-radius: 12px;
+                        background: Theme.accent;
+
+                        Text {
+                            text: "⬇";
+                            color: Theme.text-on-accent;
+                            font-size: 20px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                Text {
+                    text: "松开鼠标以导入到 SealBox";
+                    color: Theme.text-primary;
+                    font-size: Theme.font-title;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                }
+
+                Text {
+                    text: root.has-archive
+                        ? "归档文件将在新标签打开 · 普通文件将添加到当前压缩包"
+                        : "归档文件将直接打开浏览 · 普通文件将进入新建压缩";
+                    color: Theme.text-secondary;
+                    font-size: Theme.font-sm;
+                    horizontal-alignment: center;
+                    wrap: TextWrap.word-wrap;
+                }
+            }
+        }
+    }
+
+    // ========================================================================
+    // Layer 9: Modal Dialogs & Quick Look Overlays (Z-Ordered)
+    // ========================================================================
+    PreviewOverlay {
+        visible: root.preview-open;
+        title: root.preview-title;
+        mode: root.preview-mode;
+        preview-image: root.preview-image;
+        image-dims: root.preview-image-dims;
+        image-index-text: root.preview-image-index-text;
+        can-prev: root.preview-can-prev;
+        can-next: root.preview-can-next;
+        zoom-percent: root.preview-zoom-percent;
+        text-content: root.preview-text-content;
+        encoding-label: root.preview-encoding-label;
+        truncated: root.preview-truncated;
+        error-text: root.preview-error-text;
+
+        close => { root.preview-close(); }
+        prev-image => { root.preview-prev(); }
+        next-image => { root.preview-next(); }
+        zoom-in => { root.preview-zoom-in(); }
+        zoom-out => { root.preview-zoom-out(); }
+        zoom-reset => { root.preview-zoom-reset(); }
+        open-external => { root.preview-open-external(); }
+        toggle-hex => { root.preview-toggle-hex(); }
+    }
+
+    CompressDialog {
+        visible: root.compress-dialog-open;
+        input-summary: root.compress-input-summary;
+        output-path <=> root.compress-output-path;
+        presets: root.compress-presets;
+        selected-preset-idx <=> root.compress-selected-preset-idx;
+        format-idx <=> root.compress-format-idx;
+        method-idx <=> root.compress-method-idx;
+        level <=> root.compress-level;
+        solid <=> root.compress-solid;
+        high-speed <=> root.compress-high-speed;
+        exclude-junk <=> root.compress-exclude-junk;
+        respect-gitignore <=> root.compress-respect-gitignore;
+        volume-size-mb <=> root.compress-volume-size-mb;
+        password <=> root.compress-password;
+        encrypt-headers <=> root.compress-encrypt-headers;
+        keyfile-path <=> root.compress-keyfile-path;
+        comment <=> root.compress-comment;
+        cli-preview: root.compress-cli-preview;
+        cli-dialect-ps <=> root.compress-cli-dialect-ps;
+
+        close => { root.compress-close(); }
+        pick-inputs-files => { root.compress-pick-inputs-files(); }
+        pick-inputs-folder => { root.compress-pick-inputs-folder(); }
+        pick-output-path => { root.compress-pick-output-path(); }
+        pick-keyfile => { root.compress-pick-keyfile(); }
+        apply-preset(idx) => { root.compress-apply-preset(idx); }
+        refresh-cli-preview => { root.compress-refresh-cli-preview(); }
+        start-compress => { root.compress-start(); }
+    }
+
+    VaultDialog {
+        visible: root.vault-dialog-open;
+        unlocked: root.vault-unlocked;
+        vault-path <=> root.vault-path;
+        master-password <=> root.vault-master-password;
+        remember-in-keyring <=> root.vault-remember-in-keyring;
+        status-message: root.vault-status-message;
+        records: root.vault-records;
+        new-label <=> root.vault-new-label;
+        new-password <=> root.vault-new-password;
+        new-tags <=> root.vault-new-tags;
+        new-priority <=> root.vault-new-priority;
+        sync-dir <=> root.vault-sync-dir;
+
+        close => { root.vault-close(); }
+        pick-vault-path => { root.vault-pick-path(); }
+        unlock-vault => { root.vault-unlock(); }
+        lock-vault => { root.vault-lock(); }
+        add-password => { root.vault-add-password(); }
+        delete-password(id) => { root.vault-delete-password(id); }
+        pick-sync-dir => { root.vault-pick-sync-dir(); }
+        sync-now => { root.vault-sync-now(); }
+        generate-keyfile => { root.vault-generate-keyfile(); }
+    }
+
+    ToolsDialog {
+        visible: root.tools-dialog-open;
+        active-tab <=> root.tools-active-tab;
+        busy: root.tools-busy;
+
+        par2-input-path <=> root.tools-par2-input-path;
+        par2-redundancy <=> root.tools-par2-redundancy;
+        par2-log: root.tools-par2-log;
+
+        repair-input-path <=> root.tools-repair-input-path;
+        repair-output-path <=> root.tools-repair-output-path;
+        repair-log: root.tools-repair-log;
+
+        hash-file-path <=> root.tools-hash-file-path;
+        hash-manifest-path <=> root.tools-hash-manifest-path;
+        hash-rows: root.tools-hash-rows;
+        hash-status: root.tools-hash-status;
+
+        convert-inputs-summary: root.tools-convert-inputs-summary;
+        convert-output-dir <=> root.tools-convert-output-dir;
+        convert-format-idx <=> root.tools-convert-format-idx;
+        convert-method-idx <=> root.tools-convert-method-idx;
+        convert-level <=> root.tools-convert-level;
+        convert-delete-originals <=> root.tools-convert-delete-originals;
+        convert-log: root.tools-convert-log;
+
+        recovery-archive-path <=> root.tools-recovery-archive-path;
+        recovery-mode <=> root.tools-recovery-mode;
+        recovery-mask <=> root.tools-recovery-mask;
+        recovery-wordlist-path <=> root.tools-recovery-wordlist-path;
+        recovery-rule-lower <=> root.tools-recovery-rule-lower;
+        recovery-rule-upper <=> root.tools-recovery-rule-upper;
+        recovery-rule-capitalize <=> root.tools-recovery-rule-capitalize;
+        recovery-rule-leet <=> root.tools-recovery-rule-leet;
+        recovery-checkpoint-path <=> root.tools-recovery-checkpoint-path;
+        recovery-running: root.tools-recovery-running;
+        recovery-progress: root.tools-recovery-progress;
+        recovery-attempts-text: root.tools-recovery-attempts-text;
+        recovery-rate-text: root.tools-recovery-rate-text;
+        recovery-status-text: root.tools-recovery-status-text;
+        recovery-found: root.tools-recovery-found;
+        recovery-result-text: root.tools-recovery-result-text;
+        recovery-reveal <=> root.tools-recovery-reveal;
+
+        close => { root.tools-close(); }
+        par2-pick-input => { root.tools-par2-pick-input(); }
+        par2-create => { root.tools-par2-create(); }
+        par2-verify => { root.tools-par2-verify(); }
+        par2-repair => { root.tools-par2-repair(); }
+        repair-pick-input => { root.tools-repair-pick-input(); }
+        repair-pick-output => { root.tools-repair-pick-output(); }
+        repair-zip => { root.tools-repair-zip(); }
+        repair-diagnose-7z => { root.tools-repair-diagnose-7z(); }
+        hash-pick-file => { root.tools-hash-pick-file(); }
+        hash-pick-manifest => { root.tools-hash-pick-manifest(); }
+        hash-compute-all => { root.tools-hash-compute-all(); }
+        hash-verify-manifest => { root.tools-hash-verify-manifest(); }
+        hash-copy-digest(hex) => { root.tools-hash-copy-digest(hex); }
+        convert-pick-inputs => { root.tools-convert-pick-inputs(); }
+        convert-pick-output-dir => { root.tools-convert-pick-output-dir(); }
+        convert-start => { root.tools-convert-start(); }
+        recovery-pick-archive => { root.tools-recovery-pick-archive(); }
+        recovery-pick-wordlist => { root.tools-recovery-pick-wordlist(); }
+        recovery-pick-checkpoint => { root.tools-recovery-pick-checkpoint(); }
+        recovery-start => { root.tools-recovery-start(); }
+        recovery-cancel => { root.tools-recovery-cancel(); }
+        recovery-toggle-reveal => { root.tools-recovery-toggle-reveal(); }
+    }
+
+    ExtractDialog {
+        visible: root.extract-dialog-open;
+        archive-title: root.extract-archive-title;
+        output-dir <=> root.extract-output-dir;
+        smart-extract <=> root.extract-smart;
+        strip-redundant-dir <=> root.extract-strip-redundant-dir;
+        conflict-policy-idx <=> root.extract-conflict-policy-idx;
+        preserve-paths <=> root.extract-preserve-paths;
+        open-folder-after <=> root.extract-open-folder-after;
+        selected-only <=> root.extract-selected-only;
+        selected-count: root.selected-count;
+
+        pick-output-dir => { root.extract-pick-output-dir(); }
+        start => { root.extract-start(); }
+        cancel => { root.extract-cancel(); }
+    }
+
+    RenameDialog {
+        visible: root.rename-dialog-open;
+        dialog-title: root.rename-dialog-title;
+        confirm-label: root.rename-confirm-label;
+        current-path: root.rename-current-path;
+        new-path <=> root.rename-new-path;
+        error-message: root.rename-error-message;
+
+        confirm => { root.rename-confirm(); }
+        cancel => { root.rename-cancel(); }
+    }
+
+    PasswordPromptDialog {
+        visible: root.password-prompt-open;
+        archive-title: root.password-prompt-archive-title;
+        password <=> root.password-prompt-password;
+        keyfile-path <=> root.password-prompt-keyfile-path;
+        error-message: root.password-prompt-error-message;
+        vault-available: root.password-prompt-vault-available;
+
+        pick-keyfile => { root.password-prompt-pick-keyfile(); }
+        try-vault => { root.password-prompt-try-vault(); }
+        confirm => { root.password-prompt-confirm(); }
+        cancel => { root.password-prompt-cancel(); }
+    }
     }
 }

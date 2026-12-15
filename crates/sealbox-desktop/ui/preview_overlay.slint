@@ -1,0 +1,553 @@
+import { Button, ProgressIndicator, ScrollView, TextEdit } from "std-widgets.slint";
+import { Theme } from "./theme.slint";
+
+component NavChevronButton inherits Rectangle {
+    in property <string> glyph: "<";
+    in property <bool> enabled: true;
+    callback clicked();
+
+    width: 44px;
+    height: 68px;
+    border-radius: 10px;
+    background: !root.enabled
+        ? (Theme.dark-mode ? #00000033 : #0000001A)
+        : nav-touch.pressed
+            ? Theme.accent
+            : nav-touch.has-hover
+                ? (Theme.dark-mode ? #2B2E36E6 : #FFFFFFE6)
+                : (Theme.dark-mode ? #1A1C22B8 : #FFFFFFB8);
+    border-width: 1px;
+    border-color: nav-touch.has-hover && root.enabled ? Theme.accent : Theme.border;
+    opacity: root.enabled ? 1.0 : 0.35;
+
+    animate background, border-color, opacity { duration: 120ms; }
+
+    Text {
+        text: root.glyph;
+        color: nav-touch.pressed && root.enabled ? #FFFFFF : Theme.text-primary;
+        font-size: 24px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    nav-touch := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component PreviewOverlay {
+    in property <string> title: "";
+    in property <string> mode: "loading"; // "image" | "text" | "hex" | "loading" | "external" | "error"
+    in property <image> preview-image;
+    in property <string> image-dims: "";
+    in property <string> image-index-text: "";
+    in property <bool> can-prev: false;
+    in property <bool> can-next: false;
+    in property <int> zoom-percent: 100;
+    in property <string> text-content: "";
+    in property <string> encoding-label: "";
+    in property <bool> truncated: false;
+    in property <string> error-text: "";
+
+    callback close();
+    callback prev-image();
+    callback next-image();
+    callback zoom-in();
+    callback zoom-out();
+    callback zoom-reset();
+    callback open-external();
+    callback toggle-hex();
+
+    width: 100%;
+    height: 100%;
+
+    if root.visible : FocusScope {
+        width: 100%;
+        height: 100%;
+
+        capture-key-pressed(event) => {
+            if (event.text == Key.Escape) {
+                root.close();
+                return accept;
+            }
+            if (root.mode == "image" || root.mode == "loading") {
+                if (event.text == Key.LeftArrow) {
+                    if (root.can-prev) {
+                        root.prev-image();
+                    }
+                    return accept;
+                }
+                if (event.text == Key.RightArrow) {
+                    if (root.can-next) {
+                        root.next-image();
+                    }
+                    return accept;
+                }
+            }
+            if (root.mode == "image") {
+                if (event.text == "+" || event.text == "=") {
+                    root.zoom-in();
+                    return accept;
+                }
+                if (event.text == "-") {
+                    root.zoom-out();
+                    return accept;
+                }
+                if (event.text == "0") {
+                    root.zoom-reset();
+                    return accept;
+                }
+            }
+            return reject;
+        }
+
+        Rectangle {
+            width: 100%;
+            height: 100%;
+            background: Theme.dark-mode ? #000000B8 : #00000078;
+
+            // Clicking backdrop outside the modal closes preview
+            TouchArea {
+                clicked => { root.close(); }
+            }
+
+            // Main preview container
+            Rectangle {
+                width: min(parent.width - 20px, max(280px, parent.width - 48px));
+                height: min(parent.height - 20px, max(240px, parent.height - 40px));
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+                background: Theme.bg-surface;
+            border-width: 1px;
+            border-color: Theme.border;
+            border-radius: 10px;
+            drop-shadow-blur: 28px;
+            drop-shadow-offset-y: 8px;
+            drop-shadow-color: Theme.dark-mode ? #00000080 : #00000030;
+            clip: true;
+
+            // Absorb clicks inside the modal container
+            TouchArea {}
+
+            VerticalLayout {
+                padding: 0px;
+                spacing: 0px;
+
+                // Top bar
+                Rectangle {
+                    height: 48px;
+                    background: Theme.bg-elevated;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 12px;
+                        padding-top: 8px;
+                        padding-bottom: 8px;
+                        spacing: 8px;
+                        alignment: space-between;
+
+                        // Title and metadata pills
+                        HorizontalLayout {
+                            spacing: 8px;
+                            horizontal-stretch: 1;
+                            alignment: start;
+
+                            Text {
+                                text: root.title == "" ? "快速预览" : root.title;
+                                color: Theme.text-primary;
+                                font-size: 14px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: TextOverflow.elide;
+                                horizontal-stretch: 1;
+                            }
+
+                            if root.mode == "image" && root.image-index-text != "" : VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 24px;
+                                    background: Theme.bg-selected;
+                                    border-width: 1px;
+                                    border-color: Theme.accent;
+                                    border-radius: 12px;
+
+                                    HorizontalLayout {
+                                        padding-left: 10px;
+                                        padding-right: 10px;
+                                        Text {
+                                            text: root.image-index-text;
+                                            color: Theme.text-primary;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if root.mode == "image" && root.image-dims != "" : VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 24px;
+                                    background: Theme.bg-base;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    border-radius: 6px;
+
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        Text {
+                                            text: root.image-dims;
+                                            color: Theme.text-secondary;
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (root.mode == "text" || root.mode == "hex") && root.encoding-label != "" : VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 24px;
+                                    background: Theme.bg-base;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    border-radius: 6px;
+
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        Text {
+                                            text: root.encoding-label;
+                                            color: Theme.text-secondary;
+                                            font-size: 11px;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (root.mode == "text" || root.mode == "hex") && root.truncated : VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    height: 24px;
+                                    background: Theme.bg-base;
+                                    border-width: 1px;
+                                    border-color: Theme.warning;
+                                    border-radius: 6px;
+
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        Text {
+                                            text: "已截断";
+                                            color: Theme.warning;
+                                            font-size: 11px;
+                                            font-weight: 600;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Action controls
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: end;
+
+                            if root.mode == "image" : HorizontalLayout {
+                                spacing: 4px;
+                                alignment: center;
+
+                                Button {
+                                    text: "-";
+                                    min-width: 32px;
+                                    clicked => { root.zoom-out(); }
+                                }
+                                Button {
+                                    text: root.zoom-percent + "%";
+                                    min-width: 60px;
+                                    clicked => { root.zoom-reset(); }
+                                }
+                                Button {
+                                    text: "+";
+                                    min-width: 32px;
+                                    clicked => { root.zoom-in(); }
+                                }
+                            }
+
+                            if root.mode == "text" || root.mode == "hex" || root.mode == "external" : Button {
+                                text: root.mode == "hex" ? "文本视图" : "Hex 视图";
+                                clicked => { root.toggle-hex(); }
+                            }
+
+                            Button {
+                                text: "外部打开";
+                                clicked => { root.open-external(); }
+                            }
+
+                            Button {
+                                text: "关闭";
+                                primary: true;
+                                clicked => { root.close(); }
+                            }
+                        }
+                    }
+                }
+
+                // Divider
+                Rectangle {
+                    height: 1px;
+                    background: Theme.border;
+                }
+
+                // Content viewport
+                Rectangle {
+                    vertical-stretch: 1;
+                    horizontal-stretch: 1;
+                    background: Theme.bg-base;
+                    clip: true;
+
+                    // Loading state
+                    if root.mode == "loading" : VerticalLayout {
+                        alignment: center;
+                        spacing: 14px;
+                        padding: 24px;
+
+                        HorizontalLayout {
+                            alignment: center;
+                            ProgressIndicator {
+                                width: 240px;
+                                height: 6px;
+                                indeterminate: true;
+                            }
+                        }
+
+                        Text {
+                            text: "正在安全流式加载预览内容...";
+                            color: Theme.text-secondary;
+                            font-size: 13px;
+                            horizontal-alignment: center;
+                        }
+                    }
+
+                    // Image gallery viewer
+                    if root.mode == "image" : img-stage := Rectangle {
+                        width: 100%;
+                        height: 100%;
+                        background: Theme.bg-base;
+                        clip: true;
+
+                        ScrollView {
+                            width: 100%;
+                            height: 100%;
+                            content-width: max(img-stage.width - 16px, (img-stage.width - 16px) * root.zoom-percent / 100);
+                            content-height: max(img-stage.height - 16px, (img-stage.height - 16px) * root.zoom-percent / 100);
+
+                            Rectangle {
+                                width: max(img-stage.width - 16px, (img-stage.width - 16px) * root.zoom-percent / 100);
+                                height: max(img-stage.height - 16px, (img-stage.height - 16px) * root.zoom-percent / 100);
+
+                                Image {
+                                    x: (parent.width - self.width) / 2;
+                                    y: (parent.height - self.height) / 2;
+                                    width: max(64px, (img-stage.width - 32px) * root.zoom-percent / 100);
+                                    height: max(64px, (img-stage.height - 32px) * root.zoom-percent / 100);
+                                    source: root.preview-image;
+                                    image-fit: ImageFit.contain;
+                                }
+                            }
+                        }
+
+                        // Previous gallery image button
+                        NavChevronButton {
+                            x: 14px;
+                            y: (parent.height - self.height) / 2;
+                            glyph: "‹";
+                            enabled: root.can-prev;
+                            clicked => { root.prev-image(); }
+                        }
+
+                        // Next gallery image button
+                        NavChevronButton {
+                            x: parent.width - self.width - 14px;
+                            y: (parent.height - self.height) / 2;
+                            glyph: "›";
+                            enabled: root.can-next;
+                            clicked => { root.next-image(); }
+                        }
+                    }
+
+                    // Monospace Text / Hex viewer
+                    if root.mode == "text" || root.mode == "hex" : VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+
+                        TextEdit {
+                            vertical-stretch: 1;
+                            horizontal-stretch: 1;
+                            read-only: true;
+                            text: root.text-content;
+                            font-family: "Cascadia Mono";
+                            font-size: 12.5px;
+                            wrap: root.mode == "hex" ? TextWrap.no-wrap : TextWrap.word-wrap;
+                        }
+                    }
+
+                    // External open fallback view
+                    if root.mode == "external" : VerticalLayout {
+                        alignment: center;
+                        padding: 32px;
+
+                        HorizontalLayout {
+                            alignment: center;
+
+                            Rectangle {
+                                width: 440px;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                border-radius: 10px;
+
+                                VerticalLayout {
+                                    padding: 24px;
+                                    spacing: 12px;
+
+                                    Text {
+                                        text: "此文件类型不支持内嵌直览";
+                                        color: Theme.text-primary;
+                                        font-size: 15px;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                    }
+
+                                    Text {
+                                        text: "可通过系统默认关联程序安全临时打开（保留 MotW 标记），或切换为只读 Hex 十六进制视图检查文件头。";
+                                        color: Theme.text-secondary;
+                                        font-size: 12.5px;
+                                        wrap: TextWrap.word-wrap;
+                                        horizontal-alignment: center;
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        spacing: 10px;
+                                        padding-top: 6px;
+
+                                        Button {
+                                            text: "使用系统程序打开";
+                                            primary: true;
+                                            clicked => { root.open-external(); }
+                                        }
+
+                                        Button {
+                                            text: "查看 Hex 转储";
+                                            clicked => { root.toggle-hex(); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Error state
+                    if root.mode == "error" : VerticalLayout {
+                        alignment: center;
+                        padding: 32px;
+
+                        HorizontalLayout {
+                            alignment: center;
+
+                            Rectangle {
+                                width: 460px;
+                                background: Theme.bg-elevated;
+                                border-width: 1px;
+                                border-color: Theme.danger;
+                                border-radius: 10px;
+
+                                VerticalLayout {
+                                    padding: 22px;
+                                    spacing: 10px;
+
+                                    Text {
+                                        text: "预览加载失败";
+                                        color: Theme.danger;
+                                        font-size: 15px;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                    }
+
+                                    Text {
+                                        text: root.error-text == "" ? "未能解码该条目内容，可能超出安全尺寸阈值或已损坏。" : root.error-text;
+                                        color: Theme.text-secondary;
+                                        font-size: 12.5px;
+                                        wrap: TextWrap.word-wrap;
+                                        horizontal-alignment: center;
+                                    }
+
+                                    HorizontalLayout {
+                                        alignment: center;
+                                        spacing: 10px;
+                                        padding-top: 6px;
+
+                                        Button {
+                                            text: "外部打开";
+                                            clicked => { root.open-external(); }
+                                        }
+
+                                        Button {
+                                            text: "关闭";
+                                            primary: true;
+                                            clicked => { root.close(); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Bottom status strip
+                Rectangle {
+                    height: 30px;
+                    background: Theme.bg-elevated;
+
+                    HorizontalLayout {
+                        padding-left: 16px;
+                        padding-right: 16px;
+                        spacing: 12px;
+                        alignment: space-between;
+
+                        Text {
+                            text: root.mode == "image"
+                                ? "画廊模式 · ← / → 切换上一张/下一张 · +/- 缩放 · 0 重置 · Esc 关闭"
+                                : root.mode == "hex"
+                                    ? (root.truncated ? "只读 Hex 视图（受 64 KiB 安全上限截断）" : "只读 Hex 视图")
+                                    : root.mode == "text"
+                                        ? (root.truncated ? "只读文本视图（受 2 MiB 安全上限截断，支持选区复制）" : "只读文本视图（支持选区复制）")
+                                        : "Esc 关闭预览";
+                            color: Theme.text-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                            overflow: TextOverflow.elide;
+                        }
+
+                        if root.mode == "image" && root.image-index-text != "" : Text {
+                            text: root.image-index-text;
+                            color: Theme.text-secondary;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+        }
+        }
+    }
+}

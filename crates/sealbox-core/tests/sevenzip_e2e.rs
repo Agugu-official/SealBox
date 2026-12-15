@@ -15,7 +15,7 @@ use sealbox_core::{
     },
     classifier::{Compressibility, classify_file, partition_for_high_speed},
     encoding::CodepageId,
-    engine::{ArchiveEngine, ArchiveSource},
+    engine::{ArchiveEngine, ArchiveSource, detect_single_inner_tar, is_nested_archive_entry},
     filter::{ArchiveFilter, FilterOptions, collect_compress_items_filtered},
     hash::{self, HashAlgorithm, ManifestVerifyStatus},
     keyfile,
@@ -26,7 +26,7 @@ use sealbox_core::{
     recovery::{RecoveryConfig, RecoveryStrategy, run_password_recovery},
     repair,
     security::{ZipBombPolicy, ZipBombTracker, assess_archive_bomb_risk},
-    sevenzip::SevenZipEngine,
+    sevenzip::{SevenZipEngine, SevenZipSession},
     sfx::{self, SfxFlavor},
     smart_extract::{SmartExtractMode, SmartExtractPolicy, plan_smart_extract},
     tree::VirtualTree,
@@ -4894,5 +4894,692 @@ fn e2e_compress_and_split_reject_reparse_or_symlink_output_target() {
     );
     assert_eq!(std::fs::read(&victim_file).unwrap(), b"DO-NOT-CLOBBER");
 
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn e2e_sevenzip_session_reuses_handle_and_batch_extracts_images() {
+    let Some(engine) = load_native_engine() else {
+        return;
+    };
+
+    let work = make_temp_dir("session_batch_images");
+    let src_dir = work.join("src");
+    std::fs::create_dir_all(src_dir.join("gallery")).unwrap();
+
+    struct ExpectedPng {
+        archive_path: String,
+        orig_w: u32,
+        orig_h: u32,
+        thumb_w: u32,
+        thumb_h: u32,
+        png_bytes: Vec<u8>,
+        full_rgba: Vec<u8>,
+        expected_uniform_rgba: Option<[u8; 4]>,
+    }
+
+    let make_uniform_png = |name: &str,
+                            w: u32,
+                            h: u32,
+                            thumb_w: u32,
+                            thumb_h: u32,
+                            rgba: [u8; 4]|
+     -> ExpectedPng {
+        let mut img = RgbaImage::new(w, h);
+        for pixel in img.pixels_mut() {
+            *pixel = Rgba(rgba);
+        }
+        let full_rgba = img.clone().into_raw();
+        let mut png_bytes = Vec::new();
+        DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+            .expect("encode uniform PNG");
+        ExpectedPng {
+            archive_path: format!("gallery/{name}"),
+            orig_w: w,
+            orig_h: h,
+            thumb_w,
+            thumb_h,
+            png_bytes,
+            full_rgba,
+            expected_uniform_rgba: Some(rgba),
+        }
+    };
+
+    let make_pattern_small_png = |name: &str, w: u32, h: u32| -> ExpectedPng {
+        let mut img = RgbaImage::new(w, h);
+        for y in 0..h {
+            for x in 0..w {
+                let r = ((x * 29 + y * 7) % 256) as u8;
+                let g = ((y * 37 + 13) % 256) as u8;
+                let b = (((x + y) * 19) % 256) as u8;
+                let a = if (x ^ y) % 4 == 0 { 220 } else { 255 };
+                img.put_pixel(x, y, Rgba([r, g, b, a]));
+            }
+        }
+        let full_rgba = img.clone().into_raw();
+        let mut png_bytes = Vec::new();
+        DynamicImage::ImageRgba8(img)
+            .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+            .expect("encode patterned PNG");
+        ExpectedPng {
+            archive_path: format!("gallery/{name}"),
+            orig_w: w,
+            orig_h: h,
+            thumb_w: w,
+            thumb_h: h,
+            png_bytes,
+            full_rgba,
+            expected_uniform_rgba: None,
+        }
+    };
+
+    // 5 real PNGs: 4 larger than 64x64 (tests aspect-preserving downscale) + 1 smaller patterned PNG (never upscaled)
+    let expected_pngs = vec![
+        make_uniform_png("01_red_wide.png", 128, 64, 64, 32, [220, 40, 40, 255]),
+        make_uniform_png("02_green_sq.png", 96, 96, 64, 64, [30, 185, 65, 255]),
+        make_uniform_png("03_blue_tall.png", 64, 128, 32, 64, [40, 95, 235, 255]),
+        make_pattern_small_png("04_pattern_small.png", 48, 32),
+        make_uniform_png("05_gold_wide.png", 160, 80, 64, 32, [245, 195, 25, 255]),
+    ];
+
+    for png in &expected_pngs {
+        let disk_path = src_dir.join(&png.archive_path);
+        std::fs::write(&disk_path, &png.png_bytes).unwrap();
+    }
+
+    let items = collect_compress_items(&[src_dir.join("gallery")]).unwrap();
+    let cancel = CancelToken::new();
+    let arc_path = work.join("solid_gallery.7z");
+
+    engine
+        .compress(
+            &arc_path,
+            &items,
+            &CompressOptions {
+                format: ArchiveFormat::SevenZip,
+                method: CompressionMethod::Lzma2,
+                level: Some(3),
+                threads: 2,
+                solid: true,
+                ..CompressOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("compress solid 7z gallery");
+
+    std::fs::remove_dir_all(&src_dir).unwrap();
+    let before_snap = snapshot_dir_tree(&work);
+
+    // Open ONE persistent SevenZipSession and perform all metadata & batch image reads without reopening.
+    let arc_src = ArchiveSource::Path(arc_path.to_string_lossy().into_owned());
+    let session: SevenZipSession = engine
+        .open_session(&arc_src, None)
+        .expect("open_session on solid_gallery.7z");
+    assert_eq!(session.source_label(), arc_src.label());
+    assert_eq!(session.format_name(), "7z");
+
+    let summary = session.summary().expect("session.summary failed");
+    assert_eq!(summary.format, ArchiveFormat::SevenZip);
+    assert!(summary.is_solid, "expected solid .7z archive");
+    assert!(summary.entry_count >= 5);
+
+    let entries = session.list_entries().expect("session.list_entries failed");
+    let img_indices = preview::list_image_entry_indices(&entries);
+    assert_eq!(img_indices.len(), 5, "expected exactly 5 PNG entries");
+
+    let by_index: BTreeMap<u32, &ExpectedPng> = img_indices
+        .iter()
+        .map(|&idx| {
+            let entry = entries
+                .iter()
+                .find(|e| e.index == idx)
+                .expect("missing entry for index");
+            let expected = expected_pngs
+                .iter()
+                .find(|p| p.archive_path == entry.path)
+                .unwrap_or_else(|| panic!("unexpected image path: {}", entry.path));
+            (idx, expected)
+        })
+        .collect();
+    assert_eq!(by_index.len(), 5);
+
+    // Deliberately pass reversed + duplicated indices to verify ascending sort & dedup locality.
+    let mut requested: Vec<u32> = img_indices.iter().rev().copied().collect();
+    requested.push(img_indices[0]);
+    requested.push(img_indices[2]);
+
+    let limits = PreviewLimits::default();
+    let batch = session
+        .extract_entries_to_mem_batch(&requested, limits.max_image_compressed_bytes, &cancel)
+        .expect("extract_entries_to_mem_batch failed");
+    assert_eq!(
+        batch.len(),
+        5,
+        "batch must deduplicate duplicate indices and return all 5 PNGs"
+    );
+
+    let returned_indices: Vec<u32> = batch.iter().map(|(idx, _)| *idx).collect();
+    assert_eq!(
+        returned_indices, img_indices,
+        "batch must return entries in ascending index order for solid-archive locality"
+    );
+
+    for (idx, bytes_res) in batch {
+        let raw_png = bytes_res.unwrap_or_else(|e| panic!("entry {idx} batch extract failed: {e}"));
+        let expected = by_index[&idx];
+        assert_eq!(
+            raw_png, expected.png_bytes,
+            "raw PNG bytes mismatch for {}",
+            expected.archive_path
+        );
+
+        let full = preview::decode_image_from_bytes(&raw_png, &limits)
+            .expect("decode_image_from_bytes failed");
+        assert_eq!(full.format_name, "PNG");
+        assert_eq!(full.width, expected.orig_w);
+        assert_eq!(full.height, expected.orig_h);
+        assert_eq!(full.rgba8, expected.full_rgba);
+
+        let thumb = preview::decode_thumbnail_from_bytes(&raw_png, 64, 64, &limits)
+            .expect("decode_thumbnail_from_bytes failed");
+        assert_eq!(thumb.format_name, "PNG");
+        assert_eq!(thumb.original_width, expected.orig_w);
+        assert_eq!(thumb.original_height, expected.orig_h);
+        assert_eq!(thumb.width, expected.thumb_w);
+        assert_eq!(thumb.height, expected.thumb_h);
+        assert_eq!(
+            thumb.rgba8.len(),
+            (expected.thumb_w * expected.thumb_h * 4) as usize
+        );
+
+        if let Some(rgba) = expected.expected_uniform_rgba {
+            for (px_i, px) in thumb.rgba8.chunks_exact(4).enumerate() {
+                assert_eq!(
+                    px, &rgba,
+                    "thumbnail pixel {px_i} mismatch for {}",
+                    expected.archive_path
+                );
+            }
+        } else {
+            assert_eq!(
+                thumb.rgba8, expected.full_rgba,
+                "unscaled patterned PNG thumbnail must match source pixels identically"
+            );
+        }
+    }
+
+    // Reuse the SAME open session to verify per-entry byte-cap isolation without reopening:
+    // choose a cap larger than uniform PNGs but smaller than the patterned PNG.
+    let min_png_len = expected_pngs
+        .iter()
+        .map(|p| p.png_bytes.len() as u64)
+        .min()
+        .unwrap();
+    let max_png_len = expected_pngs
+        .iter()
+        .map(|p| p.png_bytes.len() as u64)
+        .max()
+        .unwrap();
+    assert!(
+        min_png_len + 64 < max_png_len,
+        "expected size spread between uniform ({min_png_len}) and patterned ({max_png_len}) PNGs"
+    );
+    let partial_cap = min_png_len + 64;
+    let capped_batch = session
+        .extract_entries_to_mem_batch(&img_indices, partial_cap, &cancel)
+        .expect("per-entry LimitExceeded must not abort batch");
+    assert_eq!(capped_batch.len(), 5);
+    let mut ok_count = 0usize;
+    let mut limit_err_count = 0usize;
+    for (idx, res) in capped_batch {
+        let expected_len = by_index[&idx].png_bytes.len() as u64;
+        if expected_len <= partial_cap {
+            assert_eq!(res.expect("small PNG must fit cap").len() as u64, expected_len);
+            ok_count += 1;
+        } else {
+            assert!(
+                matches!(res, Err(SealBoxError::LimitExceeded(_))),
+                "oversized PNG (idx={idx}, len={expected_len}) must fail with LimitExceeded, got {res:?}"
+            );
+            limit_err_count += 1;
+        }
+    }
+    assert!(ok_count >= 1 && limit_err_count >= 1);
+
+    // Zero disk writes throughout the entire session lifecycle.
+    assert_eq!(
+        snapshot_dir_tree(&work),
+        before_snap,
+        "SevenZipSession in-memory operations must leave zero temporary files in work dir"
+    );
+
+    drop(session);
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn e2e_double_layer_tar_gz_and_nested_archive_preserves_motw() {
+    let Some(engine) = load_native_engine() else {
+        return;
+    };
+
+    let work = make_temp_dir("tar_gz_nested_motw");
+    let cancel = CancelToken::new();
+    let motw_tag = "[ZoneTransfer]\r\nZoneId=3\r\n";
+
+    // 1. Create a real nested inner.zip inside a real .tar, then gzip the .tar -> .tar.gz.
+    let inner_zip_src_dir = work.join("inner_zip_src");
+    std::fs::create_dir_all(inner_zip_src_dir.join("deep")).unwrap();
+    let leaf_payload = b"Three-layer MotW leaf payload -- UTF-8 \xE4\xB8\xAD\xE6\x96\x87\xE6\xA0\xA1\xE9\xAA\x8C\n";
+    std::fs::write(inner_zip_src_dir.join("deep/secret_leaf.txt"), leaf_payload).unwrap();
+
+    let inner_zip_path = work.join("inner.zip");
+    let inner_zip_items = collect_compress_items(&[inner_zip_src_dir.join("deep")]).unwrap();
+    engine
+        .compress(
+            &inner_zip_path,
+            &inner_zip_items,
+            &CompressOptions {
+                format: ArchiveFormat::Zip,
+                method: CompressionMethod::Deflate,
+                level: Some(5),
+                ..CompressOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("compress inner.zip");
+
+    let tar_src_dir = work.join("tar_src");
+    std::fs::create_dir_all(tar_src_dir.join("docs")).unwrap();
+    std::fs::create_dir_all(tar_src_dir.join("nested")).unwrap();
+    let readme_payload = "Hello from inside double-layer .tar.gz!\n".as_bytes();
+    let zh_payload = "双层 tar.gz 透传解压与 Windows MotW 继承测试\n".as_bytes();
+    std::fs::write(tar_src_dir.join("readme.txt"), readme_payload).unwrap();
+    std::fs::write(tar_src_dir.join("docs/notes_中文.txt"), zh_payload).unwrap();
+    std::fs::copy(&inner_zip_path, tar_src_dir.join("nested/inner.zip")).unwrap();
+
+    let tar_path = work.join("bundle.tar");
+    let tar_items = collect_compress_items(&[
+        tar_src_dir.join("readme.txt"),
+        tar_src_dir.join("docs"),
+        tar_src_dir.join("nested"),
+    ])
+    .unwrap();
+    engine
+        .compress(
+            &tar_path,
+            &tar_items,
+            &CompressOptions {
+                format: ArchiveFormat::Tar,
+                ..CompressOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("compress bundle.tar");
+
+    let tar_gz_path = work.join("bundle.tar.gz");
+    let gz_items = collect_compress_items(std::slice::from_ref(&tar_path)).unwrap();
+    engine
+        .compress(
+            &tar_gz_path,
+            &gz_items,
+            &CompressOptions {
+                format: ArchiveFormat::Gzip,
+                level: Some(6),
+                ..CompressOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("compress bundle.tar.gz");
+
+    // Clean up intermediate build files so only bundle.tar.gz remains.
+    std::fs::remove_file(&tar_path).unwrap();
+    std::fs::remove_file(&inner_zip_path).unwrap();
+    std::fs::remove_dir_all(&tar_src_dir).unwrap();
+    std::fs::remove_dir_all(&inner_zip_src_dir).unwrap();
+
+    // Attach Windows Mark-of-the-Web (:Zone.Identifier, ZoneId=3) ONLY to the outermost .tar.gz.
+    let outer_ads = zone_identifier_ads_path(&tar_gz_path);
+    std::fs::write(&outer_ads, motw_tag).expect("attach :Zone.Identifier onto bundle.tar.gz");
+    assert!(
+        std::fs::read_to_string(&outer_ads)
+            .unwrap()
+            .contains("ZoneId=3")
+    );
+
+    // 2. Open outer .tar.gz and verify detect_single_inner_tar detects the inner .tar stream.
+    let outer_src = ArchiveSource::Path(tar_gz_path.to_string_lossy().into_owned());
+    let outer_session = engine
+        .open_session(&outer_src, None)
+        .expect("open_session on bundle.tar.gz");
+    let outer_summary = outer_session.summary().unwrap();
+    assert_eq!(outer_summary.format, ArchiveFormat::Gzip);
+    let outer_entries = outer_session.list_entries().unwrap();
+    assert_eq!(outer_entries.len(), 1);
+
+    let inner_tar_idx = detect_single_inner_tar(&outer_summary, &outer_entries)
+        .expect("detect_single_inner_tar must recognize single inner .tar inside .tar.gz");
+    let inner_tar_entry = outer_entries
+        .iter()
+        .find(|e| e.index == inner_tar_idx)
+        .expect("inner .tar entry missing");
+
+    // 3. Extract inner .tar via extract_nested_entry_to_temp and verify MotW is preserved!
+    let inner_tar_temp = engine
+        .extract_nested_entry_to_temp(&outer_src, None, inner_tar_entry, 64 * 1024 * 1024, &cancel)
+        .expect("extract_nested_entry_to_temp for inner .tar failed");
+    assert!(inner_tar_temp.extracted_archive_path.is_file());
+    let inner_tar_staged_dir = inner_tar_temp.temp_dir.path().to_path_buf();
+
+    let inner_tar_ads =
+        std::fs::read_to_string(zone_identifier_ads_path(&inner_tar_temp.extracted_archive_path))
+            .expect("extracted inner .tar MUST preserve :Zone.Identifier MotW");
+    assert!(
+        inner_tar_ads.contains("ZoneId=3"),
+        "expected ZoneId=3 on staged inner .tar, got: {inner_tar_ads:?}"
+    );
+
+    // 4. Open staged inner .tar cleanly and verify its entries & contents.
+    let inner_tar_src =
+        ArchiveSource::Path(inner_tar_temp.extracted_archive_path.to_string_lossy().into_owned());
+    let inner_tar_session = engine
+        .open_session(&inner_tar_src, None)
+        .expect("open_session on staged inner .tar");
+    let inner_tar_summary = inner_tar_session.summary().unwrap();
+    assert_eq!(inner_tar_summary.format, ArchiveFormat::Tar);
+    let inner_tar_entries = inner_tar_session.list_entries().unwrap();
+    assert!(
+        detect_single_inner_tar(&inner_tar_summary, &inner_tar_entries).is_none(),
+        "Tar container must not trigger detect_single_inner_tar"
+    );
+
+    let readme_entry = inner_tar_entries
+        .iter()
+        .find(|e| e.path == "readme.txt")
+        .expect("missing readme.txt in inner .tar");
+    let zh_entry = inner_tar_entries
+        .iter()
+        .find(|e| e.path == "docs/notes_中文.txt")
+        .expect("missing docs/notes_中文.txt in inner .tar");
+    let nested_zip_entry = inner_tar_entries
+        .iter()
+        .find(|e| e.path == "nested/inner.zip")
+        .expect("missing nested/inner.zip in inner .tar");
+
+    assert!(!is_nested_archive_entry(&readme_entry.path));
+    assert!(is_nested_archive_entry(&nested_zip_entry.path));
+
+    assert_eq!(
+        inner_tar_session
+            .extract_entry_to_mem(readme_entry.index, 1024 * 1024, &cancel)
+            .unwrap(),
+        readme_payload
+    );
+    assert_eq!(
+        inner_tar_session
+            .extract_entry_to_mem(zh_entry.index, 1024 * 1024, &cancel)
+            .unwrap(),
+        zh_payload
+    );
+
+    // 5. Extract nested/inner.zip via extract_nested_entry_to_temp (3-layer transitive MotW!).
+    let inner_zip_temp = engine
+        .extract_nested_entry_to_temp(
+            &inner_tar_src,
+            None,
+            nested_zip_entry,
+            64 * 1024 * 1024,
+            &cancel,
+        )
+        .expect("extract_nested_entry_to_temp for nested/inner.zip failed");
+    assert_eq!(inner_zip_temp.display_name, "inner.zip");
+    assert!(inner_zip_temp.extracted_archive_path.is_file());
+    let inner_zip_staged_dir = inner_zip_temp.temp_dir.path().to_path_buf();
+
+    let inner_zip_ads =
+        std::fs::read_to_string(zone_identifier_ads_path(&inner_zip_temp.extracted_archive_path))
+            .expect("staged nested inner.zip MUST transitively preserve :Zone.Identifier MotW");
+    assert!(
+        inner_zip_ads.contains("ZoneId=3"),
+        "expected ZoneId=3 on staged nested inner.zip, got: {inner_zip_ads:?}"
+    );
+
+    let inner_zip_src = ArchiveSource::Path(
+        inner_zip_temp
+            .extracted_archive_path
+            .to_string_lossy()
+            .into_owned(),
+    );
+    let inner_zip_session = engine
+        .open_session(&inner_zip_src, None)
+        .expect("open_session on staged inner.zip");
+    let inner_zip_entries = inner_zip_session.list_entries().unwrap();
+    let leaf_entry = inner_zip_entries
+        .iter()
+        .find(|e| e.path == "deep/secret_leaf.txt")
+        .expect("missing deep/secret_leaf.txt in nested inner.zip");
+    assert_eq!(
+        inner_zip_session
+            .extract_entry_to_mem(leaf_entry.index, 1024 * 1024, &cancel)
+            .unwrap(),
+        leaf_payload
+    );
+
+    let leaf_out_dir = work.join("out_leaf");
+    engine
+        .extract(
+            &inner_zip_src,
+            None,
+            &ExtractOptions {
+                output_dir: leaf_out_dir.to_string_lossy().into_owned(),
+                ..ExtractOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("extract staged inner.zip to disk");
+    let extracted_leaf = leaf_out_dir.join("deep/secret_leaf.txt");
+    assert_eq!(std::fs::read(&extracted_leaf).unwrap(), leaf_payload);
+    let leaf_ads = std::fs::read_to_string(zone_identifier_ads_path(&extracted_leaf))
+        .expect("final extracted leaf file from 3-layer archive MUST carry :Zone.Identifier MotW");
+    assert!(
+        leaf_ads.contains("ZoneId=3"),
+        "expected ZoneId=3 on final extracted leaf, got: {leaf_ads:?}"
+    );
+
+    // 6. Drop sessions BEFORE NestedArchiveTemp handles so Windows releases locks cleanly.
+    drop(inner_zip_session);
+    drop(inner_zip_temp);
+    drop(inner_tar_session);
+    drop(inner_tar_temp);
+    drop(outer_session);
+
+    assert!(
+        !inner_zip_staged_dir.exists(),
+        "inner_zip SecureTempDir must be cleaned up on drop"
+    );
+    assert!(
+        !inner_tar_staged_dir.exists(),
+        "inner_tar SecureTempDir must be cleaned up on drop"
+    );
+
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn e2e_vault_save_discovered_password_deduplicates_across_random_nonces() {
+    let Some(engine) = load_native_engine() else {
+        return;
+    };
+
+    let work = make_temp_dir("vault_save_discovered_e2e");
+    let src_dir = work.join("src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let payload_file = src_dir.join("secret_doc.txt");
+    std::fs::write(&payload_file, b"Confidential Stage 3 E2E vault test payload").unwrap();
+    let items = collect_compress_items(std::slice::from_ref(&payload_file)).unwrap();
+    let cancel = CancelToken::new();
+
+    let pass_a = SecretPassword::new("VaultDisc#Alpha2026!");
+    let pass_b = SecretPassword::new("VaultDisc#Beta2026!");
+    let pass_c = SecretPassword::new("VaultDisc#Gamma2026!");
+
+    let arc_a = work.join("release_alpha.7z");
+    let arc_b = work.join("release_beta.7z");
+    for (arc, pwd) in [(&arc_a, &pass_a), (&arc_b, &pass_b)] {
+        engine
+            .compress(
+                arc,
+                &items,
+                &CompressOptions {
+                    format: ArchiveFormat::SevenZip,
+                    method: CompressionMethod::Lzma2,
+                    level: Some(3),
+                    threads: 2,
+                    password: Some(pwd.clone()),
+                    encrypt_headers: true,
+                    solid: true,
+                    ..CompressOptions::default()
+                },
+                &cancel,
+                &|_| {},
+            )
+            .expect("compress encrypted .7z for vault discovery E2E");
+    }
+
+    let vault_path = work.join("discovered_e2e.sbvault");
+    let master = SecretPassword::new("Stage3VaultMaster#2026");
+    let vault = SqlitePasswordVault::open(&vault_path, &master).expect("open vault");
+
+    // 1. First discovery inserts once and returns was_new = true.
+    let (id_a, was_new_a) = vault
+        .save_discovered_password("shared_release.7z", &pass_a, &["alpha".into()])
+        .expect("first save_discovered_password");
+    assert!(was_new_a, "first insert must return was_new = true");
+
+    // 2. Duplicate secret value under BOTH same label and a different label returns was_new = false
+    //    even though AES-256-GCM encrypts every row with a fresh random 96-bit nonce.
+    let (dup_same_id, was_new_dup_same) = vault
+        .save_discovered_password("shared_release.7z", &pass_a, &["dup".into()])
+        .expect("duplicate save with same label");
+    assert_eq!(dup_same_id, id_a);
+    assert!(!was_new_dup_same, "duplicate secret must return was_new = false");
+
+    let (dup_other_id, was_new_dup_other) = vault
+        .save_discovered_password("mirror_download.7z", &pass_a, &["mirror".into()])
+        .expect("duplicate save with different label");
+    assert_eq!(dup_other_id, id_a);
+    assert!(
+        !was_new_dup_other,
+        "duplicate secret under another label must return was_new = false"
+    );
+    assert_eq!(vault.list_records().unwrap().len(), 1);
+
+    // 3. Different secret with colliding suggested label MUST disambiguate instead of overwriting!
+    let (id_b, was_new_b) = vault
+        .save_discovered_password("shared_release.7z", &pass_b, &["beta".into()])
+        .expect("save colliding label for pass_b");
+    assert!(was_new_b);
+    assert_ne!(id_b, id_a);
+
+    let (id_c, was_new_c) = vault
+        .save_discovered_password("shared_release.7z", &pass_c, &["gamma".into()])
+        .expect("save colliding label for pass_c");
+    assert!(was_new_c);
+    assert_ne!(id_c, id_a);
+    assert_ne!(id_c, id_b);
+
+    // Re-discovering pass_b under any label deduplicates back to id_b with was_new = false.
+    let (dup_b_id, was_new_dup_b) = vault
+        .save_discovered_password("shared_release.7z", &pass_b, &[])
+        .expect("duplicate save for pass_b");
+    assert_eq!(dup_b_id, id_b);
+    assert!(!was_new_dup_b);
+
+    let records = vault.list_records().unwrap();
+    assert_eq!(records.len(), 3);
+    assert_eq!(records[0].label, "shared_release.7z");
+    assert_eq!(records[1].label, "shared_release.7z (2)");
+    assert_eq!(records[2].label, "shared_release.7z (3)");
+
+    // None of the existing passwords were overwritten.
+    assert_eq!(vault.get_secret(id_a).unwrap().expose(), pass_a.expose());
+    assert_eq!(vault.get_secret(id_b).unwrap().expose(), pass_b.expose());
+    assert_eq!(vault.get_secret(id_c).unwrap().expose(), pass_c.expose());
+
+    // 4. Verify on-disk SQLite rows use distinct random 12-byte AES-GCM nonces and store zero plaintext.
+    vault.checkpoint().expect("checkpoint vault WAL");
+    {
+        let raw_conn = rusqlite::Connection::open_with_flags(
+            &vault_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .expect("open vault read-only via rusqlite");
+        let mut stmt = raw_conn
+            .prepare("SELECT secret_nonce, secret_ct FROM passwords WHERE deleted = 0 ORDER BY id ASC")
+            .unwrap();
+        let rows: Vec<(Vec<u8>, Vec<u8>)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(rows.len(), 3);
+        let nonces: std::collections::HashSet<&[u8]> =
+            rows.iter().map(|(n, _)| n.as_slice()).collect();
+        assert_eq!(nonces.len(), 3, "each stored record must have a distinct random nonce");
+        for (nonce, ct) in &rows {
+            assert_eq!(nonce.len(), 12, "AES-256-GCM nonce must be 12 bytes");
+            assert!(
+                !ct.windows(pass_a.expose().len()).any(|w| w == pass_a.expose().as_bytes())
+                    && !ct.windows(pass_b.expose().len()).any(|w| w == pass_b.expose().as_bytes())
+                    && !ct.windows(pass_c.expose().len()).any(|w| w == pass_c.expose().as_bytes()),
+                "SQLite ciphertext must never contain plaintext passwords"
+            );
+        }
+    }
+
+    // 5. Reopen vault from disk: deduplication persists AND parallel probing unlocks both real .7z archives!
+    drop(vault);
+    let reopened = SqlitePasswordVault::open(&vault_path, &master).expect("reopen vault");
+    assert_eq!(
+        reopened
+            .save_discovered_password("after_reopen.7z", &pass_a, &[])
+            .unwrap(),
+        (id_a, false)
+    );
+    assert_eq!(
+        reopened
+            .save_discovered_password("after_reopen.7z", &pass_b, &[])
+            .unwrap(),
+        (id_b, false)
+    );
+
+    for (arc_path, filename, expected_id, expected_pwd) in [
+        (&arc_a, "release_alpha.7z", id_a, &pass_a),
+        (&arc_b, "release_beta.7z", id_b, &pass_b),
+    ] {
+        let src = ArchiveSource::Path(arc_path.to_string_lossy().into_owned());
+        let ctx = RankingContext {
+            archive_filename: filename.to_string(),
+            source_hint: None,
+            now_unix: 1_765_100_000,
+        };
+        let candidates = reopened.ranked_probe_candidates(&ctx).unwrap();
+        assert_eq!(candidates.len(), 3);
+        let outcome = probe_passwords_parallel(&engine, &src, &candidates, None, 2, &cancel)
+            .expect("probe_passwords_parallel failed");
+        assert_eq!(outcome.matched_record_id, Some(expected_id));
+        assert_eq!(
+            outcome.matched_secret.expect("missing matched secret").expose(),
+            expected_pwd.expose()
+        );
+    }
+
+    drop(reopened);
     let _ = std::fs::remove_dir_all(&work);
 }

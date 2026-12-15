@@ -1,0 +1,170 @@
+// SealBox Desktop UI — Shared Fluent Design Tokens & Data Structs
+// Single zero-cycle import root for all desktop `.slint` modules.
+
+export struct TabRow {
+    id: int,
+    title: string,
+    format-badge: string,
+    active: bool,
+    is-nested: bool,
+}
+
+export struct BreadcrumbRow {
+    label: string,
+    dir-path: string,
+}
+
+export struct DirNodeRow {
+    path: string,
+    name: string,
+    depth: int,
+    child-count: int,
+    active: bool,
+}
+
+export struct FileRow {
+    row-index: int,
+    entry-index: int,
+    name: string,
+    full-path: string,
+    size-text: string,
+    packed-text: string,
+    ratio-text: string,
+    modified-text: string,
+    crc-text: string,
+    badge: string,
+    is-dir: bool,
+    is-encrypted: bool,
+    is-symlink: bool,
+    is-image: bool,
+    is-nested-archive: bool,
+    selected: bool,
+}
+
+export struct GalleryThumbRow {
+    entry-index: int,
+    name: string,
+    size-text: string,
+    thumb: image,
+    loaded: bool,
+    selected: bool,
+}
+
+export struct GalleryGridRow {
+    items: [GalleryThumbRow],
+}
+
+export struct VaultRow {
+    id: int,
+    label: string,
+    tags: string,
+    priority: int,
+    stats: string,
+}
+
+export struct PresetOption {
+    id: string,
+    name: string,
+    summary: string,
+}
+
+export struct HashDigestRow {
+    algorithm: string,
+    hex: string,
+}
+
+export struct RecentItem {
+    path: string,
+    name: string,
+}
+
+export global Theme {
+    // Synced with Fluent Palette.color-scheme in MainWindow
+    in-out property <bool> dark-mode: true;
+
+    // Surfaces (Windows 11 Mica-inspired layered elevation)
+    out property <color> bg: dark-mode ? #14171d : #f6f7f9;
+    out property <color> bg-base: dark-mode ? #14171d : #f6f7f9;
+    out property <color> surface: dark-mode ? #1b1f28 : #ffffff;
+    out property <color> bg-surface: dark-mode ? #1b1f28 : #ffffff;
+    out property <color> surface-alt: dark-mode ? #181c24 : #fafbfc;
+    out property <color> surface-elevated: dark-mode ? #222733 : #f8fafc;
+    out property <color> bg-elevated: dark-mode ? #222733 : #f1f4f9;
+    out property <color> bg-hover: dark-mode ? #2a3040 : #eef1f5;
+    out property <color> bg-selected: dark-mode ? #1d3254 : #dbeafe;
+    out property <color> bg-card: dark-mode ? #222733 : #ffffff;
+    out property <color> bg-input: dark-mode ? #12151b : #ffffff;
+    out property <color> card: dark-mode ? #222733 : #ffffff;
+    out property <color> card-hover: dark-mode ? #2a3040 : #eef1f5;
+    out property <color> card-active: dark-mode ? #31394d : #e3e8f0;
+    out property <color> input-bg: dark-mode ? #12151b : #ffffff;
+    out property <color> well-bg: dark-mode ? #101319 : #f1f4f8;
+    out property <color> scrim: dark-mode ? #07090ecc : #0f172a5c;
+
+    // List / Table row states
+    out property <color> row-stripe: dark-mode ? #161a21 : #f9fafc;
+    out property <color> row-hover: dark-mode ? #222836 : #eef1f5;
+    out property <color> row-selected: dark-mode ? #1d3254 : #dbeafe;
+    out property <color> row-selected-hover: dark-mode ? #233c66 : #cfe3fe;
+    out property <color> row-selected-border: dark-mode ? #3b82f688 : #0067c066;
+
+    // Hairline borders
+    out property <color> border: dark-mode ? #2d3444 : #dde2ea;
+    out property <color> border-subtle: dark-mode ? #232936 : #e8ecf2;
+    out property <color> border-strong: dark-mode ? #3f4a61 : #c5cedb;
+
+    // Text hierarchy
+    out property <color> text: dark-mode ? #edf1f7 : #171b21;
+    out property <color> text-primary: dark-mode ? #edf1f7 : #171b21;
+    out property <color> text-secondary: dark-mode ? #b8c2d3 : #3b4556;
+    out property <color> text-muted: dark-mode ? #8d98ab : #5d6778;
+    out property <color> text-disabled: dark-mode ? #5a6477 : #9aa4b5;
+    out property <color> text-on-accent: #ffffff;
+
+    // Windows 11 Accent
+    out property <color> accent: dark-mode ? #3b82f6 : #0067c0;
+    out property <color> accent-hover: dark-mode ? #60a5fa : #1875c7;
+    out property <color> accent-pressed: dark-mode ? #2563eb : #005299;
+    out property <color> accent-soft: dark-mode ? #3b82f626 : #0067c018;
+    out property <color> accent-border: dark-mode ? #3b82f666 : #0067c055;
+
+    // Semantic colors
+    out property <color> success: dark-mode ? #22c55e : #15803d;
+    out property <color> success-soft: dark-mode ? #22c55e22 : #16a34a1a;
+    out property <color> success-border: dark-mode ? #22c55e55 : #15803d44;
+    out property <color> warning: dark-mode ? #f59e0b : #b45309;
+    out property <color> warning-soft: dark-mode ? #f59e0b24 : #d977061a;
+    out property <color> warning-border: dark-mode ? #f59e0b5c : #b4530948;
+    out property <color> danger: dark-mode ? #ef4444 : #dc2626;
+    out property <color> danger-hover: dark-mode ? #f87171 : #b91c1c;
+    out property <color> danger-soft: dark-mode ? #ef444424 : #dc26261a;
+    out property <color> danger-border: dark-mode ? #ef444460 : #dc26264a;
+    out property <color> info: dark-mode ? #38bdf8 : #0284c7;
+    out property <color> info-soft: dark-mode ? #38bdf822 : #0284c718;
+    out property <color> info-border: dark-mode ? #38bdf855 : #0284c744;
+    out property <color> purple: dark-mode ? #a78bfa : #7c3aed;
+    out property <color> purple-soft: dark-mode ? #a78bfa24 : #7c3aed1a;
+    out property <color> purple-border: dark-mode ? #a78bfa55 : #7c3aed44;
+
+    // Radii
+    out property <length> radius-xs: 4px;
+    out property <length> radius-sm: 6px;
+    out property <length> radius-md: 8px;
+    out property <length> radius-lg: 12px;
+    out property <length> radius-pill: 999px;
+
+    // Typography scale
+    out property <length> font-xs: 11px;
+    out property <length> font-sm: 12px;
+    out property <length> font-md: 13px;
+    out property <length> font-lg: 14px;
+    out property <length> font-title: 18px;
+    out property <length> font-hero: 22px;
+
+    // Spacing scale
+    out property <length> space-xs: 4px;
+    out property <length> space-sm: 8px;
+    out property <length> space-md: 12px;
+    out property <length> space-lg: 16px;
+    out property <length> space-xl: 24px;
+}

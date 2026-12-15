@@ -4,7 +4,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
 use std::sync::{
-    Arc,
+    Arc, Mutex, MutexGuard,
     atomic::{AtomicBool, Ordering},
 };
 
@@ -48,6 +48,8 @@ use crate::{
     engine::{ArchiveEngine, ArchiveSource},
 };
 
+pub use crate::engine::{NestedArchiveTemp, detect_single_inner_tar, is_nested_archive_entry};
+
 struct RawEngineHandle(NonNull<ffi::SbEngine>);
 
 // SAFETY: SbEngine holds an immutable loaded 7-Zip DLL module & discovered format table.
@@ -65,11 +67,130 @@ impl Drop for RawEngineHandle {
 
 struct RawArchiveHandle(NonNull<ffi::SbArchive>);
 
+// SAFETY: Each `SbArchive` owns its independent COM `IInArchive` and stream handle.
+// It is intentionally `!Sync` so all COM access is serialized exclusively via `Mutex`.
+unsafe impl Send for RawArchiveHandle {}
+
 impl Drop for RawArchiveHandle {
     fn drop(&mut self) {
         unsafe {
             ffi::sb_archive_close(self.0.as_ptr());
         }
+    }
+}
+
+/// Persistent open read-only archive session backed by a single native `SbArchive` handle.
+///
+/// Serializes COM calls through an internal `Mutex` so desktop galleries and Quick Look
+/// viewers can inspect metadata and stream entries into memory without reopening the archive
+/// on every operation.
+pub struct SevenZipSession {
+    // Field drop order is safety-critical: `archive` MUST drop before `_engine` so
+    // `sb_archive_close` releases COM objects inside `7z.dll`/`7z.so` while the shared
+    // library is still loaded in memory.
+    archive: Mutex<RawArchiveHandle>,
+    _engine: Arc<RawEngineHandle>,
+    source_label: String,
+    format_name: String,
+}
+
+impl std::fmt::Debug for SevenZipSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SevenZipSession")
+            .field("source_label", &self.source_label)
+            .field("format_name", &self.format_name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl SevenZipSession {
+    /// Returns the source path or display label associated with this open session.
+    pub fn source_label(&self) -> &str {
+        &self.source_label
+    }
+
+    /// Returns the native 7-Zip format name reported when the session was opened.
+    pub fn format_name(&self) -> &str {
+        &self.format_name
+    }
+
+    fn lock_archive(&self) -> Result<MutexGuard<'_, RawArchiveHandle>> {
+        self.archive.lock().map_err(|_| SealBoxError::Engine {
+            code: ffi::SbStatus::InternalError as i32,
+            message: format!("archive session mutex poisoned ({})", self.source_label),
+        })
+    }
+
+    /// Returns high-level archive metadata without reopening the archive.
+    pub fn summary(&self) -> Result<ArchiveSummary> {
+        let guard = self.lock_archive()?;
+        let (summary, _) = summary_from_raw(&guard)?;
+        Ok(summary)
+    }
+
+    /// Lists all entries in the open archive without reopening it.
+    pub fn list_entries(&self) -> Result<Vec<ArchiveEntry>> {
+        let guard = self.lock_archive()?;
+        list_entries_from_raw(&guard)
+    }
+
+    /// Retrieves the archive-level UTF-8 comment, if present, without reopening the archive.
+    pub fn comment(&self) -> Result<Option<String>> {
+        let guard = self.lock_archive()?;
+        get_comment_from_raw(&guard)
+    }
+
+    /// Streams a single entry into memory using the already-open `SbArchive` handle.
+    pub fn extract_entry_to_mem(
+        &self,
+        entry_index: u32,
+        max_bytes: u64,
+        cancel: &CancelToken,
+    ) -> Result<Vec<u8>> {
+        if cancel.is_cancelled() {
+            return Err(SealBoxError::Cancelled);
+        }
+        let guard = self.lock_archive()?;
+        extract_entry_to_mem_from_raw(&guard, entry_index, max_bytes, cancel)
+    }
+
+    /// Streams multiple entries into memory in ascending index order on the single open session
+    /// for optimal solid-archive locality.
+    ///
+    /// Per-entry failures (such as `LimitExceeded` or corrupt entries) are returned in the
+    /// matching `(entry_index, Result<Vec<u8>>)` element so remaining entries continue;
+    /// cooperative cancellation via `cancel` aborts the batch with `Err(SealBoxError::Cancelled)`.
+    pub fn extract_entries_to_mem_batch(
+        &self,
+        entry_indices: &[u32],
+        max_bytes_per_entry: u64,
+        cancel: &CancelToken,
+    ) -> Result<Vec<(u32, Result<Vec<u8>>)>> {
+        if cancel.is_cancelled() {
+            return Err(SealBoxError::Cancelled);
+        }
+        if entry_indices.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut sorted = entry_indices.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+
+        let guard = self.lock_archive()?;
+        let mut results = Vec::with_capacity(sorted.len());
+        for entry_index in sorted {
+            if cancel.is_cancelled() {
+                return Err(SealBoxError::Cancelled);
+            }
+            let item_res =
+                extract_entry_to_mem_from_raw(&guard, entry_index, max_bytes_per_entry, cancel);
+            if matches!(item_res, Err(SealBoxError::Cancelled)) {
+                return Err(SealBoxError::Cancelled);
+            }
+            results.push((entry_index, item_res));
+        }
+        Ok(results)
     }
 }
 
@@ -188,6 +309,40 @@ impl SevenZipEngine {
         unsafe { ffi::sb_engine_format_count(self.inner.0.as_ptr()) }
     }
 
+    /// Opens a persistent read-only [`SevenZipSession`] backed by a single `SbArchive` handle
+    /// so repeated metadata lookups and in-memory entry extractions avoid reopening the archive.
+    pub fn open_session(
+        &self,
+        source: &ArchiveSource,
+        password: Option<&str>,
+    ) -> Result<SevenZipSession> {
+        let arc = self.open_raw(source, password)?;
+        let (_, format_name) = summary_from_raw(&arc)?;
+        Ok(SevenZipSession {
+            archive: Mutex::new(arc),
+            _engine: Arc::clone(&self.inner),
+            source_label: source.label().to_string(),
+            format_name,
+        })
+    }
+
+    /// Safely extracts a single nested archive (or inner `.tar`) entry into a fresh
+    /// [`SecureTempDir`](crate::security::SecureTempDir) via [`ArchiveEngine::extract`]
+    /// (`preserve_paths: false`), guaranteeing Windows MotW `:Zone.Identifier` and macOS
+    /// `com.apple.quarantine` propagate transitively (`CVE-2025-0411` immunity).
+    pub fn extract_nested_entry_to_temp(
+        &self,
+        source: &ArchiveSource,
+        password: Option<&str>,
+        entry: &ArchiveEntry,
+        max_bytes: u64,
+        cancel: &CancelToken,
+    ) -> Result<NestedArchiveTemp> {
+        <Self as ArchiveEngine>::extract_nested_entry_to_temp(
+            self, source, password, entry, max_bytes, cancel,
+        )
+    }
+
     fn open_raw(&self, source: &ArchiveSource, password: Option<&str>) -> Result<RawArchiveHandle> {
         let c_pwd = match password {
             Some(p) if !p.is_empty() => {
@@ -241,31 +396,8 @@ impl SevenZipEngine {
 impl ArchiveEngine for SevenZipEngine {
     fn inspect(&self, source: &ArchiveSource, password: Option<&str>) -> Result<ArchiveSummary> {
         let arc = self.open_raw(source, password)?;
-        let mut raw_sum = ffi::SbArchiveSummary {
-            format_name: [0; 32],
-            entry_count: 0,
-            total_uncompressed_size: 0,
-            total_packed_size: 0,
-            has_encrypted_headers: 0,
-            has_encrypted_entries: 0,
-            is_solid: 0,
-        };
-
-        let code = unsafe { ffi::sb_archive_get_summary(arc.0.as_ptr(), &mut raw_sum) };
-        map_status(code, "inspect")?;
-
-        let fmt_cstr = unsafe { CStr::from_ptr(raw_sum.format_name.as_ptr()) };
-        let fmt_name = fmt_cstr.to_string_lossy();
-
-        Ok(ArchiveSummary {
-            format: ArchiveFormat::from_7z_name(&fmt_name),
-            entry_count: raw_sum.entry_count,
-            total_uncompressed_size: raw_sum.total_uncompressed_size,
-            total_packed_size: raw_sum.total_packed_size,
-            has_encrypted_headers: raw_sum.has_encrypted_headers != 0,
-            has_encrypted_entries: raw_sum.has_encrypted_entries != 0,
-            is_solid: raw_sum.is_solid != 0,
-        })
+        let (summary, _) = summary_from_raw(&arc)?;
+        Ok(summary)
     }
 
     fn list_entries(
@@ -495,34 +627,7 @@ impl ArchiveEngine for SevenZipEngine {
         password: Option<&str>,
     ) -> Result<Option<String>> {
         let arc = self.open_raw(source, password)?;
-        let mut len: usize = 0;
-        let code = unsafe {
-            ffi::sb_archive_get_comment(arc.0.as_ptr(), ptr::null_mut(), 0, &mut len)
-        };
-        map_status(code, "get_comment")?;
-        if len == 0 {
-            return Ok(None);
-        }
-
-        let mut buf = vec![0u8; len.saturating_add(1)];
-        let mut actual_len: usize = 0;
-        let code = unsafe {
-            ffi::sb_archive_get_comment(
-                arc.0.as_ptr(),
-                buf.as_mut_ptr().cast::<c_char>(),
-                buf.len(),
-                &mut actual_len,
-            )
-        };
-        map_status(code, "get_comment")?;
-        if actual_len == 0 {
-            return Ok(None);
-        }
-
-        buf.truncate(actual_len.min(len));
-        let comment = String::from_utf8(buf)
-            .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
-        Ok(Some(comment))
+        get_comment_from_raw(&arc)
     }
 
     fn extract_entry_to_mem(
@@ -538,69 +643,7 @@ impl ArchiveEngine for SevenZipEngine {
         }
 
         let arc = self.open_raw(source, password)?;
-
-        struct MemSinkCtx<'a> {
-            cancel: &'a CancelToken,
-            buf: Vec<u8>,
-            max_bytes: u64,
-            limit_exceeded: bool,
-        }
-
-        unsafe extern "C" fn on_mem_write(
-            user_data: *mut c_void,
-            data: *const u8,
-            len: usize,
-        ) -> c_int {
-            catch_unwind(AssertUnwindSafe(|| {
-                if user_data.is_null() {
-                    return 1;
-                }
-                let ctx = unsafe { &mut *(user_data as *mut MemSinkCtx<'_>) };
-                if ctx.cancel.is_cancelled() {
-                    return 1;
-                }
-                if len > 0 {
-                    if data.is_null() {
-                        return 1;
-                    }
-                    if ctx.max_bytes > 0
-                        && (ctx.buf.len() as u64).saturating_add(len as u64) > ctx.max_bytes
-                    {
-                        ctx.limit_exceeded = true;
-                        return 1;
-                    }
-                    let slice = unsafe { std::slice::from_raw_parts(data, len) };
-                    ctx.buf.extend_from_slice(slice);
-                }
-                if ctx.cancel.is_cancelled() { 1 } else { 0 }
-            }))
-            .unwrap_or(1)
-        }
-
-        let mut ctx = MemSinkCtx {
-            cancel,
-            buf: Vec::new(),
-            max_bytes,
-            limit_exceeded: false,
-        };
-
-        let code = unsafe {
-            ffi::sb_archive_extract_entry_to_mem(
-                arc.0.as_ptr(),
-                entry_index,
-                max_bytes,
-                Some(on_mem_write),
-                (&mut ctx as *mut MemSinkCtx<'_>).cast::<c_void>(),
-            )
-        };
-
-        if ctx.limit_exceeded {
-            return Err(SealBoxError::LimitExceeded(format!(
-                "entry {entry_index} exceeded max_bytes ({max_bytes})"
-            )));
-        }
-        map_status(code, &format!("extract_entry_to_mem({entry_index})"))?;
-        Ok(ctx.buf)
+        extract_entry_to_mem_from_raw(&arc, entry_index, max_bytes, cancel)
     }
 
     fn test_archive(
@@ -789,6 +832,138 @@ impl ArchiveEngine for SevenZipEngine {
         };
         map_status(code, out_str)
     }
+}
+
+fn summary_from_raw(arc: &RawArchiveHandle) -> Result<(ArchiveSummary, String)> {
+    let mut raw_sum = ffi::SbArchiveSummary {
+        format_name: [0; 32],
+        entry_count: 0,
+        total_uncompressed_size: 0,
+        total_packed_size: 0,
+        has_encrypted_headers: 0,
+        has_encrypted_entries: 0,
+        is_solid: 0,
+    };
+
+    let code = unsafe { ffi::sb_archive_get_summary(arc.0.as_ptr(), &mut raw_sum) };
+    map_status(code, "inspect")?;
+
+    let fmt_cstr = unsafe { CStr::from_ptr(raw_sum.format_name.as_ptr()) };
+    let fmt_name = fmt_cstr.to_string_lossy().into_owned();
+
+    let summary = ArchiveSummary {
+        format: ArchiveFormat::from_7z_name(&fmt_name),
+        entry_count: raw_sum.entry_count,
+        total_uncompressed_size: raw_sum.total_uncompressed_size,
+        total_packed_size: raw_sum.total_packed_size,
+        has_encrypted_headers: raw_sum.has_encrypted_headers != 0,
+        has_encrypted_entries: raw_sum.has_encrypted_entries != 0,
+        is_solid: raw_sum.is_solid != 0,
+    };
+    Ok((summary, fmt_name))
+}
+
+fn get_comment_from_raw(arc: &RawArchiveHandle) -> Result<Option<String>> {
+    let mut len: usize = 0;
+    let code = unsafe { ffi::sb_archive_get_comment(arc.0.as_ptr(), ptr::null_mut(), 0, &mut len) };
+    map_status(code, "get_comment")?;
+    if len == 0 {
+        return Ok(None);
+    }
+
+    let mut buf = vec![0u8; len.saturating_add(1)];
+    let mut actual_len: usize = 0;
+    let code = unsafe {
+        ffi::sb_archive_get_comment(
+            arc.0.as_ptr(),
+            buf.as_mut_ptr().cast::<c_char>(),
+            buf.len(),
+            &mut actual_len,
+        )
+    };
+    map_status(code, "get_comment")?;
+    if actual_len == 0 {
+        return Ok(None);
+    }
+
+    buf.truncate(actual_len.min(len));
+    let comment = String::from_utf8(buf)
+        .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
+    Ok(Some(comment))
+}
+
+fn extract_entry_to_mem_from_raw(
+    arc: &RawArchiveHandle,
+    entry_index: u32,
+    max_bytes: u64,
+    cancel: &CancelToken,
+) -> Result<Vec<u8>> {
+    if cancel.is_cancelled() {
+        return Err(SealBoxError::Cancelled);
+    }
+
+    struct MemSinkCtx<'a> {
+        cancel: &'a CancelToken,
+        buf: Vec<u8>,
+        max_bytes: u64,
+        limit_exceeded: bool,
+    }
+
+    unsafe extern "C" fn on_mem_write(
+        user_data: *mut c_void,
+        data: *const u8,
+        len: usize,
+    ) -> c_int {
+        catch_unwind(AssertUnwindSafe(|| {
+            if user_data.is_null() {
+                return 1;
+            }
+            let ctx = unsafe { &mut *(user_data as *mut MemSinkCtx<'_>) };
+            if ctx.cancel.is_cancelled() {
+                return 1;
+            }
+            if len > 0 {
+                if data.is_null() {
+                    return 1;
+                }
+                if ctx.max_bytes > 0
+                    && (ctx.buf.len() as u64).saturating_add(len as u64) > ctx.max_bytes
+                {
+                    ctx.limit_exceeded = true;
+                    return 1;
+                }
+                let slice = unsafe { std::slice::from_raw_parts(data, len) };
+                ctx.buf.extend_from_slice(slice);
+            }
+            if ctx.cancel.is_cancelled() { 1 } else { 0 }
+        }))
+        .unwrap_or(1)
+    }
+
+    let mut ctx = MemSinkCtx {
+        cancel,
+        buf: Vec::new(),
+        max_bytes,
+        limit_exceeded: false,
+    };
+
+    let code = unsafe {
+        ffi::sb_archive_extract_entry_to_mem(
+            arc.0.as_ptr(),
+            entry_index,
+            max_bytes,
+            Some(on_mem_write),
+            (&mut ctx as *mut MemSinkCtx<'_>).cast::<c_void>(),
+        )
+    };
+
+    if ctx.limit_exceeded {
+        return Err(SealBoxError::LimitExceeded(format!(
+            "entry {entry_index} exceeded max_bytes ({max_bytes})"
+        )));
+    }
+    map_status(code, &format!("extract_entry_to_mem({entry_index})"))?;
+    Ok(ctx.buf)
 }
 
 fn list_entries_from_raw(arc: &RawArchiveHandle) -> Result<Vec<ArchiveEntry>> {
@@ -1118,5 +1293,207 @@ mod tests {
             unsafe { ffi::sb_engine_abi_version() },
             ffi::SEALBOX_7Z_ABI_VERSION
         );
+    }
+
+    fn test_summary(format: ArchiveFormat, entry_count: u32) -> ArchiveSummary {
+        ArchiveSummary {
+            format,
+            entry_count,
+            total_uncompressed_size: 4096,
+            total_packed_size: 1024,
+            has_encrypted_headers: false,
+            has_encrypted_entries: false,
+            is_solid: false,
+        }
+    }
+
+    fn test_entry(index: u32, path: &str, is_dir: bool, is_symlink: bool) -> ArchiveEntry {
+        ArchiveEntry {
+            index,
+            path: path.to_string(),
+            is_dir,
+            size: if is_dir { 0 } else { 4096 },
+            packed_size: if is_dir { 0 } else { 1024 },
+            modified_unix_secs: None,
+            crc32: None,
+            is_encrypted: false,
+            is_symlink,
+        }
+    }
+
+    #[test]
+    fn detect_single_inner_tar_recognizes_compressed_tar_streams() {
+        let single_stream_formats = [
+            ArchiveFormat::Gzip,
+            ArchiveFormat::Bzip2,
+            ArchiveFormat::Xz,
+            ArchiveFormat::Zstd,
+            ArchiveFormat::Lz4,
+            ArchiveFormat::Lz5,
+            ArchiveFormat::Lizard,
+            ArchiveFormat::Brotli,
+        ];
+        for fmt in single_stream_formats {
+            let summary = test_summary(fmt.clone(), 1);
+            let entries = [test_entry(0, "backup.tar", false, false)];
+            assert_eq!(
+                detect_single_inner_tar(&summary, &entries),
+                Some(0),
+                "expected inner tar detection for {fmt:?}"
+            );
+        }
+
+        // Case-insensitive .TAR, non-zero entry index, and subdirectory path.
+        assert_eq!(
+            detect_single_inner_tar(
+                &test_summary(ArchiveFormat::Gzip, 1),
+                &[test_entry(4, "ARCHIVE.TAR", false, false)]
+            ),
+            Some(4)
+        );
+        assert_eq!(
+            detect_single_inner_tar(
+                &test_summary(ArchiveFormat::Zstd, 1),
+                &[test_entry(2, "nested/bundle.tar", false, false)]
+            ),
+            Some(2)
+        );
+
+        // Inner entry retaining compound .tar.<comp> name (stem ends with .tar).
+        for (fmt, name) in [
+            (ArchiveFormat::Gzip, "release.tar.gz"),
+            (ArchiveFormat::Zstd, "release.TAR.ZST"),
+            (ArchiveFormat::Bzip2, "release.tar.bz2"),
+            (ArchiveFormat::Xz, "release.tar.xz"),
+            (ArchiveFormat::Lz4, "release.tar.lz4"),
+            (ArchiveFormat::Lz5, "release.tar.lz5"),
+            (ArchiveFormat::Lizard, "release.tar.lizard"),
+            (ArchiveFormat::Brotli, "release.tar.br"),
+        ] {
+            assert_eq!(
+                detect_single_inner_tar(
+                    &test_summary(fmt.clone(), 1),
+                    &[test_entry(0, name, false, false)]
+                ),
+                Some(0),
+                "expected compound stem detection for {fmt:?} / {name}"
+            );
+        }
+
+        // Non-compressor container formats must NOT auto-unwrap even with a single .tar entry.
+        for fmt in [
+            ArchiveFormat::Tar,
+            ArchiveFormat::Zip,
+            ArchiveFormat::SevenZip,
+            ArchiveFormat::Rar,
+            ArchiveFormat::Rar5,
+            ArchiveFormat::Iso,
+            ArchiveFormat::Cab,
+            ArchiveFormat::Unknown,
+        ] {
+            assert_eq!(
+                detect_single_inner_tar(
+                    &test_summary(fmt.clone(), 1),
+                    &[test_entry(0, "backup.tar", false, false)]
+                ),
+                None,
+                "did not expect inner tar unwrap for {fmt:?}"
+            );
+        }
+
+        // Non-tar files, false-positive extensions, empty/multi-file/dir/symlink entries.
+        let gzip = test_summary(ArchiveFormat::Gzip, 1);
+        for bad_name in ["readme.txt", "notes.tar.txt", ".tar", ""] {
+            assert_eq!(
+                detect_single_inner_tar(&gzip, &[test_entry(0, bad_name, false, false)]),
+                None,
+                "should not detect '{bad_name}' as inner tar"
+            );
+        }
+        assert_eq!(detect_single_inner_tar(&gzip, &[]), None);
+        assert_eq!(
+            detect_single_inner_tar(
+                &test_summary(ArchiveFormat::Gzip, 2),
+                &[
+                    test_entry(0, "a.tar", false, false),
+                    test_entry(1, "b.tar", false, false),
+                ]
+            ),
+            None
+        );
+        assert_eq!(
+            detect_single_inner_tar(&gzip, &[test_entry(0, "dir.tar", true, false)]),
+            None
+        );
+        assert_eq!(
+            detect_single_inner_tar(&gzip, &[test_entry(0, "link.tar", false, true)]),
+            None
+        );
+    }
+
+    #[test]
+    fn is_nested_archive_entry_matches_standard_extensions_only() {
+        let accepted = [
+            "inner.7z",
+            "sub/inner.zip",
+            "dir\\INNER.RAR",
+            "bundle.tar",
+            "bundle.gz",
+            "bundle.tar.gz",
+            "bundle.tgz",
+            "bundle.bz2",
+            "bundle.tar.bz2",
+            "bundle.tbz2",
+            "bundle.xz",
+            "bundle.tar.xz",
+            "bundle.txz",
+            "bundle.zst",
+            "bundle.tar.zst",
+            "bundle.tzst",
+            "disc/image.ISO",
+            "setup.cab",
+            "sources/install.wim",
+        ];
+        for path in accepted {
+            assert!(
+                is_nested_archive_entry(path),
+                "expected '{path}' to be detected as a nested archive"
+            );
+        }
+
+        // Reject ZIP-based office/package formats, normal files, dirs, dotfiles, and malformed names.
+        let rejected = [
+            "report.docx",
+            "budget.xlsx",
+            "slides.pptx",
+            "app.apk",
+            "library.jar",
+            "ebook.epub",
+            "plugin.vsix",
+            "pkg.nupkg",
+            "mesh.3mf",
+            "photo.png",
+            "notes.txt",
+            "README",
+            ".zip",
+            "folder.zip/",
+            "folder.zip\\",
+            "spoof.zip ",
+            "bad\0.zip",
+            "",
+        ];
+        for path in rejected {
+            assert!(
+                !is_nested_archive_entry(path),
+                "expected '{path}' NOT to be detected as a nested archive"
+            );
+        }
+    }
+
+    #[test]
+    fn session_and_nested_temp_are_send_and_sync() {
+        fn assert_send_sync<T: Send + Sync>() {}
+        assert_send_sync::<SevenZipSession>();
+        assert_send_sync::<NestedArchiveTemp>();
     }
 }
