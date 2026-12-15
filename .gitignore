@@ -2,7 +2,6 @@
 /target/
 **/target/
 **/*.rs.bk
-Cargo.lock
 
 # C++ / CMake / Native build outputs
 /build/
@@ -24,7 +23,6 @@ cmake-build-*/
 # Keep checked-in third-party/vendor scripts or explicit configs, ignore downloaded SDKs
 /third_party/
 /vendor/7zip/
-/vendor/bit7z/
 
 # Android / Gradle
 /android/.gradle/
