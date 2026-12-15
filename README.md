@@ -27,6 +27,7 @@ SealBox/
 ├── docs/
 │   ├── ARCHITECTURE.md         # 架构设计、性能红线与分平台发布策略
 │   ├── ROADMAP.md              # 研发路线图与功能边界
+│   ├── ENHANCEMENT_PLAN.md     # 竞品亮点补强规划（阶段 3 前置与阶段 3.5 后置）
 │   └── HISTORICAL_PITFALLS.md  # 主流归档软件历史坑点与安全防御矩阵
 ├── engine/sealbox-engine-7z/   # 极薄 C++ 7-Zip 适配层与纯 C ABI
 ├── crates/
