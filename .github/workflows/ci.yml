@@ -22,12 +22,20 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
 
       - name: Cache Cargo artifacts
         uses: Swatinem/rust-cache@v2
 
+      - name: Clippy lint check
+        run: cargo clippy -p sealbox-core -p sealbox-cli -p sealbox-ffi --all-targets -- -D warnings
+
       - name: Test sealbox-core and sealbox-cli
         run: cargo test -p sealbox-core -p sealbox-cli -p sealbox-ffi
+
+      - name: Check sealbox-core FOSS flavor
+        run: cargo check -p sealbox-core --features foss
 
       - name: Check sealbox-cli build
         run: cargo check -p sealbox-cli --release
@@ -42,8 +50,14 @@ jobs:
     steps:
       - uses: actions/checkout@v6
 
-      - name: Configure CMake
+      - name: Configure CMake (full)
         run: cmake -S engine/sealbox-engine-7z -B build/engine
 
-      - name: Build C++ static library
+      - name: Build C++ static library (full)
         run: cmake --build build/engine --config Release
+
+      - name: Configure CMake (FOSS / UnRAR disabled)
+        run: cmake -S engine/sealbox-engine-7z -B build/engine-foss -DSEALBOX_ENABLE_UNRAR=OFF
+
+      - name: Build C++ static library (FOSS / UnRAR disabled)
+        run: cmake --build build/engine-foss --config Release

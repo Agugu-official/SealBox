@@ -9,6 +9,7 @@ description = "Core archive orchestration, encrypted password vault, smart ranki
 [features]
 default = ["native-7z"]
 native-7z = ["dep:sealbox-7z-sys"]
+foss = ["sealbox-7z-sys?/foss"]
 
 [dependencies]
 sealbox-7z-sys = { workspace = true, optional = true }

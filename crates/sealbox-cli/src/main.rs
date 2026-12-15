@@ -1236,10 +1236,6 @@ fn default_par2_index_path(first_input: &Path) -> PathBuf {
 }
 
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
-
     let cli = Cli::parse();
     if let Err(err) = run(cli) {
         eprintln!("Error: {}", sanitize_for_terminal(&err.to_string()));

@@ -4,6 +4,7 @@ param(
     [string]$Tag = "v26.05-v1.5.7-R1",
     [ValidateSet("x64", "arm64")]
     [string]$Arch = "x64",
+    [switch]$Foss,
     [switch]$BuildCliTool,
     [switch]$BuildSfx,
     [switch]$SkipMainDll
@@ -13,7 +14,11 @@ $ErrorActionPreference = "Stop"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
 $vendorDir = Join-Path $repoRoot "vendor\7zip"
-$outDir = Join-Path $repoRoot "build\native\win-$Arch"
+$outDir = if ($Foss) {
+    Join-Path $repoRoot "build\native\win-$Arch-foss"
+} else {
+    Join-Path $repoRoot "build\native\win-$Arch"
+}
 
 if (-not (Test-Path $vendorDir)) {
     if ($Upstream -eq "zstd") {
@@ -46,20 +51,70 @@ New-Item -ItemType Directory -Force -Path $outDir | Out-Null
 
 if (-not $SkipMainDll) {
     $bundleDir = Join-Path $vendorDir "CPP\7zip\Bundles\Format7zF"
-    Write-Host "Building native 7z.dll ($Upstream / $Arch) via nmake..."
+    if ($Foss) {
+        Write-Host "Building FOSS native 7z.dll without UnRAR ($Upstream / $Arch) via nmake..."
+        $fossObjDir = "$Arch-foss"
+        $arcMakPath = Join-Path $bundleDir "Arc.mak"
+        $mainMakPath = Join-Path $bundleDir "makefile"
+        $fossArcPath = Join-Path $bundleDir "Arc_foss.mak"
+        $fossMakPath = Join-Path $bundleDir "makefile.foss"
 
-    $cmd = "call `"$vcvars`" >nul && cd /d `"$bundleDir`" && nmake /NOLOGO PLATFORM=$Arch MY_STATIC_LINK=1"
-    cmd.exe /c $cmd
-    if ($LASTEXITCODE -ne 0) { throw "nmake failed for Format7zF" }
+        try {
+            $arcLines = Get-Content -Path $arcMakPath
+            $filteredArc = New-Object System.Collections.Generic.List[string]
+            $skipRarBlock = $false
+            foreach ($line in $arcLines) {
+                if ($line -match '^\s*RAR_OBJS\s*=') {
+                    $skipRarBlock = $true
+                    continue
+                }
+                if ($skipRarBlock) {
+                    if ($line.Trim() -eq '') {
+                        $skipRarBlock = $false
+                    }
+                    continue
+                }
+                if ($line -match '\$O\\Rar[^\\]*\.obj') {
+                    continue
+                }
+                $filteredArc.Add($line)
+            }
+            [System.IO.File]::WriteAllLines($fossArcPath, $filteredArc)
 
-    $builtDll = Join-Path $bundleDir "$Arch\7z.dll"
-    if (-not (Test-Path $builtDll)) {
-        throw "Expected 7z.dll not found at $builtDll"
+            $makContent = (Get-Content -Path $mainMakPath -Raw) -replace '!include "Arc\.mak"', '!include "Arc_foss.mak"'
+            [System.IO.File]::WriteAllText($fossMakPath, $makContent)
+
+            $cmd = "call `"$vcvars`" >nul && cd /d `"$bundleDir`" && nmake /NOLOGO /F makefile.foss PLATFORM=$Arch O=$fossObjDir MY_STATIC_LINK=1"
+            cmd.exe /c $cmd
+            if ($LASTEXITCODE -ne 0) { throw "nmake failed for Format7zF (FOSS)" }
+
+            $builtDll = Join-Path $bundleDir "$fossObjDir\7z.dll"
+            if (-not (Test-Path $builtDll)) {
+                throw "Expected FOSS 7z.dll not found at $builtDll"
+            }
+
+            Copy-Item $builtDll (Join-Path $outDir "7z.dll") -Force
+            $sizeMb = [math]::Round((Get-Item (Join-Path $outDir "7z.dll")).Length / 1MB, 2)
+            Write-Host "Built FOSS: $(Join-Path $outDir '7z.dll') ($sizeMb MB)"
+        } finally {
+            Remove-Item -Path $fossArcPath, $fossMakPath -Force -ErrorAction SilentlyContinue
+        }
+    } else {
+        Write-Host "Building native 7z.dll ($Upstream / $Arch) via nmake..."
+
+        $cmd = "call `"$vcvars`" >nul && cd /d `"$bundleDir`" && nmake /NOLOGO PLATFORM=$Arch MY_STATIC_LINK=1"
+        cmd.exe /c $cmd
+        if ($LASTEXITCODE -ne 0) { throw "nmake failed for Format7zF" }
+
+        $builtDll = Join-Path $bundleDir "$Arch\7z.dll"
+        if (-not (Test-Path $builtDll)) {
+            throw "Expected 7z.dll not found at $builtDll"
+        }
+
+        Copy-Item $builtDll (Join-Path $outDir "7z.dll") -Force
+        $sizeMb = [math]::Round((Get-Item (Join-Path $outDir "7z.dll")).Length / 1MB, 2)
+        Write-Host "Built: $(Join-Path $outDir '7z.dll') ($sizeMb MB)"
     }
-
-    Copy-Item $builtDll (Join-Path $outDir "7z.dll") -Force
-    $sizeMb = [math]::Round((Get-Item (Join-Path $outDir "7z.dll")).Length / 1MB, 2)
-    Write-Host "Built: $(Join-Path $outDir '7z.dll') ($sizeMb MB)"
 }
 
 if ($BuildCliTool) {

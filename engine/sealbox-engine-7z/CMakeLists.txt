@@ -21,6 +21,7 @@ target_include_directories(sealbox_engine_7z
 target_compile_definitions(sealbox_engine_7z
     PRIVATE
         $<$<BOOL:${SEALBOX_ENABLE_UNRAR}>:SEALBOX_ENABLE_UNRAR=1>
+        $<$<NOT:$<BOOL:${WIN32}>>:_FILE_OFFSET_BITS=64>
 )
 
 if (WIN32)

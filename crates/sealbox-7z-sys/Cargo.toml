@@ -8,8 +8,10 @@ description = "Low-level C ABI bindings to the thin C++ sealbox-engine-7z native
 
 [features]
 default = []
-# Enable when building the native C++ engine via CMake (requires CMake + C++17 toolchain + bit7z/7-Zip).
+# Enable when building the native C++ engine via CMake (requires CMake + C++17 toolchain + 7-Zip / 7-Zip-zstd).
 native-engine = ["dep:cmake"]
+# Pure-OSI build flavor: disables UnRAR/RAR5 format handling in sealbox-engine-7z (`SEALBOX_ENABLE_UNRAR=OFF`).
+foss = []
 
 [build-dependencies]
 cmake = { workspace = true, optional = true }
