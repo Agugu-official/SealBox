@@ -2195,27 +2195,21 @@ mod tests {
         assert!(crc_diag.notes.iter().any(|n| n.contains("EndHeader CRC")));
     }
 
+    #[cfg(windows)]
     fn create_test_dir_link(link_path: &Path, target_dir: &Path) -> bool {
-        #[cfg(unix)]
-        {
-            std::os::unix::fs::symlink(target_dir, link_path).is_ok()
+        if std::os::windows::fs::symlink_dir(target_dir, link_path).is_ok() {
+            return true;
         }
-        #[cfg(windows)]
-        {
-            if std::os::windows::fs::symlink_dir(target_dir, link_path).is_ok() {
-                return true;
-            }
-            std::process::Command::new("cmd")
-                .args([
-                    "/C",
-                    "mklink",
-                    "/J",
-                    &link_path.to_string_lossy(),
-                    &target_dir.to_string_lossy(),
-                ])
-                .output()
-                .is_ok_and(|o| o.status.success())
-        }
+        std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &link_path.to_string_lossy(),
+                &target_dir.to_string_lossy(),
+            ])
+            .output()
+            .is_ok_and(|o| o.status.success())
     }
 
     fn remove_test_link(path: &Path) {
