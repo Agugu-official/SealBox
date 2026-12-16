@@ -8,7 +8,15 @@ description = "Lightweight cross-platform desktop UI (Windows/macOS/Linux) built
 
 [dependencies]
 sealbox-core = { workspace = true }
-slint = { workspace = true, features = ["unstable-winit-030"] }
+slint = { workspace = true, default-features = false, features = [
+    "std",
+    "backend-default",
+    "renderer-femtovg",
+    "renderer-software",
+    "accessibility",
+    "compat-1-2",
+    "unstable-winit-030",
+] }
 rfd = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
