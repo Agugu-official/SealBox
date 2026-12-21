@@ -30,7 +30,7 @@ SealBox uses unRAR decompression strictly for reading/extracting existing RAR ar
 
 ## 2. Native Archive Engine: `7-Zip` & `mcmilk/7-Zip-zstd`
 
-SealBox's thin C++17 COM adapter (`engine/sealbox-engine-7z`) dynamically loads the native `7z.dll` / `7z.so` / `7z.dylib` shared library at runtime and discovers formats through 7-Zip v23+ COM vtables. By default, SealBox builds against [`mcmilk/7-Zip-zstd`](https://github.com/mcmilk/7-Zip-zstd) (default tag `v26.05-v1.5.7-R1` in `scripts/build-7z.ps1`), and also supports building against upstream official 7-Zip ([`ip7z/7zip`](https://github.com/ip7z/7zip)) via `-Upstream official`.
+SealBox's thin C++17 COM adapter (`engine/sealbox-engine-7z`) dynamically loads the native `7z.dll` / `7z.so` / `7z.dylib` shared library at runtime and discovers formats through 7-Zip v23+ COM vtables. By default, SealBox builds against [`mcmilk/7-Zip-zstd`](https://github.com/mcmilk/7-Zip-zstd) (default tag `v26.05-v1.5.7-R1` in `scripts/build-7z.ps1`, `scripts/build-7z.sh`, and `android/scripts/build-android-native.ps1`), and also supports building against upstream official 7-Zip ([`ip7z/7zip`](https://github.com/ip7z/7zip)) via `-Upstream official` / `--upstream official`.
 
 ### Upstream 7-Zip
 - **Copyright**: Copyright (C) 1999–2026 Igor Pavlov ([https://www.7-zip.org/](https://www.7-zip.org/))

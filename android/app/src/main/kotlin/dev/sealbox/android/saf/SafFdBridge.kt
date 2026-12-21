@@ -98,7 +98,7 @@ object SafNameSanitizer {
 /**
  * Zero-copy Android Storage Access Framework (SAF) file-descriptor bridge into `sealbox-ffi`.
  *
- * Lifecycle invariant (aligned with `engine/sealbox-engine-7z/src/sealbox_7z.cpp`):
+ * Lifecycle invariant (aligned with `engine/sealbox-engine-7z/src/streams.cpp`):
  * - C++ `FileInStream::from_dup_fd` immediately duplicates the passed POSIX `fd` via
  *   `fcntl(raw_fd, F_DUPFD_CLOEXEC, 0)` and owns ONLY the duplicated descriptor.
  * - Therefore, Kotlin MUST pass `pfd.fd` (NEVER `pfd.detachFd()`) and ALWAYS close the

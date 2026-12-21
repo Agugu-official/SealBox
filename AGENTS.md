@@ -20,20 +20,20 @@
 
 ## 共同约定
 
-- **C ABI 与原生引擎红线**：改动 `sealbox_7z.h` 必须同步锁步 `engine/sealbox-engine-7z/src/sealbox_7z.cpp` 与 `crates/sealbox-7z-sys/src/lib.rs`；**严禁 C++ 异常跨 FFI 边界**（一律转为 `SbStatus`）；`crates/sealbox-7z-sys/build.rs` 必须保持 CMake `Release` profile 以对齐 Rust 的 MSVC `/MD` CRT；热路径严禁 `std::iostream` 或整包读入内存（桌面走 Win32 `HANDLE`/POSIX 流，Android 走 `sb_archive_open_fd`）。
+- **C ABI 与原生引擎红线**：改动 `sealbox_7z.h` 必须同步锁步 `engine/sealbox-engine-7z/src/`（`sealbox_7z` / `streams` / `callbacks` / `archive_write` / `platform_fs` 等全部拆分源码）与 `crates/sealbox-7z-sys/src/lib.rs`；**严禁 C++ 异常跨 FFI 边界**（一律转为 `SbStatus`）；`crates/sealbox-7z-sys/build.rs` 必须保持 CMake `Release` profile 以对齐 Rust 的 MSVC `/MD` CRT；热路径严禁 `std::iostream` 或整包读入内存（桌面走 Win32 `HANDLE`/POSIX 流，Android 走 `sb_archive_open_fd`）。
 - **状态与安全红线**：重状态（如 `VirtualTree`）留驻 `sealbox-core`，UI 仅分页展示；所有解压落盘路径必须经 `security::sanitize_archive_path` 防 Zip-Slip；密码一律封装在 `SecretPassword`（`ZeroizeOnDrop`），**严禁将 `expose()` 写入日志、错误字符串、panic 或普通持久化 `String`**。
 - **体积、依赖与合规边界**：坚守纯原生轻量化，严禁引入重运行时或 OpenSSL 膨胀；涉及 UnRAR/RAR5 的代码必须隔离在 `SEALBOX_ENABLE_UNRAR` 边界内，不得破坏 `full`/`foss` 分轨。
-- **检索隔离与平台边界**：全仓排查引用与符号优先用 `git grep`（避免误扫 `vendor/7zip/`、`build/`、`target/` 等未追踪大目录，不用会穿透忽略目录的 `rg -uu`）；平台专属集成与原生壳层归属 `platform/{windows-shell,macos,linux}/`（Stage 4）与 `android/`（Stage 5），勿将平台专属壳层代码塞入 `crates/`。
+- **检索隔离与平台边界**：全仓排查引用与符号优先用 `git grep`（避免误扫 `vendor/7zip/`、`build/`、`target/` 等未追踪大目录，不用会穿透忽略目录的 `rg -uu`）；进程内 OS 外壳扩展/COM DLL 与发行打包模板归属 `platform/{windows-shell,macos,linux}/`（Stage 4）及 `android/`（Stage 5），桌面主程序的 OS 桥接胶水归属 `crates/sealbox-desktop/src/{win_native,shell}`，勿将进程内系统扩展或打包模板塞入 `crates/`。
 - **高爆炸半径先确认（Ask First）与临时态隔离**：移动/重命名/删除顶层目录（`build.rs`、`sevenzip_e2e.rs`、`build-7z.ps1` 与 CI 存在相对路径耦合），或修改 `Cargo.toml` 依赖/Profile、`**/build.rs`、`CMakeLists.txt`、`scripts/*`、`.github/workflows/*`、`.gitignore` 前，先说明影响范围与验证方案；不可逆写入、构建与发版操作遵循先预检/幂等、结果不明先回读对账、禁留半成品；单次任务进度、临时授权与待验证推断不写入 `AGENTS.md` / `SKILL.md` / `docs/`。
 
 ## 验证与交付
 
-- **精确验证命令**：
-  - 核心 / CLI / FFI 测试：`cargo test -p sealbox-core -p sealbox-cli -p sealbox-ffi`
-  - 全 Workspace 检查：`cargo check --workspace`；CLI Release 检查：`cargo check -p sealbox-cli --release`
+- **精确验证与本地入口**：
+  - Rust 测试与检查：`cargo test -p sealbox-core -p sealbox-cli -p sealbox-ffi -p sealbox-desktop`；`cargo check --workspace`；`cargo check -p sealbox-cli --release`
   - C++ 引擎独立构建：`cmake -S engine/sealbox-engine-7z -B build/engine` 后 `cmake --build build/engine --config Release`
-  - Windows 原生 `7z.dll` 准备（仅在 `build/native/win-x64/7z.dll` 缺失时）：`powershell -ExecutionPolicy Bypass -File scripts/build-7z.ps1`
-- **假绿陷阱**：[sevenzip_e2e.rs](crates/sealbox-core/tests/sevenzip_e2e.rs) 在缺少 `build/native/win-x64/7z.dll` 时会静默跳过并判绿。凡修改原生引擎、`sealbox-7z-sys` 或归档读写链路，必须跑 `cargo test -p sealbox-core --test sevenzip_e2e -- --nocapture` 并确认输出不含 `Skipping E2E`。
+  - Windows Shell 扩展：`cmake -S platform/windows-shell -B build/windows-shell`、`cmake --build build/windows-shell --config Release`、`ctest --test-dir build/windows-shell -C Release --output-on-failure`
+  - Windows 原生 `7z.dll` 与本地联调组装：缺 `build/native/win-x64/7z.dll` 时跑 `powershell -ExecutionPolicy Bypass -File scripts/build-7z.ps1`（FOSS 加 `-Foss`）；本地可运行目录组装跑 `powershell -ExecutionPolicy Bypass -File scripts/stage-app.ps1 -Config Debug|Release [-Foss] [-WithShell] [-Run]`（输出 `out/{debug,release}[-foss]/`）
+- **假绿陷阱**：[sevenzip_e2e.rs](crates/sealbox-core/tests/sevenzip_e2e.rs)、[cli_e2e.rs](crates/sealbox-cli/tests/cli_e2e.rs) 与 [sealbox-ffi](crates/sealbox-ffi/src/lib.rs) 在缺少 `build/native/win-x64[-foss]/7z.dll` 时均会打印 `Skipping` 并静默判绿；凡修改原生引擎、`sealbox-7z-sys`、归档读写或 FFI 链路，须加 `-- --nocapture` 实跑对应测试并确认输出不含 `Skipping`。
   - **反假测试与先排己雷**：严禁空断言或重型伪造桩“假测试”；缺陷定性前先排查本地脏状态与旧构建，缺改动前基线不断言本次引入。
-- **交付与提交纪律**：动手前记录起始 `HEAD` SHA 并保留工作树中与本任务无关的并行改动（多会话预期改**同一文件**时优先用原生 `git worktree` 物理隔离）；**主共享工作树始终停在 `main`，严禁在主工作树切分支或全局 `git stash`**（可按需执行 `node scripts/safe-git.mjs install-hook` 启用本地 `pre-commit` 主树保护）。单人维护期**已完整完成且通过对应验证的任务**（**半成品或未验证项不得提交**），统一经 `node scripts/safe-git.mjs submit --message "<English Conventional title>" --body "<中文正文>" --file <path> [...]` 在零依赖临时 detached worktree 仅提交本任务显式文件、校验 `expected-base..origin/main` 防远端覆写后自动推送合入 `origin/main`（默认原子快进直推；传 `--branch <name>` 时推临时分支并经 `gh pr` 重试合入删源分支），随后自动带锁无损追平本地 `main`（禁 `git add -A` 卷入并行改动、私有凭据或构建产物；手写逻辑与大规模脚本/机械生成物分开提交）。需单独追平时用 `node scripts/safe-git.mjs sync-main`（Windows CRLF 感知的带锁无损追平，真遇活改动内容冲突停下汇报）；废弃未合入临时分支后立即清理远端与本地追踪引用；交付时汇报实际改动文件、验证命令与真实结果（含 E2E 是否实跑）及未决项。
+- **交付与提交纪律**：动手前记录起始 `HEAD` SHA 并保留无关并行改动（多会话改同文件优先用 `git worktree`）；**主共享工作树始终停在 `main`，严禁在主工作树切分支或全局 `git stash`**。仅已完成且通过验证的任务可提交，统一经 `node scripts/safe-git.mjs submit` 按显式 `--file` 提交合入并无损追平本地 `main`（完整子命令与参数见 `node scripts/safe-git.mjs --help`；禁 `git add -A` 卷入并行改动/凭据/产物，手写逻辑与大规模生成物分提，废弃临时分支及时清理）；交付时汇报实际改动文件、验证命令与真实结果（含 E2E 是否实跑）及未决项。
   - **证据分层与盲区明示**：交付时严格区分「源码推导 / 静态检查」与「真实运行期实测（真 `7z.dll` / Slint 桌面交互）」，并如实注明未覆盖平台与 `foss` 分轨边界。

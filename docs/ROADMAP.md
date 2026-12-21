@@ -16,7 +16,7 @@
    - **包内预览与看图**：采用**裁剪版纯 Rust 图像解码**（JPG/PNG/WEBP/GIF/BMP，体积增量约 1 MB）+ 文本/代码/Hex 纯内存预览，保证桌面三端与 Android 行为完全一致；冷门格式按需安全临时提取交由系统默认程序打开。
    - **密码本解锁与同步**：主密码 + OS 原生凭据托管无感解锁（Windows Credential Manager / macOS Keychain / Linux Secret Service / Android Biometric Keystore）+ 自有同步目录 / WebDAV 端到端加密自动合并同步（零自建服务器）。
    - **安全防护**：坚持纯离线结构防护（Zip-Slip 路径防御、符号链接/硬链接逃逸拦截、Zip Bomb 膨胀比与字节配额拦截、RAII 安全临时文件清理），落盘查杀交由系统实时防护。
-   - **Windows 右键菜单（Win10+ 零签名优先，L2-A）**：保持 `platform/windows-shell/` 极轻 C++ COM DLL（`sealbox_shell.dll`，`< 100 KB`，不加载 Rust/Slint，不做菜单内文件列表预览），首发采用**纯 `HKCU` 经典 `IContextMenu`**（对齐 7-Zip 动态文案与无限制多选、零签名/免管理员门槛、源码预留 `IExplorerCommand` 接口供未来签名/Store 渠道无痛扩展），依托 `< 250 ms` 极速冷启动轻量任务浮窗与主窗口处理业务，绝不拖慢或拖垮 `explorer.exe`。
+   - **Windows 右键菜单与封面缩略图（Win10+ 零签名优先，L2-A）**：保持 `platform/windows-shell/` 极轻 C++ COM DLL（`sealbox_shell.dll` 负责 `IContextMenu` 与右拖 `DragDropHandlers`，`sealbox_thumb.dll` 负责可选归档封面 `IThumbnailProvider`，单 DLL 均 `< 100 KB`，不加载 Rust/Slint，不做菜单内文件列表预览），采用**纯 `HKCU`** 注册（零签名/免管理员门槛，源码预留 `IExplorerCommand` 扩展边界），依托 `< 250 ms` 极速冷启动轻量任务浮窗与主窗口处理业务，绝不拖慢或拖垮 `explorer.exe`；细则见 [Windows Shell Extension README](../platform/windows-shell/README.md)。
 
 ---
 
@@ -30,7 +30,7 @@
 ---
 
 ### 阶段 2A：C++ 原生引擎 C ABI v3（`engine/sealbox-engine-7z` & `crates/sealbox-7z-sys`）（已完成）
-> **完成标准**：[sealbox_7z.h](../engine/sealbox-engine-7z/include/sealbox_7z.h)、`sealbox_7z.cpp` 与 `sealbox-7z-sys` 同步锁步升级至 ABI v3（`SEALBOX_7Z_ABI_VERSION = 3u`，含 `SbConflictPolicy`、`SB_EXTRACT_PRESERVE_PATHS` 与 `SB_UNSAFE_PATH`），全链路 `sevenzip_e2e` 实测通过（无跳过）。
+> **完成标准**：[sealbox_7z.h](../engine/sealbox-engine-7z/include/sealbox_7z.h)、`engine/sealbox-engine-7z/src/` 与 `sealbox-7z-sys` 同步锁步升级至 ABI v3（`SEALBOX_7Z_ABI_VERSION = 3u`，含 `SbConflictPolicy`、`SB_EXTRACT_PRESERVE_PATHS` 与 `SB_UNSAFE_PATH`），全链路 `sevenzip_e2e` 实测通过（无跳过）。
 
 - [x] **单条目纯内存提取**（`sb_archive_extract_entry_to_mem`）：支持最大字节上限保护与取消回调，供包内预览与看图零落盘读取。
 - [x] **完整性校验测试**（`sb_archive_test_archive`）：零磁盘写入校验归档全部条目 CRC/MAC 与密码正确性。
@@ -69,24 +69,19 @@
 
 ---
 
-### 阶段 4：桌面系统深度集成与分发（`platform/`）
-- [ ] **Windows 前置准备（`crates/sealbox-desktop` & 构建资产）**：
-  - **右键动作协议与轻量任务浮窗**：扩展 `sealbox-desktop.exe` CLI 参数协议（支持 `--` 分隔符与 `--list-file <rsp>` 多选清单，修复 `-` 开头文件名过滤缺陷；支持 `--smart-extract` / `--extract-here` / `--extract-to-folder` / `--extract-dialog` / `--compress-dialog` / `--quick-compress-7z` / `--quick-compress-zip` / `--test`），右键触发时仅弹紧凑进度条，遇加密包（协调后台密码本异步解锁）或覆盖冲突再升格弹窗，完成后静默退出、不拉起重型主工作台。
-  - **引擎旁置、Win32 资产与便携/Debug 隔离**：保证 `sealbox-desktop.exe` 任意 `cwd` 下均可可靠定位旁置 `7z.dll`；在 `build.rs` 嵌入 `.ico` 应用图标与 `VERSIONINFO` 资源；支持 `portable.flag` 便携标记及 Debug 构建独立配置/密码本目录，避免污染日常 `%APPDATA%\SealBox`。
-- [ ] **Windows 右键菜单与文件关联（`platform/windows-shell/`，L2-A 零签名优先）**：
-  - **7-Zip 风格简洁动态菜单**：独立 `< 100 KB` 原生 C++ COM DLL（`sealbox_shell.dll`，纯 `HKCU` 注册、免管理员、零签名门槛，预留 `IExplorerCommand` 抽离边界供未来签名/Store 渠道按需升级）。
-    - 选中归档：`用 SealBox 打开`、`智能解压（推荐）`、`解压到当前文件夹`、`解压到 "<归档名>\"`、`解压到...`、`校验完整性`。
-    - 选中普通文件/文件夹/多选：`添加到压缩包...`、`压缩为 "<名称>.7z"`、`压缩为 "<名称>.zip"`（可选哈希校验入口）。
-  - **Debug / Release / 便携版零冲突防串味规范**：
-    - 注册时统一把薄 DLL 复制到独立版本化 staging 目录（如 `%LOCALAPPDATA%\SealBox\shell\v1\sealbox_shell.dll`，严禁直指 `build/` 或 `target/` 产物防 `explorer.exe` 锁文件），以**单一固定 CLSID** 写入 `HKCU\Software\Classes\CLSID`（绝不混写 `HKLM`）。
-    - DLL 与目标 exe 解耦，触发时仅读取唯一指针 `HKCU\Software\SealBox\Shell`（`TargetExe` / `BuildFlavor` / `MenuStyle`）；切换 Debug / Release / 便携版仅原子覆写该指针，**永不产生重复菜单、无需重启 `explorer.exe`**。
-    - 严禁启动自动注册；Debug 构建默认禁止覆盖 `release`/`installed` 指针（须显式强制开关）且菜单根标题自动带 `SealBox [DEV]` 标识；桌面端设置与 CLI 提供 `status` 指向自检与一键彻底反注册（`TargetExe` 失效时给友好清理提示）。
-  - **现代文件关联、CI 与分发矩阵**：按 Win10/11 `UserChoice` 合规方式注册 `HKCU\Software\Classes\SealBox.Archive.<ext>`（`ProgID` + `OpenWithProgids` + `RegisteredApplications`）；补齐 Windows `sealbox-desktop` 与 `platform/windows-shell` 的 CI 编译校验；提供统一便携 ZIP 组装脚本并明确 `full`/`foss` × 便携/安装包分发矩阵。
-- [ ] **macOS（`platform/macos/`）**：Finder 右键快捷操作、Dock 拖放、Keychain 托管、Universal `.dmg`（arm64 + x64）签名公证与 Homebrew Cask。
-- [ ] **Linux（`platform/linux/`）**：Dolphin / Nautilus / Thunar 右键动作、Secret Service 托管、AppImage + Flatpak 分发。
+### 阶段 4：桌面系统深度集成与分发（`platform/`）（进行中 · Windows 已落地）
+- [x] **Windows 前置准备（`crates/sealbox-desktop` & 本地组装脚本）**：
+  - 落地右键动作协议与轻量任务浮窗（`crates/sealbox-desktop/src/shell/{cli,integration}.rs`：支持 `--` 终结符、`--list-file`、`--output-dir` 与全部 10 条动作，遇加密包/冲突再升格弹窗）。
+  - 落地 `7z.dll` / SFX FOSS 感知自动定位（`sevenzip.rs`、`sfx.rs`）、`build.rs` 嵌入 `.ico` 与 `VERSIONINFO` 资源、`portable.flag` / `DebugIsolated`（`%APPDATA%\SealBox-Dev`）隔离，以及本地可运行目录组装脚本 [stage-app.ps1](../scripts/stage-app.ps1)（`out/{debug,release}[-foss]/`）。
+- [x] **Windows 右键菜单、封面缩略图、文件关联与便携发版（`platform/windows-shell/`，L2-A 零签名优先）**：
+  - 落地 `sealbox_shell.dll`（`IContextMenu` 动态菜单 + 右拖 `DragDropHandlers`）与可选 `sealbox_thumb.dll`（归档/漫画封面 `IThumbnailProvider`），双 DLL 均受 CI `windows-shell-check` 与 [package-win-portable.ps1](../scripts/package-win-portable.ps1) 严格门禁 `< 100 KB`；架构、CLSID、防串味单指针规范与注册命令以 [platform/windows-shell/README.md](../platform/windows-shell/README.md) 及 [README.md](../README.md) 为单一真源。
+  - 落地 `HKCU` `UserChoice` 合规文件关联（`crates/sealbox-desktop/src/shell/{registry,registry_win32}.rs`）、便携版 ZIP 组装（含 `LICENSE`/`THIRD_PARTY_NOTICES.md` 与 `full`/`foss` 双轨）以及 `.github/workflows/{ci,release}.yml` 自动化校验与发版流水线。
+- [ ] **Windows 安装包与可选签名扩展（按需）**：传统安装包（MSI / Inno Setup）及签名/Microsoft Store 渠道的 `IExplorerCommand` 适配。
+- [ ] **macOS（`platform/macos/`）**：`scripts/build-7z.sh` 与 `release.yml` 已构建 `arm64`/`x64` `7z.dylib` 与 `.tar.gz`，待实机补齐 Finder AppleEvent 打开、Keychain 托管、Universal `.dmg` 签名公证与 Homebrew Cask 接入（详见 [platform/macos/README.md](../platform/macos/README.md)）。
+- [ ] **Linux（`platform/linux/`）**：`scripts/build-7z.sh` 与 `release.yml` 已构建 `7z.so` 与 `.tar.gz`，待实机校验 `.desktop`/AppStream/KDE ServiceMenu 模板并补齐 Secret Service 托管、AppImage 与 Flatpak 分发（详见 [platform/linux/README.md](../platform/linux/README.md)）。
 
 ---
 
-### 阶段 5：Android 原生客户端与跨端闭环（`android/` & `crates/sealbox-ffi`）
-- [ ] 完善 `sealbox-ffi` UniFFI 接口导出（虚拟树分页、内存预览、并发试密、密码本合并同步、任务取消与进度回调）。
-- [ ] Android Kotlin 原生客户端：NDK 编译 `lib7z.so`（严格维持 `full`/`foss` 双轨）、SAF `ParcelFileDescriptor` 零拷贝直通 `sb_archive_open_fd`、前台服务后台解压与通知栏进度、移动端包内连续看图、Android Biometric 生物识别解锁密码本与跨端加密同步。
+### 阶段 5：Android 原生客户端与跨端闭环（`android/` & `crates/sealbox-ffi`）（进行中 · 脚手架与 FFI E2E 已落地）
+- [x] `crates/sealbox-ffi` UniFFI 接口导出（虚拟树分页、内存预览、并发试密、密码本合并同步、任务取消与进度回调）及 Windows 真 `7z.dll`（`full`/`foss`）端到端测试。
+- [ ] Android Kotlin + Jetpack Compose 原生客户端：`android/` 工程骨架、SAF `ParcelFileDescriptor` 零拷贝透传、Biometric Keystore、前台服务、32 MiB LRU 看图与 [build-android-native.ps1](../android/scripts/build-android-native.ps1) 已初始化；待 Android SDK/NDK 交叉编译 `lib7z.so`/`libsealbox_ffi.so`、JVM 单测与真机验证闭环（详见 [android/README.md](../android/README.md)）。

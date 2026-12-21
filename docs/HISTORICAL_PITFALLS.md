@@ -83,7 +83,7 @@
 遵循纯原生轻量化与 L0 最简基线原则，以下方案因引入依赖膨胀、维护税高于安全/体验收益而被明确拒绝或隔离至对应平台阶段：
 
 1. **不在 `sealbox-core` 引入 `unicode-normalization` 依赖**：MotW 规范化绕过（`KVE-2026-0743`）已通过内核句柄规范路径（`GetFinalPathNameByHandleW` / `fsetxattr(fd)`）零依赖免疫；macOS 展示层 NFD↔NFC 归一化按需归属阶段 4。
-2. **不在 `sealbox-core` 直接引入 `windows-sys` / `libc` 依赖**：Win32/POSIX 底层文件系统怪癖统一收敛在 C++ 适配层 `sealbox_7z.cpp`，避免 Rust Core 跨平台条件编译与依赖膨胀。
+2. **不在 `sealbox-core` 直接引入 `windows-sys` / `libc` 依赖**：Win32/POSIX 底层文件系统怪癖统一收敛在 C++ 适配层 `engine/sealbox-engine-7z/src/{sealbox_7z,streams,callbacks,archive_write,platform_fs}.cpp`，避免 Rust Core 跨平台条件编译与依赖膨胀。
 3. **默认绝不物化不可信符号链接/硬链接（拒绝双阶段延迟建链复杂度）**：直接拒绝落盘创建链接比“先记表后建链”攻击面更小、零竞态风险；如未来有明确需求，仅在阶段 4 评估显式 opt-in 开关。
 4. **不维护自研 C++/Rust 编解码适配代码**：直接消费上游 `7-Zip-zstd` 稳定安全版本，避免高危解析器维护税与次生 CVE。
 5. **不向核心层过早引入重型外围基建**：不在 `sealbox-core` 引入重型 HTTP WebDAV 客户端、跨平台 OS Keyring 绑定、主动杀软接口、常驻 Fuzz 基建或脆弱跨平台 Git Hook（WebDAV/Keyring 具体适配按 [研发路线图](ROADMAP.md) 归属阶段 3–5 平台层）。

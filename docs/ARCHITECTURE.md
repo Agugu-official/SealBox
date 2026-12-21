@@ -42,7 +42,7 @@
 - **构建变体分离**：`SEALBOX_ENABLE_UNRAR` 编译选项用于区分：
   - `full` 发行版：包含 UnRAR/RAR5 解压支持（GitHub Releases / 官网分发）；
   - `foss` 发行版：仅含 OSI 纯开源编解码器（适配 F-Droid 等纯开源渠道）。
-- **Windows**：便携版 ZIP + 安装包 + 独立轻量 C++ `IContextMenu` 右键菜单 DLL（纯 `HKCU` 零签名优先，源码预留 `IExplorerCommand` 扩展边界，绝不在资源管理器进程内拉起大运行时）。
+- **Windows**：便携版 ZIP + 安装包（规划中）+ 独立轻量 C++ COM 扩展（`sealbox_shell.dll` 负责 `IContextMenu` 右键菜单与右拖 `DragDropHandlers`、`sealbox_thumb.dll` 负责可选归档封面 `IThumbnailProvider`，单 DLL 严格 `< 100 KB`、纯 `HKCU` 零签名优先，源码预留 `IExplorerCommand` 扩展边界，绝不在资源管理器进程内拉起大运行时；详见 [platform/windows-shell/README.md](../platform/windows-shell/README.md)）。
 - **macOS**：Universal `.dmg`（arm64 + x64）签名公证 + Homebrew Cask。
 - **Linux**：AppImage + Flatpak + `.desktop` 文件管理器右键动作。
 - **Android**：按 ABI 拆分 APK/AAB（主力 `arm64-v8a`），内置 NDK 编译的 `lib7z.so` 与 `libsealbox_ffi.so`。

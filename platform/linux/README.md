@@ -1,8 +1,8 @@
-> Status: TEMPLATES ONLY (Stage 4) | Runtime Verified: NO (Windows-only host) | CI: NOT WIRED
+> Status: TEMPLATES ONLY (Stage 4) | Native Build/Release CI: WIRED (`scripts/build-7z.sh`, `ci.yml`, `release.yml`) | Templates Wired/Runtime Verified: NO
 
 # Linux Desktop Integration Templates (Stage 4)
 
-本目录仅维护可静态核验、零额外运行时的 FreeDesktop / AppStream / KDE Plasma 6 声明式集成模板；所有需要 Linux 真机环境实测的打包脚本（Flatpak / AppImage）、GNOME Nautilus 扩展与桌面钥匙串适配均延后至 Linux CI 接通后再补齐。
+`scripts/build-7z.sh` 与 `.github/workflows/{ci,release}.yml` 已打通 Linux 侧编译校验及 `7z.so` + CLI/桌面二进制 `.tar.gz` 打包；本目录维护可静态核验、零额外运行时的 FreeDesktop / AppStream / KDE Plasma 6 声明式集成模板（尚未接入 `release.yml`，也未经 Linux 桌面实机运行验证），需要实机实测的 Flatpak / AppImage、GNOME Nautilus 扩展与 Secret Service 钥匙串适配将在 Linux 真机闭环后补齐。
 
 ## 文件清单
 
@@ -34,9 +34,9 @@ update-desktop-database ~/.local/share/applications
 
 > 说明：两个 ServiceMenu 文件共享相同的 `X-KDE-Submenu=SealBox`，在 Dolphin 中会自动合并到同一级 `SealBox` 子菜单下，并在选中归档与普通文件时按 MIME 自动过滤可见项。
 
-## 与 `shell_cli.rs` 参数对应表
+## 与 `shell/cli.rs` 参数对应表
 
-全部 10 条动作与 `crates/sealbox-desktop/src/shell_cli.rs` 中 `ShellAction::flag_name()` 100% 一一对应。所有 `Exec=` 均严格使用 `-- %F` 传入文件路径，`--` 用于终止选项解析，确保以 `-` 开头的文件名不会被误判为 CLI 标志：
+全部 10 条动作与 `crates/sealbox-desktop/src/shell/cli.rs` 中 `ShellAction::flag_name()` 100% 一一对应。所有 `Exec=` 均严格使用 `-- %F` 传入文件路径，`--` 用于终止选项解析，确保以 `-` 开头的文件名不会被误判为 CLI 标志：
 
 | `ShellAction` 枚举 | CLI 标志 | `Exec=` 模板 | 所在文件 | 默认紧凑任务窗 (`default_compact_task`) |
 | --- | --- | --- | --- | --- |
@@ -66,14 +66,14 @@ update-desktop-database ~/.local/share/applications
 
 ### 已静态核验（Windows 宿主机）
 
-- **CLI 标志对齐**：逐项核对 10 条 `Exec=` 标志与 `crates/sealbox-desktop/src/shell_cli.rs` 的 `ShellAction::flag_name()` 及 `--` 选项终结符逻辑完全一致。
+- **CLI 标志对齐**：逐项核对 10 条 `Exec=` 标志与 `crates/sealbox-desktop/src/shell/cli.rs` 的 `ShellAction::flag_name()` 及 `--` 选项终结符逻辑完全一致。
 - **Desktop Entry / ServiceMenu 语法**：核验必填键、列表项分号结尾、无重复 MIME、`Actions=` 与 `[Desktop Action ...]` 节名一一匹配，以及全量使用 `-- %F`。
 - **AppStream XML 良构性**：通过 XML 解析器校验 `io.github.sealbox.SealBox.metainfo.xml` 结构合法，`launchable` 与主 `.desktop` 文件名一致，双语标签使用合法 BCP 47（`xml:lang="zh-CN"`）。
 - **文件卫生**：全部文件为无 BOM UTF-8、纯 LF 换行、零尾随空格、文件尾保留单换行。
 
 ### 明确未覆盖实机盲区
 
-- **无 Linux 编译与运行实测**：本仓库当前仅在 Windows 宿主机开发与验证，尚未在 Linux（X11 / Wayland）实机运行 `sealbox-desktop`，`StartupWMClass=sealbox-desktop` 与桌面窗口匹配尚未经实机验证。
+- **无 Linux 桌面运行实测**：尽管 `.github/workflows/ci.yml` 与 `.github/workflows/release.yml` 已在 `ubuntu-latest` 上编译 Rust/C++ 工程并归档 `7z.so` 与 `sealbox`/`sealbox-desktop` 二进制，本仓库尚未在 Linux（X11 / Wayland）实机运行桌面 GUI，`StartupWMClass=sealbox-desktop` 与窗口匹配尚未经实机验证。
 - **未执行 Linux 校验工具链**：尚未在 Linux 环境下运行 `desktop-file-validate io.github.sealbox.SealBox.desktop` 与 `appstreamcli validate --no-net io.github.sealbox.SealBox.metainfo.xml`（注：`desktop-file-validate` 仅校验标准应用 `.desktop`，不适用于 KDE `Type=Service` 菜单文件），也未在 KDE Plasma 6 Dolphin 中实测右键菜单触发。
-- **缺 Linux `7z.so` 原生构建链与图标资产**：尚未接入 Linux `7-Zip-zstd` 共享库（`7z.so`）编译脚本与定位测试；`Icon=io.github.sealbox.SealBox` 对应的 SVG / hicolor PNG 图标尚未入库；AppStream 的 `<releases>` 与 `<screenshots>` 待首个 Linux 发行构建就绪后补齐。
-- **刻意延后项**：GNOME Nautilus 扩展、FreeDesktop Secret Service 钥匙串集成、Flatpak YAML 清单与 AppImage 打包脚本均延后至接通 Linux CI 与实机验证后再行落地。
+- **模板尚未接入发版流程与图标资产待补**：`scripts/build-7z.sh` 与 `release.yml` 已构建并打包 Linux x64 `7z.so` 及二进制 `.tar.gz`，但本目录 `.desktop`/AppStream/ServiceMenu 模板尚未纳入 `release.yml`；`Icon=io.github.sealbox.SealBox` 对应的 SVG / hicolor PNG 图标尚未入库；AppStream 的 `<releases>` 与 `<screenshots>` 待正式 Linux 桌面包就绪后补齐。
+- **刻意延后项**：GNOME Nautilus 扩展、FreeDesktop Secret Service 钥匙串集成、Flatpak YAML 清单与 AppImage 打包脚本均延后至完成 Linux 桌面实机验证后再行落地。

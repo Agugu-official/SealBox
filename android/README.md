@@ -45,7 +45,7 @@ android/
 ## 核心安全与架构约束
 
 1. **SAF 零拷贝 `fd` 生命周期零泄漏**（`SafFdBridge.kt`）：
-   - C++ `FileInStream::from_dup_fd`（`engine/sealbox-engine-7z/src/sealbox_7z.cpp`）立即以 `fcntl(raw_fd, F_DUPFD_CLOEXEC, 0)` 复制句柄并仅拥有复制出的 fd。
+   - C++ `FileInStream::from_dup_fd`（`engine/sealbox-engine-7z/src/streams.cpp`）立即以 `fcntl(raw_fd, F_DUPFD_CLOEXEC, 0)` 复制句柄并仅拥有复制出的 fd。
    - Kotlin 侧严格传递 `pfd.fd`（绝不调用 `detachFd()`）并包在 `pfd.use { ... }` 内，确保返回、异常或取消均确定性关闭 `ParcelFileDescriptor`，零泄漏、零二次关闭。
 2. **Biometric + Android Keystore 内存零残留**（`BiometricVaultKeystore.kt`）：
    - 使用 `AndroidKeyStore` 的 `AES/GCM/NoPadding`（256-bit、`setUserAuthenticationRequired(true)`、API 30+ `AUTH_BIOMETRIC_STRONG` 单次授权）包裹 32 字节 `.sbvault` 主密钥。
