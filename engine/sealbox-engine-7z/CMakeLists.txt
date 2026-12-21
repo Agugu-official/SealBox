@@ -10,6 +10,10 @@ option(SEALBOX_ENABLE_UNRAR "Enable UnRAR/RAR5 format support in full release fl
 
 add_library(sealbox_engine_7z STATIC
     src/sealbox_7z.cpp
+    src/platform_fs.cpp
+    src/streams.cpp
+    src/callbacks.cpp
+    src/archive_write.cpp
 )
 
 target_include_directories(sealbox_engine_7z

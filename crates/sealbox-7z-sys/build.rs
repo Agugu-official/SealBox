@@ -2,7 +2,12 @@ fn main() {
     println!("cargo:rerun-if-changed=../../engine/sealbox-engine-7z/include/sealbox_7z.h");
     println!("cargo:rerun-if-changed=../../engine/sealbox-engine-7z/CMakeLists.txt");
     println!("cargo:rerun-if-changed=../../engine/sealbox-engine-7z/src/sevenzip_abi.hpp");
+    println!("cargo:rerun-if-changed=../../engine/sealbox-engine-7z/src/internal.hpp");
     println!("cargo:rerun-if-changed=../../engine/sealbox-engine-7z/src/sealbox_7z.cpp");
+    println!("cargo:rerun-if-changed=../../engine/sealbox-engine-7z/src/platform_fs.cpp");
+    println!("cargo:rerun-if-changed=../../engine/sealbox-engine-7z/src/streams.cpp");
+    println!("cargo:rerun-if-changed=../../engine/sealbox-engine-7z/src/callbacks.cpp");
+    println!("cargo:rerun-if-changed=../../engine/sealbox-engine-7z/src/archive_write.cpp");
     println!("cargo:rerun-if-env-changed=SEALBOX_ENABLE_UNRAR");
 
     #[cfg(feature = "native-engine")]
