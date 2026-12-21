@@ -993,29 +993,40 @@ fn verify_secure_temp_dir(pid_dir: &Path) -> Result<()> {
 }
 
 fn ensure_process_temp_dir(base_dir: &Path, pid_dir: &Path) -> Result<()> {
-    if !base_dir.exists() {
-        fs::create_dir_all(base_dir)?;
+    for attempt in 0..8 {
+        if !base_dir.exists() {
+            fs::create_dir_all(base_dir)?;
+        }
+
+        let create_res = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                fs::DirBuilder::new().mode(0o700).create(pid_dir)
+            }
+            #[cfg(not(unix))]
+            {
+                fs::create_dir(pid_dir)
+            }
+        };
+
+        match create_res {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(SealBoxError::Io(e)),
+        }
+
+        match verify_secure_temp_dir(pid_dir) {
+            Ok(()) => return Ok(()),
+            // A concurrent SecureTempDir drop may remove an empty pid_dir between create and verify.
+            Err(SealBoxError::Io(e)) if e.kind() == ErrorKind::NotFound && attempt + 1 < 8 => {
+                continue;
+            }
+            Err(e) => return Err(e),
+        }
     }
 
-    let create_res = {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            fs::DirBuilder::new().mode(0o700).create(pid_dir)
-        }
-        #[cfg(not(unix))]
-        {
-            fs::create_dir(pid_dir)
-        }
-    };
-
-    match create_res {
-        Ok(()) => {}
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(SealBoxError::Io(e)),
-    }
-
-    verify_secure_temp_dir(pid_dir)
+    unreachable!("loop always returns on the final attempt")
 }
 
 fn create_file_exclusive(path: &Path) -> std::io::Result<File> {
