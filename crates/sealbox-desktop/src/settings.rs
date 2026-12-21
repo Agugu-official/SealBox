@@ -25,6 +25,12 @@ const MAX_SETTINGS_FILE_BYTES: u64 = 1024 * 1024;
 /// Default compression preset identifier applied to new compression tasks.
 pub const DEFAULT_PRESET_ID: &str = "balanced-7z";
 
+/// Default idle timeout (in minutes) before the unlocked vault automatically locks (`0` = disabled).
+pub const DEFAULT_VAULT_AUTO_LOCK_MINUTES: u32 = 15;
+
+/// Maximum permitted idle vault auto-lock timeout in minutes (24 hours).
+pub const MAX_VAULT_AUTO_LOCK_MINUTES: u32 = 1440;
+
 static SETTINGS_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Desktop UI color scheme preference.
@@ -51,6 +57,12 @@ pub enum DefaultConflictMode {
     Skip,
     #[serde(alias = "AutoRename", alias = "auto_rename")]
     AutoRename,
+    #[serde(
+        rename = "overwrite_older",
+        alias = "OverwriteOlder",
+        alias = "overwrite-older"
+    )]
+    OverwriteOlder,
 }
 
 impl From<DefaultConflictMode> for ConflictPolicy {
@@ -59,6 +71,7 @@ impl From<DefaultConflictMode> for ConflictPolicy {
             DefaultConflictMode::Overwrite => ConflictPolicy::Overwrite,
             DefaultConflictMode::Skip => ConflictPolicy::Skip,
             DefaultConflictMode::AutoRename => ConflictPolicy::AutoRename,
+            DefaultConflictMode::OverwriteOlder => ConflictPolicy::OverwriteOlder,
         }
     }
 }
@@ -73,6 +86,9 @@ pub struct AppSettings {
     pub vault_path: String,
     /// Uses OS Credential Manager / Keychain when `true`; never persists secrets in `settings.json`.
     pub remember_vault_master: bool,
+    /// Idle timeout in minutes before an unlocked vault automatically locks (`0` disables auto-lock;
+    /// clamped to `<= MAX_VAULT_AUTO_LOCK_MINUTES`).
+    pub vault_auto_lock_minutes: u32,
     pub default_preset_id: String,
     pub smart_extract_default: bool,
     pub strip_single_redundant_dir: bool,
@@ -89,6 +105,7 @@ impl Default for AppSettings {
             mini_drop_mode: false,
             vault_path: default_vault_path().to_string_lossy().into_owned(),
             remember_vault_master: true,
+            vault_auto_lock_minutes: DEFAULT_VAULT_AUTO_LOCK_MINUTES,
             default_preset_id: DEFAULT_PRESET_ID.to_string(),
             smart_extract_default: true,
             strip_single_redundant_dir: false,
@@ -99,26 +116,43 @@ impl Default for AppSettings {
     }
 }
 
-/// Returns the platform-appropriate SealBox configuration directory:
-/// - Windows: `%APPDATA%\SealBox` (falls back to `%USERPROFILE%\AppData\Roaming\SealBox`)
-/// - Unix (Linux/macOS): `$XDG_CONFIG_HOME/sealbox` or `$HOME/.config/sealbox`
+/// Marker filenames adjacent to the executable that activate Portable storage mode.
+const PORTABLE_MARKER_FILES: &[&str] = &["portable.flag", "sealbox.portable"];
+
+/// Active storage mode resolved for SealBox configuration and vault files.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfigStorageMode {
+    /// Explicit directory override via `SEALBOX_CONFIG_DIR`.
+    EnvOverride,
+    /// Portable mode activated by a regular `portable.flag` or `sealbox.portable` file next to the executable.
+    Portable,
+    /// Debug build isolation (`SealBox-Dev` / `sealbox-dev`) preventing dev runs from touching production data.
+    DebugIsolated,
+    /// Standard per-user OS configuration directory (`SealBox` / `sealbox`).
+    Standard,
+}
+
+/// Returns the platform-appropriate SealBox configuration directory using priority:
+/// 1. `SEALBOX_CONFIG_DIR` environment variable (if set and non-empty)
+/// 2. Portable mode (`<exe_dir>/data` when `<exe_dir>/portable.flag` or `<exe_dir>/sealbox.portable`
+///    exists as a regular non-symlink/non-reparse file)
+/// 3. Debug build isolation (`SealBox-Dev` on Windows, `sealbox-dev` on Unix when `debug_assertions`)
+/// 4. Standard per-user OS config directory (`%APPDATA%\SealBox` / `$XDG_CONFIG_HOME/sealbox`)
 pub fn default_config_dir() -> PathBuf {
-    #[cfg(windows)]
-    {
-        resolve_windows_config_dir(
-            std::env::var_os("APPDATA"),
-            std::env::var_os("USERPROFILE"),
-            std::env::temp_dir(),
-        )
-    }
-    #[cfg(not(windows))]
-    {
-        resolve_unix_config_dir(
-            std::env::var_os("XDG_CONFIG_HOME"),
-            std::env::var_os("HOME"),
-            std::env::temp_dir(),
-        )
-    }
+    resolve_active_config_dir_and_mode().0
+}
+
+/// Returns the active [`ConfigStorageMode`] selected for this process.
+#[allow(dead_code)]
+pub fn active_config_mode() -> ConfigStorageMode {
+    resolve_active_config_dir_and_mode().1
+}
+
+/// Returns `true` when SealBox is currently storing configuration and vault data in Portable mode.
+#[allow(dead_code)]
+pub fn is_portable_mode() -> bool {
+    active_config_mode() == ConfigStorageMode::Portable
 }
 
 /// Returns the default `settings.json` path inside [`default_config_dir`].
@@ -131,22 +165,105 @@ pub fn default_vault_path() -> PathBuf {
     default_config_dir().join("default.sbvault")
 }
 
+fn resolve_active_config_dir_and_mode() -> (PathBuf, ConfigStorageMode) {
+    let exe_path = std::env::current_exe().ok();
+    let exe_dir = exe_path.as_deref().and_then(Path::parent);
+    let env_override = std::env::var_os("SEALBOX_CONFIG_DIR");
+
+    #[cfg(windows)]
+    let platform_base = |is_debug: bool| {
+        resolve_windows_config_dir(
+            std::env::var_os("APPDATA"),
+            std::env::var_os("USERPROFILE"),
+            std::env::temp_dir(),
+            is_debug,
+        )
+    };
+
+    #[cfg(not(windows))]
+    let platform_base = |is_debug: bool| {
+        resolve_unix_config_dir(
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("HOME"),
+            std::env::temp_dir(),
+            is_debug,
+        )
+    };
+
+    resolve_config_dir_with_context(
+        env_override,
+        exe_dir,
+        platform_base,
+        cfg!(debug_assertions),
+    )
+}
+
+fn resolve_config_dir_with_context(
+    env_override: Option<OsString>,
+    exe_dir: Option<&Path>,
+    platform_base_dir: impl FnOnce(bool) -> PathBuf,
+    is_debug: bool,
+) -> (PathBuf, ConfigStorageMode) {
+    if let Some(override_dir) = env_override.filter(|v| !v.is_empty()) {
+        return (PathBuf::from(override_dir), ConfigStorageMode::EnvOverride);
+    }
+
+    if let Some(dir) = exe_dir.filter(|p| !p.as_os_str().is_empty()) {
+        if has_portable_marker(dir) {
+            return (dir.join("data"), ConfigStorageMode::Portable);
+        }
+    }
+
+    let mode = if is_debug {
+        ConfigStorageMode::DebugIsolated
+    } else {
+        ConfigStorageMode::Standard
+    };
+    (platform_base_dir(is_debug), mode)
+}
+
+fn has_portable_marker(exe_dir: &Path) -> bool {
+    PORTABLE_MARKER_FILES
+        .iter()
+        .any(|name| is_regular_non_symlink_file(&exe_dir.join(name)))
+}
+
+fn is_regular_non_symlink_file(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    if !meta.file_type().is_file() || meta.file_type().is_symlink() {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
+            return false;
+        }
+    }
+    true
+}
+
 #[cfg(any(windows, test))]
 fn resolve_windows_config_dir(
     appdata: Option<OsString>,
     userprofile: Option<OsString>,
     fallback_temp: PathBuf,
+    is_debug: bool,
 ) -> PathBuf {
+    let app_dir = if is_debug { "SealBox-Dev" } else { "SealBox" };
     if let Some(dir) = appdata.filter(|v| !v.is_empty()) {
-        return PathBuf::from(dir).join("SealBox");
+        return PathBuf::from(dir).join(app_dir);
     }
     if let Some(profile) = userprofile.filter(|v| !v.is_empty()) {
         return PathBuf::from(profile)
             .join("AppData")
             .join("Roaming")
-            .join("SealBox");
+            .join(app_dir);
     }
-    fallback_temp.join("SealBox")
+    fallback_temp.join(app_dir)
 }
 
 #[cfg(any(not(windows), test))]
@@ -154,14 +271,16 @@ fn resolve_unix_config_dir(
     xdg_config_home: Option<OsString>,
     home: Option<OsString>,
     fallback_temp: PathBuf,
+    is_debug: bool,
 ) -> PathBuf {
+    let app_dir = if is_debug { "sealbox-dev" } else { "sealbox" };
     if let Some(xdg) = xdg_config_home.filter(|v| !v.is_empty()) {
-        return PathBuf::from(xdg).join("sealbox");
+        return PathBuf::from(xdg).join(app_dir);
     }
     if let Some(home_dir) = home.filter(|v| !v.is_empty()) {
-        return PathBuf::from(home_dir).join(".config").join("sealbox");
+        return PathBuf::from(home_dir).join(".config").join(app_dir);
     }
-    fallback_temp.join("sealbox")
+    fallback_temp.join(app_dir)
 }
 
 impl AppSettings {
@@ -180,13 +299,7 @@ impl AppSettings {
         let Ok(mut settings) = serde_json::from_str::<Self>(&raw) else {
             return Self::default();
         };
-        settings.normalize_recent_archives();
-        if settings.default_preset_id.trim().is_empty() {
-            settings.default_preset_id = DEFAULT_PRESET_ID.to_string();
-        }
-        if settings.vault_path.trim().is_empty() {
-            settings.vault_path = default_vault_path().to_string_lossy().into_owned();
-        }
+        settings.normalize();
         settings
     }
 
@@ -212,7 +325,7 @@ impl AppSettings {
         }
 
         let mut normalized = self.clone();
-        normalized.normalize_recent_archives();
+        normalized.normalize();
 
         let json = serde_json::to_string_pretty(&normalized)
             .map_err(|e| format!("failed to serialize settings: {e}"))?;
@@ -243,6 +356,23 @@ impl AppSettings {
         }
 
         Ok(())
+    }
+
+    /// Normalizes loaded or edited settings in-place:
+    /// - Deduplicates and caps `recent_archives` to [`MAX_RECENT_ARCHIVES`]
+    /// - Restores default `default_preset_id` and `vault_path` when blank
+    /// - Clamps `vault_auto_lock_minutes` to `<= MAX_VAULT_AUTO_LOCK_MINUTES` (`0` stays `0`)
+    pub fn normalize(&mut self) {
+        self.normalize_recent_archives();
+        if self.default_preset_id.trim().is_empty() {
+            self.default_preset_id = DEFAULT_PRESET_ID.to_string();
+        }
+        if self.vault_path.trim().is_empty() {
+            self.vault_path = default_vault_path().to_string_lossy().into_owned();
+        }
+        self.vault_auto_lock_minutes = self
+            .vault_auto_lock_minutes
+            .min(MAX_VAULT_AUTO_LOCK_MINUTES);
     }
 
     /// Inserts `path` at the front of `recent_archives`, deduplicating any earlier occurrence
@@ -367,6 +497,10 @@ mod tests {
         assert!(!defaults.mini_drop_mode);
         assert!(defaults.vault_path.ends_with("default.sbvault"));
         assert!(defaults.remember_vault_master);
+        assert_eq!(
+            defaults.vault_auto_lock_minutes,
+            DEFAULT_VAULT_AUTO_LOCK_MINUTES
+        );
         assert_eq!(defaults.default_preset_id, "balanced-7z");
         assert!(defaults.smart_extract_default);
         assert!(!defaults.strip_single_redundant_dir);
@@ -393,6 +527,7 @@ mod tests {
                 .to_string_lossy()
                 .into_owned(),
             remember_vault_master: false,
+            vault_auto_lock_minutes: 30,
             default_preset_id: "fast-zstd".to_string(),
             smart_extract_default: false,
             strip_single_redundant_dir: true,
@@ -412,6 +547,7 @@ mod tests {
         // Overwrite atomically and ensure no stray temp files remain.
         custom.theme = ThemeMode::System;
         custom.conflict_mode = DefaultConflictMode::Skip;
+        custom.vault_auto_lock_minutes = 0;
         custom
             .save_to_path(&path)
             .expect("second save must succeed");
@@ -437,6 +573,10 @@ mod tests {
         assert_eq!(loaded.default_preset_id, "balanced-7z");
         assert!(loaded.smart_extract_default);
         assert!(loaded.remember_vault_master);
+        assert_eq!(
+            loaded.vault_auto_lock_minutes,
+            DEFAULT_VAULT_AUTO_LOCK_MINUTES
+        );
         assert_eq!(loaded.conflict_mode, DefaultConflictMode::Overwrite);
     }
 
@@ -524,19 +664,110 @@ mod tests {
             }
         }
 
-        // Exact expected schema keys (11 fields, zero credential storage).
-        assert_eq!(obj.len(), 11);
+        // Exact expected schema keys (12 fields, zero credential storage).
+        assert_eq!(obj.len(), 12);
         assert!(obj.contains_key("theme"));
         assert!(obj.contains_key("show_sidebar"));
         assert!(obj.contains_key("mini_drop_mode"));
         assert!(obj.contains_key("vault_path"));
         assert!(obj.contains_key("remember_vault_master"));
+        assert!(obj.contains_key("vault_auto_lock_minutes"));
         assert!(obj.contains_key("default_preset_id"));
         assert!(obj.contains_key("smart_extract_default"));
         assert!(obj.contains_key("strip_single_redundant_dir"));
         assert!(obj.contains_key("open_folder_after_extract"));
         assert!(obj.contains_key("conflict_mode"));
         assert!(obj.contains_key("recent_archives"));
+    }
+
+    #[test]
+    fn legacy_json_missing_vault_auto_lock_minutes_defaults_to_15() {
+        let sandbox = TempDirGuard::new("legacy-auto-lock");
+        let path = sandbox.path().join("settings.json");
+        let legacy_json = r#"{
+  "theme": "dark",
+  "show_sidebar": true,
+  "mini_drop_mode": false,
+  "vault_path": "C:/vault/legacy.sbvault",
+  "remember_vault_master": false,
+  "default_preset_id": "balanced-7z",
+  "smart_extract_default": true,
+  "strip_single_redundant_dir": false,
+  "open_folder_after_extract": true,
+  "conflict_mode": "auto-rename",
+  "recent_archives": ["a.7z"]
+}"#;
+        fs::write(&path, legacy_json).unwrap();
+
+        let loaded = AppSettings::load_from_path(&path);
+        assert_eq!(loaded.vault_auto_lock_minutes, 15);
+        assert_eq!(
+            loaded.vault_auto_lock_minutes,
+            DEFAULT_VAULT_AUTO_LOCK_MINUTES
+        );
+        assert_eq!(loaded.vault_path, "C:/vault/legacy.sbvault");
+        assert!(!loaded.remember_vault_master);
+        assert_eq!(loaded.conflict_mode, DefaultConflictMode::AutoRename);
+        assert_eq!(loaded.recent_archives, vec!["a.7z".to_string()]);
+    }
+
+    #[test]
+    fn vault_auto_lock_minutes_clamps_and_preserves_zero() {
+        let sandbox = TempDirGuard::new("auto-lock-clamp");
+
+        // Direct normalize() clamping and boundary checks.
+        let mut settings = AppSettings {
+            vault_auto_lock_minutes: MAX_VAULT_AUTO_LOCK_MINUTES + 1,
+            ..AppSettings::default()
+        };
+        settings.normalize();
+        assert_eq!(
+            settings.vault_auto_lock_minutes,
+            MAX_VAULT_AUTO_LOCK_MINUTES
+        );
+
+        settings.vault_auto_lock_minutes = u32::MAX;
+        settings.normalize();
+        assert_eq!(settings.vault_auto_lock_minutes, 1440);
+
+        settings.vault_auto_lock_minutes = 1440;
+        settings.normalize();
+        assert_eq!(settings.vault_auto_lock_minutes, 1440);
+
+        settings.vault_auto_lock_minutes = 0;
+        settings.normalize();
+        assert_eq!(settings.vault_auto_lock_minutes, 0);
+
+        // Load from disk clamps >1440 to 1440.
+        let high_path = sandbox.path().join("high.json");
+        fs::write(&high_path, r#"{"vault_auto_lock_minutes": 9999}"#).unwrap();
+        assert_eq!(
+            AppSettings::load_from_path(&high_path).vault_auto_lock_minutes,
+            MAX_VAULT_AUTO_LOCK_MINUTES
+        );
+
+        // Load from disk preserves 0 (disabled).
+        let zero_path = sandbox.path().join("zero.json");
+        fs::write(&zero_path, r#"{"vault_auto_lock_minutes": 0}"#).unwrap();
+        assert_eq!(
+            AppSettings::load_from_path(&zero_path).vault_auto_lock_minutes,
+            0
+        );
+
+        // Save to disk also clamps >1440 before serializing.
+        let save_path = sandbox.path().join("clamped-save.json");
+        let oversized = AppSettings {
+            vault_auto_lock_minutes: 2000,
+            ..AppSettings::default()
+        };
+        oversized.save_to_path(&save_path).unwrap();
+        let raw = fs::read_to_string(&save_path).unwrap();
+        let val: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(val["vault_auto_lock_minutes"], 1440);
+        assert_eq!(
+            AppSettings::load_from_path(&save_path).vault_auto_lock_minutes,
+            1440
+        );
     }
 
     #[test]
@@ -548,14 +779,25 @@ mod tests {
                 Some(OsString::from(r"C:\Users\Alice\AppData\Roaming")),
                 Some(OsString::from(r"C:\Users\Alice")),
                 fallback.clone(),
+                false,
             ),
             PathBuf::from(r"C:\Users\Alice\AppData\Roaming").join("SealBox")
+        );
+        assert_eq!(
+            resolve_windows_config_dir(
+                Some(OsString::from(r"C:\Users\Alice\AppData\Roaming")),
+                Some(OsString::from(r"C:\Users\Alice")),
+                fallback.clone(),
+                true,
+            ),
+            PathBuf::from(r"C:\Users\Alice\AppData\Roaming").join("SealBox-Dev")
         );
         assert_eq!(
             resolve_windows_config_dir(
                 Some(OsString::new()),
                 Some(OsString::from(r"C:\Users\Alice")),
                 fallback.clone(),
+                false,
             ),
             PathBuf::from(r"C:\Users\Alice")
                 .join("AppData")
@@ -568,17 +810,157 @@ mod tests {
                 Some(OsString::from("/home/alice/.custom-cfg")),
                 Some(OsString::from("/home/alice")),
                 fallback.clone(),
+                false,
             ),
             PathBuf::from("/home/alice/.custom-cfg").join("sealbox")
         );
         assert_eq!(
-            resolve_unix_config_dir(None, Some(OsString::from("/home/alice")), fallback.clone(),),
+            resolve_unix_config_dir(
+                Some(OsString::from("/home/alice/.custom-cfg")),
+                Some(OsString::from("/home/alice")),
+                fallback.clone(),
+                true,
+            ),
+            PathBuf::from("/home/alice/.custom-cfg").join("sealbox-dev")
+        );
+        assert_eq!(
+            resolve_unix_config_dir(
+                None,
+                Some(OsString::from("/home/alice")),
+                fallback.clone(),
+                false,
+            ),
             PathBuf::from("/home/alice").join(".config").join("sealbox")
         );
         assert_eq!(
-            resolve_unix_config_dir(None, None, fallback.clone()),
+            resolve_unix_config_dir(
+                None,
+                Some(OsString::from("/home/alice")),
+                fallback.clone(),
+                true,
+            ),
+            PathBuf::from("/home/alice")
+                .join(".config")
+                .join("sealbox-dev")
+        );
+        assert_eq!(
+            resolve_unix_config_dir(None, None, fallback.clone(), false),
             fallback.join("sealbox")
         );
+    }
+
+    #[test]
+    fn config_storage_modes_cover_env_portable_debug_and_standard() {
+        let sandbox = TempDirGuard::new("storage-modes");
+        let exe_dir = sandbox.path().join("bin");
+        fs::create_dir_all(&exe_dir).unwrap();
+        let fallback = PathBuf::from("fallback_tmp");
+
+        let win_base = |is_debug: bool| {
+            resolve_windows_config_dir(
+                Some(OsString::from(r"C:\Users\Alice\AppData\Roaming")),
+                None,
+                fallback.clone(),
+                is_debug,
+            )
+        };
+
+        // 4) Standard release mode when no override/marker and is_debug = false.
+        let (dir, mode) =
+            resolve_config_dir_with_context(None, Some(&exe_dir), win_base, false);
+        assert_eq!(mode, ConfigStorageMode::Standard);
+        assert_eq!(
+            dir,
+            PathBuf::from(r"C:\Users\Alice\AppData\Roaming").join("SealBox")
+        );
+
+        // 3) Debug isolated mode when no override/marker and is_debug = true.
+        let (dir, mode) =
+            resolve_config_dir_with_context(None, Some(&exe_dir), win_base, true);
+        assert_eq!(mode, ConfigStorageMode::DebugIsolated);
+        assert_eq!(
+            dir,
+            PathBuf::from(r"C:\Users\Alice\AppData\Roaming").join("SealBox-Dev")
+        );
+
+        // Empty env var does not trigger EnvOverride.
+        let (_, mode) = resolve_config_dir_with_context(
+            Some(OsString::new()),
+            Some(&exe_dir),
+            win_base,
+            false,
+        );
+        assert_eq!(mode, ConfigStorageMode::Standard);
+
+        // Directory named portable.flag must NOT activate Portable mode.
+        let dir_marker = exe_dir.join("portable.flag");
+        fs::create_dir(&dir_marker).unwrap();
+        let (_, mode) =
+            resolve_config_dir_with_context(None, Some(&exe_dir), win_base, false);
+        assert_eq!(mode, ConfigStorageMode::Standard);
+        fs::remove_dir(&dir_marker).unwrap();
+
+        // Symlinked portable.flag must NOT activate Portable mode.
+        let real_target = sandbox.path().join("outside.txt");
+        fs::write(&real_target, b"not-a-marker").unwrap();
+        #[cfg(unix)]
+        let symlink_created = std::os::unix::fs::symlink(&real_target, &dir_marker).is_ok();
+        #[cfg(windows)]
+        let symlink_created = std::os::windows::fs::symlink_file(&real_target, &dir_marker).is_ok();
+        if symlink_created {
+            let (_, mode) =
+                resolve_config_dir_with_context(None, Some(&exe_dir), win_base, false);
+            assert_eq!(
+                mode,
+                ConfigStorageMode::Standard,
+                "symlinked portable.flag must be rejected"
+            );
+            let _ = fs::remove_file(&dir_marker);
+        }
+
+        // 2) Portable mode with regular portable.flag outranks DebugIsolated & Standard.
+        fs::write(&dir_marker, b"").unwrap();
+        let (dir, mode) =
+            resolve_config_dir_with_context(None, Some(&exe_dir), win_base, true);
+        assert_eq!(mode, ConfigStorageMode::Portable);
+        assert_eq!(dir, exe_dir.join("data"));
+
+        // 1) EnvOverride outranks Portable mode.
+        let custom_env = sandbox.path().join("custom-env-cfg");
+        let (dir, mode) = resolve_config_dir_with_context(
+            Some(custom_env.as_os_str().to_os_string()),
+            Some(&exe_dir),
+            win_base,
+            true,
+        );
+        assert_eq!(mode, ConfigStorageMode::EnvOverride);
+        assert_eq!(dir, custom_env);
+
+        // Alternate marker sealbox.portable also activates Portable mode.
+        fs::remove_file(&dir_marker).unwrap();
+        fs::write(exe_dir.join("sealbox.portable"), b"").unwrap();
+        let (dir, mode) =
+            resolve_config_dir_with_context(None, Some(&exe_dir), win_base, false);
+        assert_eq!(mode, ConfigStorageMode::Portable);
+        assert_eq!(dir, exe_dir.join("data"));
+    }
+
+    #[test]
+    fn active_config_mode_helpers_are_consistent() {
+        let mode = active_config_mode();
+        assert_eq!(is_portable_mode(), mode == ConfigStorageMode::Portable);
+        if std::env::var_os("SEALBOX_CONFIG_DIR")
+            .filter(|v| !v.is_empty())
+            .is_none()
+            && !is_portable_mode()
+        {
+            let expected = if cfg!(debug_assertions) {
+                ConfigStorageMode::DebugIsolated
+            } else {
+                ConfigStorageMode::Standard
+            };
+            assert_eq!(mode, expected);
+        }
     }
 
     #[test]
@@ -595,5 +977,39 @@ mod tests {
             ConflictPolicy::from(DefaultConflictMode::AutoRename),
             ConflictPolicy::AutoRename
         );
+        assert_eq!(
+            ConflictPolicy::from(DefaultConflictMode::OverwriteOlder),
+            ConflictPolicy::OverwriteOlder
+        );
+    }
+
+    #[test]
+    fn overwrite_older_conflict_mode_roundtrips_json_and_aliases() {
+        let sandbox = TempDirGuard::new("overwrite-older");
+        let path = sandbox.path().join("settings.json");
+
+        // Canonical serialization is `"overwrite_older"`.
+        let serialized = serde_json::to_string(&DefaultConflictMode::OverwriteOlder).unwrap();
+        assert_eq!(serialized, r#""overwrite_older""#);
+
+        // Save/load full AppSettings roundtrip preserves OverwriteOlder.
+        let settings = AppSettings {
+            conflict_mode: DefaultConflictMode::OverwriteOlder,
+            ..AppSettings::default()
+        };
+        settings.save_to_path(&path).unwrap();
+        let raw = fs::read_to_string(&path).unwrap();
+        let val: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(val["conflict_mode"], "overwrite_older");
+        assert_eq!(
+            AppSettings::load_from_path(&path).conflict_mode,
+            DefaultConflictMode::OverwriteOlder
+        );
+
+        // Aliases deserialize cleanly to OverwriteOlder.
+        for alias_json in [r#""overwrite_older""#, r#""overwrite-older""#, r#""OverwriteOlder""#] {
+            let parsed: DefaultConflictMode = serde_json::from_str(alias_json).unwrap();
+            assert_eq!(parsed, DefaultConflictMode::OverwriteOlder);
+        }
     }
 }

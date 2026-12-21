@@ -1,4 +1,4 @@
-// SealBox Desktop UI — Advanced Engineering Toolbox (PAR2 / Repair / Hash / Convert / Recovery)
+// SealBox Desktop UI — Advanced Engineering Toolbox (PAR2 / Repair / Hash / Convert / Recovery / System Integration / Diff / Grep)
 
 import {
     Button,
@@ -12,10 +12,10 @@ import {
     TextEdit,
 } from "std-widgets.slint";
 import { Theme, HashDigestRow } from "./theme.slint";
-import { Divider, FlatBtn, ModalShell, SegmentBtn } from "./components.slint";
+import { Divider, FlatBtn, ModalShell, SegmentBtn, Tag } from "./components.slint";
 
 export component ToolsDialog {
-    in-out property <int> active-tab: 0; // 0=PAR2, 1=Repair, 2=Hash, 3=BatchConvert, 4=Recovery
+    in-out property <int> active-tab: 0; // 0=PAR2, 1=Repair, 2=Hash, 3=BatchConvert, 4=Recovery, 5=SystemIntegration, 6=Diff, 7=Grep
     in property <bool> busy: false;
 
     // Tab 0: PAR2
@@ -76,6 +76,45 @@ export component ToolsDialog {
     in property <string> recovery-result-text: "";
     in-out property <bool> recovery-reveal: false;
 
+    // Tab 5: System Integration (Windows Shell Registry)
+    in property <string> shell-current-exe: "";
+    in property <string> shell-current-flavor: "";
+    in property <string> shell-config-mode: "";
+    in property <bool> shell-registered: false;
+    in property <string> shell-registered-exe: "";
+    in property <string> shell-registered-flavor: "";
+    in property <bool> shell-registered-exe-exists: false;
+    in property <string> shell-dll-path: "";
+    in property <bool> shell-dll-exists: false;
+    in property <bool> shell-associations-registered: false;
+    in property <bool> shell-thumbnails-registered: false;
+    in property <string> shell-thumb-dll-path: "";
+    in property <bool> shell-thumb-dll-exists: false;
+    in property <bool> shell-hklm-conflict: false;
+    in-out property <int> shell-menu-style-idx: 0; // 0 = cascaded (7-Zip submenu), 1 = flat
+    in-out property <bool> shell-include-associations: true;
+    in-out property <bool> shell-include-thumbnails: false;
+    in-out property <bool> shell-force-debug: false;
+    in-out property <bool> shell-is-debug-build: false;
+    in-out property <string> shell-status-message: "";
+
+    // Tab 6: Archive Diff
+    in-out property <string> diff-left-path: "";
+    in-out property <string> diff-right-path: "";
+    in-out property <bool> diff-ignore-timestamps: false;
+    in property <string> diff-summary: "";
+    in property <string> diff-log: "";
+    in property <bool> diff-has-changes: false;
+
+    // Tab 7: Archive Grep
+    in-out property <string> grep-archive-path: "";
+    in-out property <string> grep-pattern: "";
+    in-out property <int> grep-mode: 0; // 0=Literal, 1=Regex, 2=Glob
+    in-out property <bool> grep-case-sensitive: false;
+    in property <bool> grep-running: false;
+    in property <string> grep-summary: "";
+    in property <string> grep-log: "";
+
     callback close();
     callback par2-pick-input();
     callback par2-create();
@@ -99,17 +138,31 @@ export component ToolsDialog {
     callback recovery-start();
     callback recovery-cancel();
     callback recovery-toggle-reveal();
+    callback shell-refresh-status();
+    callback shell-register-clicked();
+    callback shell-unregister-clicked();
+    callback shell-register-assoc-clicked();
+    callback shell-unregister-assoc-clicked();
+    callback shell-register-thumbs-clicked();
+    callback shell-unregister-thumbs-clicked();
+    callback diff-pick-left();
+    callback diff-pick-right();
+    callback diff-run();
+    callback diff-extract-changed();
+    callback grep-pick-archive();
+    callback grep-start();
+    callback grep-cancel();
 
     width: 100%;
     height: 100%;
 
     if root.visible : ModalShell {
         title: "工具箱";
-        max-modal-width: 800px;
+        max-modal-width: 860px;
         max-modal-height: 640px;
         close => { root.close(); }
 
-        // 5-Tab Bar
+        // 8-Tab Bar
         Rectangle {
             height: 36px;
             background: Theme.bg;
@@ -121,11 +174,14 @@ export component ToolsDialog {
                 padding-bottom: 4px;
                 spacing: 4px;
 
-                SegmentBtn { horizontal-stretch: 1; text: "PAR2"; active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
-                SegmentBtn { horizontal-stretch: 1; text: "损坏修复"; active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
-                SegmentBtn { horizontal-stretch: 1; text: "哈希校验"; active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
-                SegmentBtn { horizontal-stretch: 1; text: "批量转换"; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
-                SegmentBtn { horizontal-stretch: 1; text: "密码恢复"; active: root.active-tab == 4; clicked => { root.active-tab = 4; } }
+                SegmentBtn { compact: true; horizontal-stretch: 1; text: "PAR2"; active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
+                SegmentBtn { compact: true; horizontal-stretch: 1; text: "损坏修复"; active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
+                SegmentBtn { compact: true; horizontal-stretch: 1; text: "哈希校验"; active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
+                SegmentBtn { compact: true; horizontal-stretch: 1; text: "批量转换"; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
+                SegmentBtn { compact: true; horizontal-stretch: 1; text: "密码恢复"; active: root.active-tab == 4; clicked => { root.active-tab = 4; } }
+                SegmentBtn { compact: true; horizontal-stretch: 1; text: "系统集成"; active: root.active-tab == 5; clicked => { root.active-tab = 5; root.shell-refresh-status(); } }
+                SegmentBtn { compact: true; horizontal-stretch: 1; text: "归档对比"; active: root.active-tab == 6; clicked => { root.active-tab = 6; } }
+                SegmentBtn { compact: true; horizontal-stretch: 1; text: "包内搜索"; active: root.active-tab == 7; clicked => { root.active-tab = 7; } }
             }
         }
 
@@ -141,6 +197,7 @@ export component ToolsDialog {
                 text: "PAR2 2.0 Reed-Solomon GF(2^16) (创建选源文件，校验/修复选 .par2 索引)";
                 color: Theme.text-muted;
                 font-size: Theme.font-xs;
+                wrap: TextWrap.word-wrap;
             }
 
             HorizontalLayout {
@@ -202,6 +259,7 @@ export component ToolsDialog {
                 text: "ZIP 流式扫描重组中央目录 (原文件只读) / 7z 头尾结构完整性诊断";
                 color: Theme.text-muted;
                 font-size: Theme.font-xs;
+                wrap: TextWrap.word-wrap;
             }
 
             HorizontalLayout {
@@ -257,7 +315,6 @@ export component ToolsDialog {
 
             HorizontalLayout {
                 spacing: 8px;
-                alignment: space-between;
 
                 HorizontalLayout {
                     spacing: 6px;
@@ -266,9 +323,11 @@ export component ToolsDialog {
                 }
 
                 if root.hash-status != "" : Text {
+                    horizontal-stretch: 1;
                     text: root.hash-status;
                     color: Theme.accent;
                     font-size: Theme.font-xs;
+                    horizontal-alignment: right;
                     vertical-alignment: center;
                     overflow: TextOverflow.elide;
                 }
@@ -304,12 +363,14 @@ export component ToolsDialog {
 
                     if root.hash-rows.length == 0 : VerticalLayout {
                         vertical-stretch: 1;
+                        padding: 12px;
                         alignment: center;
                         Text {
                             text: "单遍 64 KiB 流式计算 CRC32/CRC64/MD5/SHA1/SHA256/SHA512/BLAKE2b/BLAKE3";
                             color: Theme.text-muted;
                             font-size: Theme.font-xs;
                             horizontal-alignment: center;
+                            wrap: TextWrap.word-wrap;
                         }
                     }
 
@@ -374,6 +435,7 @@ export component ToolsDialog {
                 Text { text: "源归档"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
                 Rectangle {
                     horizontal-stretch: 1;
+                    min-width: 0px;
                     min-height: 28px;
                     background: Theme.input;
                     border-width: 1px;
@@ -383,6 +445,7 @@ export component ToolsDialog {
                         padding-left: 8px;
                         padding-right: 8px;
                         Text {
+                            horizontal-stretch: 1;
                             text: root.convert-inputs-summary == "" ? "未选择源归档" : root.convert-inputs-summary;
                             color: root.convert-inputs-summary == "" ? Theme.text-muted : Theme.text;
                             font-family: Theme.mono;
@@ -469,6 +532,7 @@ export component ToolsDialog {
             VerticalLayout {
                 padding: 12px;
                 spacing: 8px;
+                alignment: start;
 
                 HorizontalLayout {
                     spacing: 6px;
@@ -490,6 +554,7 @@ export component ToolsDialog {
                         color: Theme.text-muted;
                         font-family: Theme.mono;
                         font-size: Theme.font-xs;
+                        wrap: TextWrap.word-wrap;
                     }
                     LineEdit {
                         placeholder-text: "例: ab?d?d 或 work?u?d?d?d";
@@ -538,11 +603,13 @@ export component ToolsDialog {
                     alignment: space-between;
 
                     Text {
+                        horizontal-stretch: 1;
                         text: "速率: " + root.recovery-rate-text + "   |   尝试: " + root.recovery-attempts-text;
                         color: Theme.text;
                         font-family: Theme.mono;
                         font-size: Theme.font-xs;
                         vertical-alignment: center;
+                        overflow: TextOverflow.elide;
                     }
 
                     Text {
@@ -581,13 +648,15 @@ export component ToolsDialog {
                         spacing: 6px;
 
                         HorizontalLayout {
-                            alignment: space-between;
+                            spacing: 8px;
                             Text {
+                                horizontal-stretch: 1;
                                 text: "已恢复密码 (默认掩码，仅驻留内存)";
                                 color: Theme.success;
                                 font-size: Theme.font-xs;
                                 font-weight: 600;
                                 vertical-alignment: center;
+                                overflow: TextOverflow.elide;
                             }
                             Button {
                                 text: root.recovery-reveal ? "隐藏" : "显示明文";
@@ -602,6 +671,570 @@ export component ToolsDialog {
                         }
                     }
                 }
+            }
+        }
+
+        // Tab 5: System Integration (Windows Shell Registry & File Associations)
+        if root.active-tab == 5 : ScrollView {
+            vertical-stretch: 1;
+            horizontal-stretch: 1;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+                alignment: start;
+
+                // Card 1: Current Running Instance
+                Rectangle {
+                    background: Theme.panel;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius;
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 8px;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "当前运行实例";
+                                color: Theme.text;
+                                font-size: Theme.font-sm;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: TextOverflow.elide;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Tag {
+                                        text: root.shell-current-flavor == "" ? "UNKNOWN" : root.shell-current-flavor;
+                                        fg: root.shell-is-debug-build ? Theme.warning : Theme.accent;
+                                        stroke: root.shell-is-debug-build ? Theme.warning : Theme.accent;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Tag {
+                                        text: root.shell-config-mode == "" ? "STANDARD" : root.shell-config-mode;
+                                        fg: Theme.info;
+                                        stroke: Theme.info;
+                                    }
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            Text {
+                                text: "可执行文件";
+                                color: Theme.text-dim;
+                                font-size: Theme.font-xs;
+                                width: 84px;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: root.shell-current-exe == "" ? "(未获取)" : root.shell-current-exe;
+                                color: Theme.text;
+                                font-family: Theme.mono;
+                                font-size: Theme.font-xs;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                overflow: TextOverflow.elide;
+                            }
+                        }
+                    }
+                }
+
+                // Card 2: HKCU Shell Context Menu Status
+                Rectangle {
+                    background: Theme.panel;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius;
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 6px;
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 8px;
+
+                            Text {
+                                horizontal-stretch: 1;
+                                text: "HKCU 右键菜单指向状态";
+                                color: Theme.text;
+                                font-size: Theme.font-sm;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: TextOverflow.elide;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Tag {
+                                        text: root.shell-registered ? "已注册" : "未注册";
+                                        fg: root.shell-registered ? Theme.success : Theme.text-muted;
+                                        stroke: root.shell-registered ? Theme.success : Theme.border;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Tag {
+                                        text: root.shell-associations-registered ? "文件关联: 已注册" : "文件关联: 未注册";
+                                        fg: root.shell-associations-registered ? Theme.accent : Theme.text-muted;
+                                        stroke: root.shell-associations-registered ? Theme.accent : Theme.border;
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Tag {
+                                        text: root.shell-thumbnails-registered ? "封面缩略图: 已注册" : "封面缩略图: 未注册";
+                                        fg: root.shell-thumbnails-registered ? Theme.accent : Theme.text-muted;
+                                        stroke: root.shell-thumbnails-registered ? Theme.accent : Theme.border;
+                                    }
+                                }
+                            }
+                        }
+
+                        if root.shell-hklm-conflict : Rectangle {
+                            background: Theme.bg;
+                            border-width: 1px;
+                            border-color: Theme.warning;
+                            border-radius: Theme.radius;
+
+                            VerticalLayout {
+                                padding: 8px;
+
+                                Text {
+                                    text: "警告：检测到 HKLM 系统级旧注册表项，可能与当前 HKCU 用户级菜单同时生效导致右键双菜单。建议清理 HKLM 残留项。";
+                                    color: Theme.warning;
+                                    font-size: Theme.font-xs;
+                                    font-weight: 600;
+                                    wrap: TextWrap.word-wrap;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            Text {
+                                text: "TargetExe";
+                                color: Theme.text-dim;
+                                font-family: Theme.mono;
+                                font-size: Theme.font-xs;
+                                width: 84px;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: root.shell-registered-exe == "" ? "(未设置)" : root.shell-registered-exe;
+                                color: (!root.shell-registered-exe-exists && root.shell-registered) ? Theme.danger : Theme.text;
+                                font-family: Theme.mono;
+                                font-size: Theme.font-xs;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                overflow: TextOverflow.elide;
+                            }
+
+                            if !root.shell-registered-exe-exists && root.shell-registered : VerticalLayout {
+                                alignment: center;
+                                Tag {
+                                    text: "目标已失效";
+                                    fg: Theme.danger;
+                                    bg: Theme.danger-bg;
+                                    stroke: Theme.danger;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            Text {
+                                text: "BuildFlavor";
+                                color: Theme.text-dim;
+                                font-family: Theme.mono;
+                                font-size: Theme.font-xs;
+                                width: 84px;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: root.shell-registered-flavor == "" ? "(无)" : root.shell-registered-flavor;
+                                color: Theme.text-dim;
+                                font-family: Theme.mono;
+                                font-size: Theme.font-xs;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                overflow: TextOverflow.elide;
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            Text {
+                                text: "ShellDllPath";
+                                color: Theme.text-dim;
+                                font-family: Theme.mono;
+                                font-size: Theme.font-xs;
+                                width: 84px;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: root.shell-dll-path == "" ? "(未部署)" : root.shell-dll-path;
+                                color: (root.shell-dll-path != "" && !root.shell-dll-exists) ? Theme.warning : Theme.text-dim;
+                                font-family: Theme.mono;
+                                font-size: Theme.font-xs;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                overflow: TextOverflow.elide;
+                            }
+
+                            if root.shell-dll-path != "" : VerticalLayout {
+                                alignment: center;
+                                Tag {
+                                    text: root.shell-dll-exists ? "DLL 就绪" : "DLL 缺失";
+                                    fg: root.shell-dll-exists ? Theme.success : Theme.warning;
+                                    stroke: root.shell-dll-exists ? Theme.success : Theme.warning;
+                                }
+                            }
+                        }
+
+                        HorizontalLayout {
+                            spacing: 8px;
+
+                            Text {
+                                text: "ThumbDllPath";
+                                color: Theme.text-dim;
+                                font-family: Theme.mono;
+                                font-size: Theme.font-xs;
+                                width: 84px;
+                                vertical-alignment: center;
+                            }
+
+                            Text {
+                                text: root.shell-thumb-dll-path == "" ? "(未部署)" : root.shell-thumb-dll-path;
+                                color: (root.shell-thumb-dll-path != "" && !root.shell-thumb-dll-exists) ? Theme.warning : Theme.text-dim;
+                                font-family: Theme.mono;
+                                font-size: Theme.font-xs;
+                                horizontal-stretch: 1;
+                                vertical-alignment: center;
+                                overflow: TextOverflow.elide;
+                            }
+
+                            if root.shell-thumb-dll-path != "" : VerticalLayout {
+                                alignment: center;
+                                Tag {
+                                    text: root.shell-thumb-dll-exists ? "DLL 就绪" : "DLL 缺失";
+                                    fg: root.shell-thumb-dll-exists ? Theme.success : Theme.warning;
+                                    stroke: root.shell-thumb-dll-exists ? Theme.success : Theme.warning;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Card 3: Registration Actions
+                Rectangle {
+                    background: Theme.panel;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius;
+
+                    VerticalLayout {
+                        padding: 10px;
+                        spacing: 8px;
+
+                        HorizontalLayout {
+                            spacing: 6px;
+
+                            Text {
+                                text: "菜单风格";
+                                color: Theme.text-dim;
+                                font-size: Theme.font-xs;
+                                width: 56px;
+                                vertical-alignment: center;
+                            }
+
+                            SegmentBtn {
+                                horizontal-stretch: 1;
+                                text: "7-Zip 级联子菜单";
+                                active: root.shell-menu-style-idx == 0;
+                                clicked => { root.shell-menu-style-idx = 0; }
+                            }
+
+                            SegmentBtn {
+                                horizontal-stretch: 1;
+                                text: "平铺菜单";
+                                active: root.shell-menu-style-idx == 1;
+                                clicked => { root.shell-menu-style-idx = 1; }
+                            }
+                        }
+
+                        CheckBox {
+                            text: "同时注册文件关联（OpenWith / 默认应用）";
+                            checked <=> root.shell-include-associations;
+                        }
+
+                        CheckBox {
+                            text: "同时注册图包/漫画封面缩略图 (sealbox_thumb.dll)";
+                            checked <=> root.shell-include-thumbnails;
+                        }
+
+                        if root.shell-is-debug-build : CheckBox {
+                            text: "允许 Debug 版覆盖现有 Release 指向（谨慎）";
+                            checked <=> root.shell-force-debug;
+                        }
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+
+                            Button {
+                                text: "注册 / 更新右键菜单";
+                                primary: true;
+                                enabled: !root.busy;
+                                clicked => { root.shell-register-clicked(); }
+                            }
+
+                            Button {
+                                text: "彻底反注册";
+                                enabled: !root.busy;
+                                clicked => { root.shell-unregister-clicked(); }
+                            }
+
+                            Button {
+                                text: "刷新状态";
+                                enabled: !root.busy;
+                                clicked => { root.shell-refresh-status(); }
+                            }
+                        }
+
+                        Divider {}
+
+                        HorizontalLayout {
+                            spacing: 6px;
+                            alignment: start;
+
+                            FlatBtn {
+                                compact: true;
+                                text: "仅注册文件关联";
+                                enabled: !root.busy;
+                                clicked => { root.shell-register-assoc-clicked(); }
+                            }
+
+                            FlatBtn {
+                                compact: true;
+                                danger: true;
+                                text: "清理文件关联";
+                                enabled: !root.busy;
+                                clicked => { root.shell-unregister-assoc-clicked(); }
+                            }
+
+                            FlatBtn {
+                                compact: true;
+                                text: "注册封面缩略图";
+                                enabled: !root.busy;
+                                clicked => { root.shell-register-thumbs-clicked(); }
+                            }
+
+                            FlatBtn {
+                                compact: true;
+                                danger: true;
+                                text: "清理封面缩略图";
+                                enabled: !root.busy;
+                                clicked => { root.shell-unregister-thumbs-clicked(); }
+                            }
+                        }
+                    }
+                }
+
+                // Result Log Banner
+                if root.shell-status-message != "" : Rectangle {
+                    background: Theme.bg;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius;
+
+                    VerticalLayout {
+                        padding: 8px;
+
+                        Text {
+                            text: root.shell-status-message;
+                            color: Theme.text;
+                            font-family: Theme.mono;
+                            font-size: Theme.font-xs;
+                            wrap: TextWrap.word-wrap;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Tab 6: Archive Diff (Zero-Extraction Metadata Comparison & Changed-Only Extract)
+        if root.active-tab == 6 : VerticalLayout {
+            vertical-stretch: 1;
+            padding: 12px;
+            spacing: 8px;
+
+            Text {
+                text: "零落盘元数据归档对比 (+ 新增 / - 移除 / ~ 修改 / T 仅时间戳变更)，支持仅提取变更文件";
+                color: Theme.text-muted;
+                font-size: Theme.font-xs;
+                wrap: TextWrap.word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: "基准归档"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
+                LineEdit { horizontal-stretch: 1; placeholder-text: "左侧（旧版本）归档路径"; text <=> root.diff-left-path; }
+                Button { text: "浏览..."; clicked => { root.diff-pick-left(); } }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: "目标归档"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
+                LineEdit { horizontal-stretch: 1; placeholder-text: "右侧（新版本）归档路径"; text <=> root.diff-right-path; }
+                Button { text: "浏览..."; clicked => { root.diff-pick-right(); } }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    CheckBox {
+                        text: "忽略时间戳";
+                        checked <=> root.diff-ignore-timestamps;
+                    }
+                    Button {
+                        text: "开始对比";
+                        primary: true;
+                        enabled: !root.busy;
+                        clicked => { root.diff-run(); }
+                    }
+                    Button {
+                        text: "仅解压变更文件...";
+                        enabled: !root.busy && root.diff-has-changes;
+                        clicked => { root.diff-extract-changed(); }
+                    }
+                }
+            }
+
+            if root.diff-summary != "" : Text {
+                text: root.diff-summary;
+                color: Theme.accent;
+                font-family: Theme.mono;
+                font-size: Theme.font-xs;
+                wrap: TextWrap.word-wrap;
+            }
+
+            TextEdit {
+                vertical-stretch: 1;
+                read-only: true;
+                font-family: Theme.mono;
+                font-size: Theme.font-xs;
+                wrap: TextWrap.word-wrap;
+                text: root.diff-log == "" ? "请选择基准归档与目标归档后点击“开始对比”..." : root.diff-log;
+            }
+        }
+
+        // Tab 7: Archive Grep (Bounded In-Memory Full-Text & Pattern Search)
+        if root.active-tab == 7 : VerticalLayout {
+            vertical-stretch: 1;
+            padding: 12px;
+            spacing: 8px;
+
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: "目标归档"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
+                LineEdit { horizontal-stretch: 1; placeholder-text: "待搜索的归档路径 (ZIP / 7z / TAR / RAR)"; text <=> root.grep-archive-path; }
+                Button { text: "浏览..."; clicked => { root.grep-pick-archive(); } }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+                Text { text: "搜索模式"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
+                LineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: root.grep-mode == 0 ? "输入字面关键字..." : (root.grep-mode == 1 ? "输入正则表达式 (Thompson NFA 线性安全)..." : "输入通配符模式 (* / ? / [a-z])...");
+                    text <=> root.grep-pattern;
+                    accepted(_) => {
+                        if (!root.grep-running && !root.busy) {
+                            root.grep-start();
+                        }
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: space-between;
+
+                HorizontalLayout {
+                    spacing: 4px;
+                    SegmentBtn { compact: true; text: "字面量"; active: root.grep-mode == 0; clicked => { root.grep-mode = 0; } }
+                    SegmentBtn { compact: true; text: "正则"; active: root.grep-mode == 1; clicked => { root.grep-mode = 1; } }
+                    SegmentBtn { compact: true; text: "通配符"; active: root.grep-mode == 2; clicked => { root.grep-mode = 2; } }
+                    CheckBox {
+                        text: "区分大小写";
+                        checked <=> root.grep-case-sensitive;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    Button {
+                        text: "开始搜索";
+                        primary: true;
+                        enabled: !root.grep-running && !root.busy;
+                        clicked => { root.grep-start(); }
+                    }
+                    Button {
+                        text: "停止";
+                        enabled: root.grep-running;
+                        clicked => { root.grep-cancel(); }
+                    }
+                }
+            }
+
+            if root.grep-summary != "" : Text {
+                text: root.grep-summary;
+                color: Theme.accent;
+                font-family: Theme.mono;
+                font-size: Theme.font-xs;
+                wrap: TextWrap.word-wrap;
+            }
+
+            TextEdit {
+                vertical-stretch: 1;
+                read-only: true;
+                font-family: Theme.mono;
+                font-size: Theme.font-xs;
+                wrap: TextWrap.word-wrap;
+                text: root.grep-log == "" ? "内存流式包内全文搜索（零临时文件，自动跳过二进制与超大条目）..." : root.grep-log;
             }
         }
     }

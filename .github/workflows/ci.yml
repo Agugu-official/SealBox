@@ -37,8 +37,15 @@ jobs:
       - name: Check sealbox-core FOSS flavor
         run: cargo check -p sealbox-core --features foss
 
+      - name: Check sealbox-ffi FOSS flavor
+        run: cargo check -p sealbox-ffi --features foss
+
       - name: Check sealbox-cli build
         run: cargo check -p sealbox-cli --release
+
+      - name: Validate build-7z.sh syntax
+        if: matrix.os == 'ubuntu-latest'
+        run: bash -n scripts/build-7z.sh
 
   cpp-engine-check:
     name: C++ Engine (${{ matrix.os }})
@@ -61,3 +68,97 @@ jobs:
 
       - name: Build C++ static library (FOSS / UnRAR disabled)
         run: cmake --build build/engine-foss --config Release
+
+  windows-shell-check:
+    name: Windows Shell Extension (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Configure Windows shell CMake
+        run: cmake -S platform/windows-shell -B build/windows-shell
+
+      - name: Build Windows shell extension (Release)
+        run: cmake --build build/windows-shell --config Release
+
+      - name: Run Windows shell CTest
+        run: ctest --test-dir build/windows-shell -C Release --output-on-failure
+
+      - name: Verify shell & thumbnail DLL size budgets (< 100 KB each)
+        shell: pwsh
+        run: |
+          foreach ($name in @("sealbox_shell.dll", "sealbox_thumb.dll")) {
+            $dll = "build/windows-shell/Release/$name"
+            if (-not (Test-Path -LiteralPath $dll)) {
+              Write-Error "Missing expected artifact: $dll"
+              exit 1
+            }
+            $size = (Get-Item -LiteralPath $dll).Length
+            Write-Host "$name size: $size bytes (budget: < 102400 bytes)"
+            if ($size -ge 102400) {
+              Write-Error "$name exceeds 100 KB budget ($size >= 102400 bytes)"
+              exit 1
+            }
+          }
+
+  windows-desktop-check:
+    name: Desktop UI (windows-latest)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Clippy lint check (sealbox-desktop)
+        run: cargo clippy -p sealbox-desktop --all-targets -- -D warnings
+
+      - name: Test sealbox-desktop
+        run: cargo test -p sealbox-desktop
+
+  unix-desktop-check:
+    name: Desktop UI (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Linux desktop GUI/Slint build dependencies
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config \
+            libfontconfig1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libgl1-mesa-dev \
+            libegl1-mesa-dev \
+            libgtk-3-dev \
+            libseat-dev \
+            libinput-dev \
+            libgbm-dev \
+            libudev-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Check sealbox-desktop build
+        run: cargo check -p sealbox-desktop

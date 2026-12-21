@@ -16,6 +16,7 @@ export component PasswordPromptDialog {
 
     callback pick-keyfile();
     callback try-vault();
+    callback try-clipboard();
     callback confirm();
     callback cancel();
 
@@ -24,8 +25,8 @@ export component PasswordPromptDialog {
 
     if root.visible : ModalShell {
         title: root.archive-title == "" ? "需要归档密码" : "密码: " + root.archive-title;
-        max-modal-width: 460px;
-        max-modal-height: 290px;
+        max-modal-width: 500px;
+        max-modal-height: 300px;
         close => { root.cancel(); }
 
         ScrollView {
@@ -38,7 +39,7 @@ export component PasswordPromptDialog {
 
                 HorizontalLayout {
                     spacing: 6px;
-                    Text { text: "密码"; color: Theme.text-dim; font-size: Theme.font-xs; width: 48px; vertical-alignment: center; }
+                    Text { text: "密码"; color: Theme.text-dim; font-size: Theme.font-xs; width: 52px; vertical-alignment: center; }
                     LineEdit {
                         horizontal-stretch: 1;
                         placeholder-text: "输入归档密码...";
@@ -50,7 +51,7 @@ export component PasswordPromptDialog {
 
                 HorizontalLayout {
                     spacing: 6px;
-                    Text { text: "2FA 密钥"; color: Theme.text-dim; font-size: Theme.font-xs; width: 48px; vertical-alignment: center; }
+                    Text { text: "2FA 密钥"; color: Theme.text-dim; font-size: Theme.font-xs; width: 52px; vertical-alignment: center; }
                     LineEdit {
                         horizontal-stretch: 1;
                         placeholder-text: "可选双因素密钥文件...";
@@ -75,17 +76,27 @@ export component PasswordPromptDialog {
             background: Theme.panel;
 
             HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
+                padding-left: 12px;
+                padding-right: 12px;
                 spacing: 6px;
                 alignment: space-between;
 
-                VerticalLayout {
-                    alignment: center;
-                    Button {
-                        text: "尝试密码本";
-                        enabled: root.vault-available;
-                        clicked => { root.try-vault(); }
+                HorizontalLayout {
+                    spacing: 6px;
+                    VerticalLayout {
+                        alignment: center;
+                        Button {
+                            text: "尝试密码本";
+                            enabled: root.vault-available;
+                            clicked => { root.try-vault(); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Button {
+                            text: "尝试剪贴板密码";
+                            clicked => { root.try-clipboard(); }
+                        }
                     }
                 }
 
@@ -183,7 +194,7 @@ export component ExtractDialog {
                     Text { text: "冲突策略"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
                     ComboBox {
                         horizontal-stretch: 1;
-                        model: ["覆盖", "跳过已存在", "自动重命名"];
+                        model: ["覆盖", "跳过已存在", "自动重命名", "覆盖较旧文件"];
                         current-index <=> root.conflict-policy-idx;
                     }
                 }
@@ -213,6 +224,7 @@ export component ExtractDialog {
                     color: Theme.text-muted;
                     font-size: Theme.font-xs;
                     vertical-alignment: center;
+                    horizontal-stretch: 1;
                     overflow: TextOverflow.elide;
                 }
 
@@ -248,52 +260,57 @@ export component RenameDialog {
         max-modal-height: 240px;
         close => { root.cancel(); }
 
-        VerticalLayout {
+        ScrollView {
             vertical-stretch: 1;
-            padding: 12px;
-            spacing: 8px;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
 
-            HorizontalLayout {
-                spacing: 6px;
-                Text { text: "当前"; color: Theme.text-dim; font-size: Theme.font-xs; width: 42px; vertical-alignment: center; }
-                Rectangle {
-                    horizontal-stretch: 1;
-                    height: 26px;
-                    background: Theme.input;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    border-radius: Theme.radius;
-                    HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
-                        Text {
-                            text: root.current-path;
-                            color: Theme.text-muted;
-                            font-family: Theme.mono;
-                            font-size: Theme.font-xs;
-                            vertical-alignment: center;
-                            overflow: TextOverflow.elide;
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text { text: "当前"; color: Theme.text-dim; font-size: Theme.font-xs; width: 42px; vertical-alignment: center; }
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 26px;
+                        background: Theme.input;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        border-radius: Theme.radius;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            Text {
+                                text: root.current-path;
+                                color: Theme.text-muted;
+                                font-family: Theme.mono;
+                                font-size: Theme.font-xs;
+                                vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: TextOverflow.elide;
+                            }
                         }
                     }
                 }
-            }
 
-            HorizontalLayout {
-                spacing: 6px;
-                Text { text: "新路径"; color: Theme.text-dim; font-size: Theme.font-xs; width: 42px; vertical-alignment: center; }
-                LineEdit {
-                    horizontal-stretch: 1;
-                    placeholder-text: "归档内相对路径 (/ 分隔)...";
-                    text <=> root.new-path;
-                    accepted(_) => { root.confirm(); }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text { text: "新路径"; color: Theme.text-dim; font-size: Theme.font-xs; width: 42px; vertical-alignment: center; }
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        placeholder-text: "归档内相对路径 (/ 分隔)...";
+                        text <=> root.new-path;
+                        accepted(_) => { root.confirm(); }
+                    }
                 }
-            }
 
-            if root.error-message != "" : Text {
-                text: root.error-message;
-                color: Theme.danger;
-                font-size: Theme.font-xs;
-                wrap: TextWrap.word-wrap;
+                if root.error-message != "" : Text {
+                    text: root.error-message;
+                    color: Theme.danger;
+                    font-size: Theme.font-xs;
+                    wrap: TextWrap.word-wrap;
+                }
             }
         }
 
@@ -359,6 +376,193 @@ export component SavePasswordBanner {
 
             VerticalLayout { alignment: center; Button { text: "保存"; primary: true; clicked => { root.save(); } } }
             VerticalLayout { alignment: center; Button { text: "忽略"; clicked => { root.dismiss(); } } }
+        }
+    }
+}
+
+// ============================================================================
+// 5. Application Settings Dialog (Non-Secret Preferences Only)
+// ============================================================================
+export component SettingsDialog {
+    in-out property <int> conflict-policy-idx: 0;
+    in-out property <bool> smart-extract: true;
+    in-out property <bool> strip-redundant-dir: false;
+    in-out property <bool> open-folder-after: true;
+    in-out property <int> vault-auto-lock-preset-idx: 2;
+    in-out property <string> vault-auto-lock-minutes-text: "15";
+    in property <string> error-message: "";
+
+    callback save();
+    callback cancel();
+
+    width: 100%;
+    height: 100%;
+
+    if root.visible : ModalShell {
+        title: "偏好设置";
+        max-modal-width: 520px;
+        max-modal-height: 390px;
+        close => { root.cancel(); }
+
+        ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+
+            VerticalLayout {
+                padding: 12px;
+                spacing: 10px;
+
+                Text {
+                    text: "密码本安全";
+                    color: Theme.text;
+                    font-size: Theme.font-xs;
+                    font-weight: 600;
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "空闲锁定";
+                        color: Theme.text-dim;
+                        font-size: Theme.font-xs;
+                        width: 56px;
+                        vertical-alignment: center;
+                    }
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        model: ["关闭 (0 分钟)", "5 分钟", "15 分钟 (默认)", "30 分钟", "60 分钟", "自定义分钟"];
+                        current-index <=> root.vault-auto-lock-preset-idx;
+                        selected(_) => {
+                            if (root.vault-auto-lock-preset-idx == 0) {
+                                root.vault-auto-lock-minutes-text = "0";
+                            } else if (root.vault-auto-lock-preset-idx == 1) {
+                                root.vault-auto-lock-minutes-text = "5";
+                            } else if (root.vault-auto-lock-preset-idx == 2) {
+                                root.vault-auto-lock-minutes-text = "15";
+                            } else if (root.vault-auto-lock-preset-idx == 3) {
+                                root.vault-auto-lock-minutes-text = "30";
+                            } else if (root.vault-auto-lock-preset-idx == 4) {
+                                root.vault-auto-lock-minutes-text = "60";
+                            }
+                        }
+                    }
+                    LineEdit {
+                        width: 76px;
+                        placeholder-text: "0-1440";
+                        text <=> root.vault-auto-lock-minutes-text;
+                        edited(val) => {
+                            if (val == "0") {
+                                root.vault-auto-lock-preset-idx = 0;
+                            } else if (val == "5") {
+                                root.vault-auto-lock-preset-idx = 1;
+                            } else if (val == "15") {
+                                root.vault-auto-lock-preset-idx = 2;
+                            } else if (val == "30") {
+                                root.vault-auto-lock-preset-idx = 3;
+                            } else if (val == "60") {
+                                root.vault-auto-lock-preset-idx = 4;
+                            } else {
+                                root.vault-auto-lock-preset-idx = 5;
+                            }
+                        }
+                        accepted(_) => { root.save(); }
+                    }
+                    Text {
+                        text: "分钟";
+                        color: Theme.text-muted;
+                        font-size: Theme.font-xs;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Text {
+                    text: "空闲超过设定时间后自动锁定已解锁密码本并清零内存密钥（0 表示关闭，上限 1440 分钟）。";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-xs;
+                    wrap: TextWrap.word-wrap;
+                }
+
+                Divider {}
+
+                Text {
+                    text: "默认解压行为";
+                    color: Theme.text;
+                    font-size: Theme.font-xs;
+                    font-weight: 600;
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    Text {
+                        text: "冲突策略";
+                        color: Theme.text-dim;
+                        font-size: Theme.font-xs;
+                        width: 56px;
+                        vertical-alignment: center;
+                    }
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        model: ["覆盖", "跳过已存在", "自动重命名", "覆盖较旧文件"];
+                        current-index <=> root.conflict-policy-idx;
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+                    CheckBox {
+                        text: "默认启用智能解压 (多顶层项自动建文件夹，单项直接展开)";
+                        checked <=> root.smart-extract;
+                    }
+                    HorizontalLayout {
+                        padding-left: 20px;
+                        CheckBox {
+                            text: "剥离冗余同名顶层目录";
+                            enabled: root.smart-extract;
+                            checked <=> root.strip-redundant-dir;
+                        }
+                    }
+                    CheckBox {
+                        text: "解压完成后自动打开输出目录";
+                        checked <=> root.open-folder-after;
+                    }
+                }
+
+                if root.error-message != "" : Text {
+                    text: root.error-message;
+                    color: Theme.danger;
+                    font-size: Theme.font-xs;
+                    wrap: TextWrap.word-wrap;
+                }
+            }
+        }
+
+        Divider {}
+
+        Rectangle {
+            height: 44px;
+            background: Theme.panel;
+
+            HorizontalLayout {
+                padding-left: 12px;
+                padding-right: 12px;
+                spacing: 8px;
+                alignment: space-between;
+
+                Text {
+                    text: "settings.json 仅保存非敏感偏好，不存储任何密码";
+                    color: Theme.text-muted;
+                    font-size: Theme.font-xs;
+                    vertical-alignment: center;
+                    horizontal-stretch: 1;
+                    overflow: TextOverflow.elide;
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    VerticalLayout { alignment: center; Button { text: "取消"; clicked => { root.cancel(); } } }
+                    VerticalLayout { alignment: center; Button { text: "保存设置"; primary: true; clicked => { root.save(); } } }
+                }
+            }
         }
     }
 }

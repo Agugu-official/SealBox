@@ -5,7 +5,7 @@ import { Theme } from "./theme.slint";
 
 export component Divider inherits Rectangle {
     in property <bool> vertical: false;
-    in property <color> line-color: Theme.border;
+    in property <color> line-color: Theme.border-subtle;
 
     min-width: vertical ? 1px : 0px;
     min-height: vertical ? 0px : 1px;
@@ -41,9 +41,82 @@ export component Tag inherits Rectangle {
             font-family: Theme.mono;
             font-size: 10.5px;
             font-weight: 600;
+            letter-spacing: 0.4px;
             vertical-alignment: center;
         }
     }
+}
+
+export component Kbd inherits Rectangle {
+    in property <string> text: "";
+
+    height: 19px;
+    border-radius: Theme.radius;
+    border-width: 1px;
+    border-color: Theme.border;
+    background: Theme.panel;
+    clip: true;
+
+    Rectangle {
+        x: 1px;
+        y: 0px;
+        width: parent.width - 2px;
+        height: 1px;
+        background: Theme.specular;
+    }
+
+    Rectangle {
+        x: 0px;
+        y: parent.height - 1px;
+        width: parent.width;
+        height: 1px;
+        background: Theme.kbd-lip;
+    }
+
+    HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 5px;
+        alignment: center;
+
+        Text {
+            text: root.text;
+            color: Theme.text;
+            font-family: Theme.mono;
+            font-size: 10.5px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component StatusDot inherits Rectangle {
+    in property <color> dot-color: Theme.success;
+
+    width: 6px;
+    height: 6px;
+    border-radius: 3px;
+    background: root.dot-color;
+}
+
+export component CornerFrame inherits Rectangle {
+    in property <color> stroke: Theme.border-strong;
+    in property <length> arm: 10px;
+    in property <length> thickness: 1.5px;
+
+    background: transparent;
+
+    // Top-left
+    Rectangle { x: 0px; y: 0px; width: root.arm; height: root.thickness; background: root.stroke; }
+    Rectangle { x: 0px; y: 0px; width: root.thickness; height: root.arm; background: root.stroke; }
+    // Top-right
+    Rectangle { x: parent.width - root.arm; y: 0px; width: root.arm; height: root.thickness; background: root.stroke; }
+    Rectangle { x: parent.width - root.thickness; y: 0px; width: root.thickness; height: root.arm; background: root.stroke; }
+    // Bottom-left
+    Rectangle { x: 0px; y: parent.height - root.thickness; width: root.arm; height: root.thickness; background: root.stroke; }
+    Rectangle { x: 0px; y: parent.height - root.arm; width: root.thickness; height: root.arm; background: root.stroke; }
+    // Bottom-right
+    Rectangle { x: parent.width - root.arm; y: parent.height - root.thickness; width: root.arm; height: root.thickness; background: root.stroke; }
+    Rectangle { x: parent.width - root.thickness; y: parent.height - root.arm; width: root.thickness; height: root.arm; background: root.stroke; }
 }
 
 export component FlatBtn inherits Rectangle {
@@ -59,16 +132,25 @@ export component FlatBtn inherits Rectangle {
     height: compact ? 22px : 24px;
     border-radius: Theme.radius;
     border-width: 1px;
+    clip: true;
     background: !enabled ? transparent
-        : primary ? (ta.pressed ? Theme.accent-hover : ta.has-hover ? Theme.accent-hover : Theme.accent)
+        : primary ? ((ta.pressed || ta.has-hover) ? Theme.accent-hover : @linear-gradient(180deg, Theme.accent-top 0%, Theme.accent-bottom 100%))
         : danger ? (ta.pressed ? Theme.danger : ta.has-hover ? Theme.danger-bg : transparent)
         : active ? Theme.accent-bg
         : (ta.pressed ? Theme.active : ta.has-hover ? Theme.hover : transparent);
     border-color: !enabled ? transparent
-        : primary ? Theme.accent
+        : primary ? (ta.has-hover || ta.pressed ? Theme.accent-hover : Theme.accent)
         : danger ? (ta.has-hover || ta.pressed ? Theme.danger : transparent)
         : active ? Theme.accent
         : (ta.has-hover || ta.pressed ? Theme.border-strong : transparent);
+
+    if root.primary && root.enabled : Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: 1px;
+        background: Theme.specular;
+    }
 
     ta := TouchArea {
         enabled: root.enabled;
@@ -105,8 +187,18 @@ export component SegmentBtn inherits Rectangle {
     height: compact ? 24px : 28px;
     border-radius: Theme.radius;
     border-width: 1px;
-    background: active ? Theme.accent : (ta.has-hover ? Theme.hover : Theme.bg);
-    border-color: active ? Theme.accent : Theme.border;
+    clip: true;
+    background: active ? @linear-gradient(180deg, Theme.accent-top 0%, Theme.accent-bottom 100%)
+        : (ta.has-hover ? Theme.hover : Theme.bg);
+    border-color: active ? Theme.accent : (ta.has-hover ? Theme.border-strong : Theme.border);
+
+    if root.active : Rectangle {
+        x: 1px;
+        y: 1px;
+        width: parent.width - 2px;
+        height: 1px;
+        background: Theme.specular;
+    }
 
     ta := TouchArea {
         mouse-cursor: MouseCursor.pointer;
@@ -203,7 +295,15 @@ export component ModalShell inherits Rectangle {
                     // Compact header
                     Rectangle {
                         height: 36px;
-                        background: Theme.panel;
+                        background: @linear-gradient(180deg, Theme.panel 0%, Theme.surface 100%);
+
+                        Rectangle {
+                            x: 0px;
+                            y: 0px;
+                            width: parent.width;
+                            height: 1px;
+                            background: Theme.specular;
+                        }
 
                         HorizontalLayout {
                             padding-left: 12px;

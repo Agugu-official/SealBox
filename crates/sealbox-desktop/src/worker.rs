@@ -46,7 +46,10 @@ use sealbox_core::preview::{
     decode_image_from_bytes, decode_thumbnail_from_bytes, preview_hex_from_bytes,
     preview_text_from_bytes,
 };
-use sealbox_core::prober::{ProbeCandidate, pick_fastest_probe_entry, probe_passwords_parallel};
+use sealbox_core::prober::{
+    CandidateSource, ProbeCandidate, append_ephemeral_hints, pick_fastest_probe_entry,
+    probe_passwords_parallel,
+};
 use sealbox_core::recovery::{
     RecoveryConfig, RecoveryOutcome, RecoveryProgress, run_password_recovery,
 };
@@ -61,6 +64,9 @@ use sealbox_core::smart_extract::{SmartExtractMode, SmartExtractPolicy, plan_sma
 use sealbox_core::sync::{LocalFolderSyncTransport, MergeStats, sync_vault_with_transport};
 use sealbox_core::task::{BatchConvertReport, batch_convert_archives};
 use sealbox_core::vault::SqlitePasswordVault;
+use sealbox_core::vault_import::{
+    VaultImportFormat, VaultImportReport, import_passwords_from_file,
+};
 use sealbox_core::{Result, SealBoxError};
 
 /// Maximum uncompressed size (256 MiB) allowed for transparent double-layer `.tar.*` unwrapping
@@ -353,6 +359,29 @@ pub struct VaultSaveDiscoveredRequest {
 pub struct VaultSaveDiscoveredResult {
     pub record_id: i64,
     pub inserted: bool,
+    pub records: Vec<PasswordRecord>,
+}
+
+/// Parameters for rotating an unlocked vault's master password off the UI thread.
+#[derive(Debug, Clone)]
+pub struct VaultChangeMasterRequest {
+    pub current_master: SecretPassword,
+    pub new_master: SecretPassword,
+}
+
+/// Parameters for batch-importing passwords from a file into an unlocked vault off the UI thread.
+#[derive(Debug, Clone)]
+pub struct VaultImportRequest {
+    pub file_path: PathBuf,
+    pub format: VaultImportFormat,
+    pub default_tag: Option<String>,
+}
+
+/// Aggregate import counts (zero secrets) and refreshed metadata list returned by
+/// [`vault_import_job`].
+#[derive(Debug, Clone)]
+pub struct VaultImportResult {
+    pub report: VaultImportReport,
     pub records: Vec<PasswordRecord>,
 }
 
@@ -716,6 +745,47 @@ where
     );
 }
 
+/// Atomically rotates an unlocked vault's master password off the UI thread (Argon2id + full
+/// AES-256-GCM re-encryption inside a single SQLite transaction).
+pub fn vault_change_master_job<F>(
+    vault: Arc<SqlitePasswordVault>,
+    req: VaultChangeMasterRequest,
+    on_complete: F,
+) where
+    F: FnOnce(Result<()>) + Send + 'static,
+{
+    spawn_worker(
+        "sealbox-vault-rekey",
+        move || vault.change_master_password(&req.current_master, &req.new_master),
+        on_complete,
+    );
+}
+
+/// Batch-imports passwords from a `.txt`, `.csv`, or `.json` file into an unlocked vault off the
+/// UI thread and returns only aggregate counts (zero secrets) plus the refreshed metadata list.
+pub fn vault_import_job<F>(
+    vault: Arc<SqlitePasswordVault>,
+    req: VaultImportRequest,
+    on_complete: F,
+) where
+    F: FnOnce(Result<VaultImportResult>) + Send + 'static,
+{
+    spawn_worker(
+        "sealbox-vault-import",
+        move || {
+            let report = import_passwords_from_file(
+                &vault,
+                &req.file_path,
+                req.format,
+                req.default_tag.as_deref(),
+            )?;
+            let records = vault.list_records()?;
+            Ok(VaultImportResult { report, records })
+        },
+        on_complete,
+    );
+}
+
 /// Generates a cryptographically random 2FA keyfile on a background worker thread.
 pub fn keygen_job<F>(req: KeygenRequest, on_complete: F)
 where
@@ -853,12 +923,12 @@ fn probe_vault_for_archive(
     engine: &dyn ArchiveEngine,
     source: &ArchiveSource,
     archive_filename: &str,
-    vault: &SqlitePasswordVault,
+    vault: Option<&SqlitePasswordVault>,
     keyfile: Option<&Path>,
     target_entry_index: Option<u32>,
     requested_threads: usize,
     cancel: &CancelToken,
-) -> Result<Option<SecretPassword>> {
+) -> Result<Option<(SecretPassword, CandidateSource)>> {
     if cancel.is_cancelled() {
         return Err(SealBoxError::Cancelled);
     }
@@ -869,7 +939,11 @@ fn probe_vault_for_archive(
         source_hint: None,
         now_unix,
     };
-    let mut candidates = vault.ranked_probe_candidates(&ctx)?;
+    let mut candidates = match vault {
+        Some(v) => v.ranked_probe_candidates(&ctx)?,
+        None => Vec::new(),
+    };
+    append_ephemeral_hints(&mut candidates, archive_filename);
     if candidates.is_empty() {
         return Ok(None);
     }
@@ -882,7 +956,7 @@ fn probe_vault_for_archive(
             }
             let d = derive_2fa_password(Some(&cand.secret), kf_path)?;
             derived.push(ProbeCandidate {
-                record_id: cand.record_id,
+                source: cand.source,
                 secret: d.derived_password,
             });
         }
@@ -903,9 +977,11 @@ fn probe_vault_for_archive(
         return Err(SealBoxError::Cancelled);
     }
 
-    if let (Some(rec_id), Some(secret)) = (outcome.matched_record_id, outcome.matched_secret) {
-        let _ = vault.record_outcome(rec_id, true, now_unix);
-        Ok(Some(secret))
+    if let (Some(matched_source), Some(secret)) = (outcome.matched_source, outcome.matched_secret) {
+        if let (CandidateSource::Vault(rec_id), Some(v)) = (matched_source, vault) {
+            let _ = v.record_outcome(rec_id, true, now_unix);
+        }
+        Ok(Some((secret, matched_source)))
     } else {
         Ok(None)
     }
@@ -1055,14 +1131,11 @@ fn open_archive_impl(
                     if engine.test_password(&source, kf_only.expose(), target_idx, cancel)? {
                         used_password = Some(kf_only);
                     } else {
-                        let Some(v) = vault else {
-                            return Err(SealBoxError::InvalidPassword);
-                        };
-                        let Some(matched) = probe_vault_for_archive(
+                        let Some((matched, matched_source)) = probe_vault_for_archive(
                             engine,
                             &source,
                             &archive_filename,
-                            v,
+                            vault,
                             Some(kf_path),
                             target_idx,
                             req.probe_threads,
@@ -1073,8 +1146,12 @@ fn open_archive_impl(
                         };
                         drop(s);
                         s = engine.open_session(&source, Some(matched.expose()))?;
+                        matched_from_vault = matches!(matched_source, CandidateSource::Vault(_));
+                        if matched_source == CandidateSource::EphemeralHint {
+                            prompt_save_password =
+                                should_prompt_save_password(vault, &matched, false);
+                        }
                         used_password = Some(matched);
-                        matched_from_vault = true;
                     }
                 } else if sum.has_encrypted_headers {
                     used_password = Some(kf_only);
@@ -1082,14 +1159,11 @@ fn open_archive_impl(
                 (s, sum, list)
             }
             Err(SealBoxError::PasswordRequired | SealBoxError::InvalidPassword) => {
-                let Some(v) = vault else {
-                    return Err(SealBoxError::PasswordRequired);
-                };
-                let Some(matched) = probe_vault_for_archive(
+                let Some((matched, matched_source)) = probe_vault_for_archive(
                     engine,
                     &source,
                     &archive_filename,
-                    v,
+                    vault,
                     Some(kf_path),
                     None,
                     req.probe_threads,
@@ -1101,8 +1175,11 @@ fn open_archive_impl(
                 let s = engine.open_session(&source, Some(matched.expose()))?;
                 let sum = s.summary()?;
                 let list = s.list_entries()?;
+                matched_from_vault = matches!(matched_source, CandidateSource::Vault(_));
+                if matched_source == CandidateSource::EphemeralHint {
+                    prompt_save_password = should_prompt_save_password(vault, &matched, false);
+                }
                 used_password = Some(matched);
-                matched_from_vault = true;
                 (s, sum, list)
             }
             Err(err) => return Err(err),
@@ -1115,39 +1192,38 @@ fn open_archive_impl(
                 if cancel.is_cancelled() {
                     return Err(SealBoxError::Cancelled);
                 }
-                // Unencrypted headers with encrypted entries (e.g. encrypted ZIP): auto-probe vault
-                // if unlocked so the persistent session is immediately ready for Quick Look/extract.
-                let vault_for_probe = vault.filter(|_| sum.has_encrypted_entries);
-                if let Some(v) = vault_for_probe {
+                // Unencrypted headers with encrypted entries (e.g. encrypted ZIP): auto-probe
+                // vault + high-confidence filename hints so the session is immediately ready.
+                if sum.has_encrypted_entries {
                     let target_idx = pick_fastest_probe_entry(&list);
-                    let matched = probe_vault_for_archive(
+                    if let Some((matched, matched_source)) = probe_vault_for_archive(
                         engine,
                         &source,
                         &archive_filename,
-                        v,
+                        vault,
                         None,
                         target_idx,
                         req.probe_threads,
                         cancel,
-                    )?;
-                    if let Some(matched) = matched {
+                    )? {
                         drop(s);
                         s = engine.open_session(&source, Some(matched.expose()))?;
+                        matched_from_vault = matches!(matched_source, CandidateSource::Vault(_));
+                        if matched_source == CandidateSource::EphemeralHint {
+                            prompt_save_password =
+                                should_prompt_save_password(vault, &matched, true);
+                        }
                         used_password = Some(matched);
-                        matched_from_vault = true;
                     }
                 }
                 (s, sum, list)
             }
             Err(SealBoxError::PasswordRequired | SealBoxError::InvalidPassword) => {
-                let Some(v) = vault else {
-                    return Err(SealBoxError::PasswordRequired);
-                };
-                let Some(matched) = probe_vault_for_archive(
+                let Some((matched, matched_source)) = probe_vault_for_archive(
                     engine,
                     &source,
                     &archive_filename,
-                    v,
+                    vault,
                     None,
                     None,
                     req.probe_threads,
@@ -1159,8 +1235,11 @@ fn open_archive_impl(
                 let s = engine.open_session(&source, Some(matched.expose()))?;
                 let sum = s.summary()?;
                 let list = s.list_entries()?;
+                matched_from_vault = matches!(matched_source, CandidateSource::Vault(_));
+                if matched_source == CandidateSource::EphemeralHint {
+                    prompt_save_password = should_prompt_save_password(vault, &matched, true);
+                }
                 used_password = Some(matched);
-                matched_from_vault = true;
                 (s, sum, list)
             }
             Err(err) => return Err(err),
@@ -1302,14 +1381,11 @@ fn resolve_operation_password(
                     if engine.test_password(source, kf_only.expose(), target_idx, cancel)? {
                         return Ok((Some(kf_only), false));
                     }
-                    let Some(v) = vault else {
-                        return Err(SealBoxError::InvalidPassword);
-                    };
-                    let Some(matched) = probe_vault_for_archive(
+                    let Some((matched, matched_source)) = probe_vault_for_archive(
                         engine,
                         source,
                         &archive_filename,
-                        v,
+                        vault,
                         Some(kf_path),
                         target_idx,
                         probe_threads,
@@ -1318,19 +1394,16 @@ fn resolve_operation_password(
                     else {
                         return Err(SealBoxError::InvalidPassword);
                     };
-                    return Ok((Some(matched), true));
+                    return Ok((Some(matched), matches!(matched_source, CandidateSource::Vault(_))));
                 }
                 return Ok((Some(kf_only), false));
             }
             Err(SealBoxError::PasswordRequired | SealBoxError::InvalidPassword) => {
-                let Some(v) = vault else {
-                    return Err(SealBoxError::PasswordRequired);
-                };
-                let Some(matched) = probe_vault_for_archive(
+                let Some((matched, matched_source)) = probe_vault_for_archive(
                     engine,
                     source,
                     &archive_filename,
-                    v,
+                    vault,
                     Some(kf_path),
                     None,
                     probe_threads,
@@ -1339,7 +1412,7 @@ fn resolve_operation_password(
                 else {
                     return Err(SealBoxError::PasswordRequired);
                 };
-                return Ok((Some(matched), true));
+                return Ok((Some(matched), matches!(matched_source, CandidateSource::Vault(_))));
             }
             Err(err) => return Err(err),
         }
@@ -1350,16 +1423,13 @@ fn resolve_operation_password(
             if !sum.has_encrypted_entries {
                 return Ok((None, false));
             }
-            let Some(v) = vault else {
-                return Err(SealBoxError::PasswordRequired);
-            };
             let entries = engine.list_entries(source, None)?;
             let target_idx = pick_fastest_probe_entry(&entries);
-            let Some(matched) = probe_vault_for_archive(
+            let Some((matched, matched_source)) = probe_vault_for_archive(
                 engine,
                 source,
                 &archive_filename,
-                v,
+                vault,
                 None,
                 target_idx,
                 probe_threads,
@@ -1368,17 +1438,14 @@ fn resolve_operation_password(
             else {
                 return Err(SealBoxError::PasswordRequired);
             };
-            Ok((Some(matched), true))
+            Ok((Some(matched), matches!(matched_source, CandidateSource::Vault(_))))
         }
         Err(SealBoxError::PasswordRequired | SealBoxError::InvalidPassword) => {
-            let Some(v) = vault else {
-                return Err(SealBoxError::PasswordRequired);
-            };
-            let Some(matched) = probe_vault_for_archive(
+            let Some((matched, matched_source)) = probe_vault_for_archive(
                 engine,
                 source,
                 &archive_filename,
-                v,
+                vault,
                 None,
                 None,
                 probe_threads,
@@ -1387,7 +1454,7 @@ fn resolve_operation_password(
             else {
                 return Err(SealBoxError::PasswordRequired);
             };
-            Ok((Some(matched), true))
+            Ok((Some(matched), matches!(matched_source, CandidateSource::Vault(_))))
         }
         Err(err) => Err(err),
     }
@@ -1593,6 +1660,7 @@ fn extract_with_guard(
         preserve_paths: params.preserve_paths,
         threads: params.threads,
         max_total_uncompressed_bytes: bomb_tracker.map(ZipBombTracker::max_bytes),
+        filter_junk: false,
     };
 
     let observed_bytes = AtomicU64::new(0);
@@ -2447,6 +2515,20 @@ fn move_dir_contents_with_policy(
                             let renamed_dst = allocate_unique_rename_path(&dst_path)?;
                             fs::rename(&src_path, &renamed_dst)?;
                         }
+                        ConflictPolicy::OverwriteOlder => {
+                            let should_overwrite = match (src_meta.modified(), dst_meta.modified()) {
+                                (Ok(src_t), Ok(dst_t)) => src_t > dst_t,
+                                _ => false,
+                            };
+                            if should_overwrite {
+                                if dst_meta.is_dir() {
+                                    fs::remove_dir_all(&dst_path)?;
+                                } else {
+                                    fs::remove_file(&dst_path)?;
+                                }
+                                fs::rename(&src_path, &dst_path)?;
+                            }
+                        }
                     }
                 }
             }
@@ -2784,6 +2866,10 @@ mod tests {
             secret: SecretPassword::new(secret_text),
             tags: Vec::new(),
         };
+        let rekey_req = VaultChangeMasterRequest {
+            current_master: SecretPassword::new(secret_text),
+            new_master: SecretPassword::new("NEW_ULTRA_SECRET_DO_NOT_LEAK_99"),
+        };
 
         for rendered in [
             format!("{open_req:?}"),
@@ -2791,9 +2877,11 @@ mod tests {
             format!("{compress_req:?}"),
             format!("{vault_req:?}"),
             format!("{save_req:?}"),
+            format!("{rekey_req:?}"),
         ] {
             assert!(
-                !rendered.contains(secret_text),
+                !rendered.contains(secret_text)
+                    && !rendered.contains("NEW_ULTRA_SECRET_DO_NOT_LEAK_99"),
                 "Debug output leaked plaintext password: {rendered}"
             );
         }
@@ -3266,5 +3354,90 @@ mod tests {
             Some("53cr3t")
         );
         assert!(outcome.attempts >= 2);
+    }
+
+    #[test]
+    fn vault_change_master_and_import_jobs_work_off_thread_without_leaking_secrets() {
+        let sandbox = TestSandbox::new("vault-rekey-import");
+        let vault_path = sandbox.path().join("rotate.sbvault");
+        let old_master = SecretPassword::new("OldMaster#2026");
+        let new_master = SecretPassword::new("NewMaster#2027");
+
+        let vault = Arc::new(SqlitePasswordVault::open(&vault_path, &old_master).unwrap());
+
+        // 1. Batch import from CSV off-thread.
+        let csv_path = sandbox.path().join("passwords.csv");
+        fs::write(
+            &csv_path,
+            "label,password,tags,priority\nalpha,SecretAlpha!1,work,5\nbeta,SecretBeta!2,home,0\ndup_alpha,SecretAlpha!1,work,1\n",
+        )
+        .unwrap();
+
+        let (tx, rx) = mpsc::channel();
+        vault_import_job(
+            Arc::clone(&vault),
+            VaultImportRequest {
+                file_path: csv_path,
+                format: VaultImportFormat::Auto,
+                default_tag: None,
+            },
+            move |res| {
+                let _ = tx.send(res);
+            },
+        );
+        let imported = rx.recv().unwrap().unwrap();
+        assert_eq!(imported.report.detected_format, Some(VaultImportFormat::Csv));
+        assert_eq!(imported.report.inserted, 2);
+        assert_eq!(imported.report.deduplicated, 1);
+        assert_eq!(imported.report.invalid_rows, 0);
+        assert_eq!(imported.records.len(), 2);
+        let debug_rep = format!("{:?}", imported.report);
+        assert!(!debug_rep.contains("SecretAlpha!1"));
+        assert!(!debug_rep.contains("SecretBeta!2"));
+
+        // 2. Wrong current master password is rejected without mutating vault.
+        let (tx, rx) = mpsc::channel();
+        vault_change_master_job(
+            Arc::clone(&vault),
+            VaultChangeMasterRequest {
+                current_master: SecretPassword::new("WrongMaster"),
+                new_master: new_master.clone(),
+            },
+            move |res| {
+                let _ = tx.send(res);
+            },
+        );
+        let bad_res = rx.recv().unwrap();
+        assert!(matches!(bad_res, Err(SealBoxError::InvalidPassword)));
+
+        // 3. Valid master password rotation succeeds off-thread.
+        let (tx, rx) = mpsc::channel();
+        vault_change_master_job(
+            Arc::clone(&vault),
+            VaultChangeMasterRequest {
+                current_master: old_master.clone(),
+                new_master: new_master.clone(),
+            },
+            move |res| {
+                let _ = tx.send(res);
+            },
+        );
+        rx.recv().unwrap().unwrap();
+
+        // Live handle and reopened handle both decrypt preserved entries under new master only.
+        assert_eq!(vault.list_records().unwrap().len(), 2);
+        drop(vault);
+        assert!(matches!(
+            SqlitePasswordVault::open(&vault_path, &old_master),
+            Err(SealBoxError::InvalidPassword)
+        ));
+        let reopened = SqlitePasswordVault::open(&vault_path, &new_master).unwrap();
+        assert_eq!(reopened.list_records().unwrap().len(), 2);
+        assert!(
+            reopened
+                .find_record_by_secret(&SecretPassword::new("SecretAlpha!1"))
+                .unwrap()
+                .is_some()
+        );
     }
 }

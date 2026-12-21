@@ -6,32 +6,30 @@ import { Divider, FlatBtn, Tag } from "./components.slint";
 
 component NavBtn inherits Rectangle {
     in property <string> glyph: "<";
-    in property <bool> enabled: true;
     callback clicked();
 
-    width: 34px;
-    height: 52px;
+    width: 28px;
+    height: 44px;
     border-radius: Theme.radius;
-    background: !root.enabled ? transparent
-        : ta.pressed ? Theme.accent
-        : ta.has-hover ? Theme.hover : Theme.panel;
+    background: ta.pressed ? Theme.accent
+        : ta.has-hover ? Theme.hover : Theme.panel.with-alpha(0.85);
     border-width: 1px;
-    border-color: !root.enabled ? Theme.border : (ta.has-hover ? Theme.accent : Theme.border-strong);
-    opacity: root.enabled ? 0.9 : 0.3;
+    border-color: ta.pressed ? Theme.accent
+        : ta.has-hover ? Theme.border-strong : Theme.border;
+    opacity: ta.has-hover || ta.pressed ? 1.0 : 0.88;
 
     Text {
         text: root.glyph;
-        color: ta.pressed && root.enabled ? Theme.on-accent : Theme.text;
+        color: ta.pressed ? Theme.on-accent : Theme.text;
         font-family: Theme.mono;
-        font-size: 16px;
-        font-weight: 700;
+        font-size: 14px;
+        font-weight: 600;
         horizontal-alignment: center;
         vertical-alignment: center;
     }
 
     ta := TouchArea {
-        enabled: root.enabled;
-        mouse-cursor: root.enabled ? MouseCursor.pointer : MouseCursor.default;
+        mouse-cursor: MouseCursor.pointer;
         clicked => { root.clicked(); }
     }
 }
@@ -116,7 +114,7 @@ export component PreviewOverlay {
                     // Compact header toolbar
                     Rectangle {
                         height: 36px;
-                        background: Theme.panel;
+                        background: @linear-gradient(180deg, Theme.panel 0%, Theme.surface 100%);
 
                         HorizontalLayout {
                             padding-left: 10px;
@@ -124,41 +122,15 @@ export component PreviewOverlay {
                             spacing: 6px;
                             alignment: space-between;
 
-                            HorizontalLayout {
-                                spacing: 6px;
+                            Text {
+                                text: root.title == "" ? "快速预览" : root.title;
+                                color: Theme.text;
+                                font-family: Theme.mono;
+                                font-size: Theme.font-sm;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                                overflow: TextOverflow.elide;
                                 horizontal-stretch: 1;
-                                alignment: start;
-
-                                Text {
-                                    text: root.title == "" ? "快速预览" : root.title;
-                                    color: Theme.text;
-                                    font-family: Theme.mono;
-                                    font-size: Theme.font-sm;
-                                    font-weight: 600;
-                                    vertical-alignment: center;
-                                    overflow: TextOverflow.elide;
-                                    horizontal-stretch: 1;
-                                }
-
-                                if root.mode == "image" && root.image-index-text != "" : VerticalLayout {
-                                    alignment: center;
-                                    Tag { text: root.image-index-text; fg: Theme.accent; stroke: Theme.accent; }
-                                }
-
-                                if root.mode == "image" && root.image-dims != "" : VerticalLayout {
-                                    alignment: center;
-                                    Tag { text: root.image-dims; }
-                                }
-
-                                if (root.mode == "text" || root.mode == "hex") && root.encoding-label != "" : VerticalLayout {
-                                    alignment: center;
-                                    Tag { text: root.encoding-label; }
-                                }
-
-                                if (root.mode == "text" || root.mode == "hex") && root.truncated : VerticalLayout {
-                                    alignment: center;
-                                    Tag { text: "TRUNCATED"; fg: Theme.warning; stroke: Theme.warning; }
-                                }
                             }
 
                             HorizontalLayout {
@@ -193,7 +165,7 @@ export component PreviewOverlay {
                     Rectangle {
                         vertical-stretch: 1;
                         horizontal-stretch: 1;
-                        background: Theme.bg;
+                        background: Theme.stripe;
                         clip: true;
 
                         if root.mode == "loading" : VerticalLayout {
@@ -218,7 +190,7 @@ export component PreviewOverlay {
                         if root.mode == "image" : img-stage := Rectangle {
                             width: 100%;
                             height: 100%;
-                            background: Theme.bg;
+                            background: Theme.input;
                             clip: true;
 
                             ScrollView {
@@ -242,33 +214,46 @@ export component PreviewOverlay {
                                 }
                             }
 
-                            NavBtn {
-                                x: 10px;
+                            if root.can-prev : NavBtn {
+                                x: 8px;
                                 y: (parent.height - self.height) / 2;
                                 glyph: "<";
-                                enabled: root.can-prev;
                                 clicked => { root.prev-image(); }
                             }
 
-                            NavBtn {
-                                x: parent.width - self.width - 10px;
+                            if root.can-next : NavBtn {
+                                x: parent.width - self.width - 8px;
                                 y: (parent.height - self.height) / 2;
                                 glyph: ">";
-                                enabled: root.can-next;
                                 clicked => { root.next-image(); }
                             }
                         }
 
                         if root.mode == "text" || root.mode == "hex" : VerticalLayout {
-                            padding: 6px;
-                            TextEdit {
+                            padding: 8px;
+
+                            Rectangle {
                                 vertical-stretch: 1;
                                 horizontal-stretch: 1;
-                                read-only: true;
-                                text: root.text-content;
-                                font-family: Theme.mono;
-                                font-size: Theme.font-sm;
-                                wrap: root.mode == "hex" ? TextWrap.no-wrap : TextWrap.word-wrap;
+                                background: Theme.input;
+                                border-width: 1px;
+                                border-color: Theme.border;
+                                border-radius: Theme.radius;
+                                clip: true;
+
+                                VerticalLayout {
+                                    padding: 1px;
+
+                                    TextEdit {
+                                        vertical-stretch: 1;
+                                        horizontal-stretch: 1;
+                                        read-only: true;
+                                        text: root.text-content;
+                                        font-family: Theme.mono;
+                                        font-size: Theme.font-sm;
+                                        wrap: root.mode == "hex" ? TextWrap.no-wrap : TextWrap.word-wrap;
+                                    }
+                                }
                             }
                         }
 
@@ -314,6 +299,27 @@ export component PreviewOverlay {
                                 FlatBtn { primary: true; text: "关闭"; clicked => { root.close(); } }
                             }
                         }
+
+                        if root.mode == "image" && (root.image-index-text != "" || root.image-dims != "") : HorizontalLayout {
+                            x: 8px;
+                            y: 8px;
+                            width: parent.width - 16px;
+                            height: 18px;
+                            spacing: 4px;
+                            alignment: start;
+
+                            if root.image-index-text != "" : Tag {
+                                text: root.image-index-text;
+                                fg: Theme.accent;
+                                bg: Theme.panel.with-alpha(0.88);
+                                stroke: Theme.accent;
+                            }
+
+                            if root.image-dims != "" : Tag {
+                                text: root.image-dims;
+                                bg: Theme.panel.with-alpha(0.88);
+                            }
+                        }
                     }
 
                     Divider {}
@@ -326,6 +332,7 @@ export component PreviewOverlay {
                         HorizontalLayout {
                             padding-left: 10px;
                             padding-right: 10px;
+                            spacing: 8px;
                             alignment: space-between;
 
                             Text {
@@ -340,6 +347,27 @@ export component PreviewOverlay {
                                 font-family: Theme.mono;
                                 font-size: 10.5px;
                                 vertical-alignment: center;
+                                horizontal-stretch: 1;
+                                overflow: TextOverflow.elide;
+                            }
+
+                            if (root.mode == "text" || root.mode == "hex") && (root.encoding-label != "" || root.truncated) : HorizontalLayout {
+                                spacing: 4px;
+                                alignment: end;
+
+                                if root.encoding-label != "" : VerticalLayout {
+                                    alignment: center;
+                                    Tag { text: root.encoding-label; }
+                                }
+
+                                if root.truncated : VerticalLayout {
+                                    alignment: center;
+                                    Tag {
+                                        text: "TRUNCATED";
+                                        fg: Theme.warning;
+                                        stroke: Theme.warning;
+                                    }
+                                }
                             }
 
                             if root.mode == "image" && root.image-index-text != "" : Text {
@@ -351,6 +379,14 @@ export component PreviewOverlay {
                             }
                         }
                     }
+                }
+
+                Rectangle {
+                    x: 1px;
+                    y: 1px;
+                    width: parent.width - 2px;
+                    height: 1px;
+                    background: #ffffff.with-alpha(Theme.dark-mode ? 0.07 : 0.7);
                 }
             }
         }

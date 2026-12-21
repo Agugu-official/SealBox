@@ -82,38 +82,46 @@ export global Theme {
     in-out property <bool> dark-mode: true;
 
     // Flat high-contrast surfaces
-    out property <color> bg: dark-mode ? #111317 : #f5f6f8;
-    out property <color> surface: dark-mode ? #181b21 : #ffffff;
-    out property <color> panel: dark-mode ? #1d2129 : #eef0f4;
-    out property <color> hover: dark-mode ? #252a35 : #e4e8ef;
-    out property <color> active: dark-mode ? #2d3443 : #d7dde8;
-    out property <color> selected: dark-mode ? #1b3454 : #cfe2ff;
-    out property <color> selected-hover: dark-mode ? #214066 : #bfd7fe;
-    out property <color> stripe: dark-mode ? #14171d : #fafbfc;
-    out property <color> input: dark-mode ? #0e1014 : #ffffff;
+    out property <color> bg: dark-mode ? #101217 : #f5f7fa;
+    out property <color> surface: dark-mode ? #1a1e26 : #ffffff;
+    out property <color> panel: dark-mode ? #222733 : #e1e6ef;
+    out property <color> hover: dark-mode ? #2a303e : #d6dde9;
+    out property <color> active: dark-mode ? #32394a : #cad2e1;
+    out property <color> selected: dark-mode ? #172f4d : #d4e4ff;
+    out property <color> selected-hover: dark-mode ? #1d3a5e : #c4daff;
+    out property <color> stripe: dark-mode ? #151820 : #e8ecf3;
+    out property <color> input: dark-mode ? #0b0d11 : #f2f4f8;
     out property <color> scrim: dark-mode ? #000000a0 : #00000058;
 
     // 1px structural borders
-    out property <color> border: dark-mode ? #2a303d : #cfd5df;
-    out property <color> border-strong: dark-mode ? #404a5e : #aeb7c6;
+    out property <color> border-subtle: dark-mode ? #ffffff14 : #00000014;
+    out property <color> border: dark-mode ? #363e52 : #bcc5d5;
+    out property <color> border-strong: dark-mode ? #525e78 : #8f9cb0;
+    out property <color> specular: dark-mode ? #ffffff18 : #ffffffb0;
+    out property <color> kbd-lip: dark-mode ? #00000066 : #00000026;
 
     // Text hierarchy
-    out property <color> text: dark-mode ? #e6eaf0 : #16191f;
-    out property <color> text-dim: dark-mode ? #9ea8b8 : #475162;
-    out property <color> text-muted: dark-mode ? #6d7789 : #6b7280;
-    out property <color> text-disabled: dark-mode ? #4c5363 : #9ca3af;
-    out property <color> on-accent: #ffffff;
+    out property <color> text: dark-mode ? #eef2f8 : #14171f;
+    out property <color> text-dim: dark-mode ? #bec7d7 : #363f50;
+    out property <color> text-muted: dark-mode ? #9ca6b8 : #505969;
+    out property <color> text-disabled: dark-mode ? #737e93 : #8a94a6;
+    out property <color> on-accent: dark-mode ? #0b0e14 : #ffffff;
 
     // Functional semantic colors
-    out property <color> accent: dark-mode ? #3b82f6 : #0067c0;
-    out property <color> accent-hover: dark-mode ? #2563eb : #005299;
-    out property <color> accent-bg: dark-mode ? #3b82f626 : #0067c01a;
-    out property <color> success: dark-mode ? #22c55e : #15803d;
-    out property <color> warning: dark-mode ? #f59e0b : #b45309;
-    out property <color> danger: dark-mode ? #ef4444 : #dc2626;
-    out property <color> danger-bg: dark-mode ? #ef444424 : #dc26261a;
-    out property <color> info: dark-mode ? #38bdf8 : #0284c7;
-    out property <color> purple: dark-mode ? #a78bfa : #7c3aed;
+    out property <color> accent: dark-mode ? #69acff : #0056a6;
+    out property <color> accent-top: dark-mode ? #7ab8ff : #0b6bc2;
+    out property <color> accent-bottom: dark-mode ? #5a9ef2 : #004c94;
+    out property <color> accent-hover: dark-mode ? #87beff : #004485;
+    out property <color> accent-bg: dark-mode ? #69acff24 : #0056a61a;
+    out property <color> success: dark-mode ? #34d399 : #116632;
+    out property <color> warning: dark-mode ? #fbbf24 : #913f06;
+    out property <color> warning-bg: dark-mode ? #fbbf2420 : #913f0614;
+    out property <color> danger: dark-mode ? #ff8787 : #b01818;
+    out property <color> danger-bg: dark-mode ? #ff878724 : #b018181a;
+    out property <color> info: dark-mode ? #38bdf8 : #075985;
+    out property <color> info-bg: dark-mode ? #38bdf820 : #07598514;
+    out property <color> purple: dark-mode ? #bba1ff : #6d28d9;
+    out property <color> purple-bg: dark-mode ? #bba1ff20 : #6d28d914;
 
     // Typography & compact metrics
     out property <string> mono: "Cascadia Mono";
