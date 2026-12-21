@@ -1,0 +1,38 @@
+[Desktop Entry]
+Type=Service
+X-KDE-ServiceTypes=KonqPopupMenu/Plugin
+MimeType=application/x-7z-compressed;application/zip;application/vnd.rar;application/x-rar-compressed;application/x-tar;application/gzip;application/x-compressed-tar;application/x-bzip2;application/x-bzip-compressed-tar;application/x-xz;application/x-xz-compressed-tar;application/zstd;application/x-zstd-compressed-tar;application/x-lz4;application/x-cd-image;application/vnd.ms-cab-compressed;
+Actions=SmartExtract;ExtractHere;ExtractToFolder;ExtractDialog;TestArchive;
+X-KDE-Submenu=SealBox
+X-KDE-Submenu[zh_CN]=SealBox
+Icon=io.github.sealbox.SealBox
+
+[Desktop Action SmartExtract]
+Name=Smart Extract
+Name[zh_CN]=智能解压
+Icon=archive-extract
+Exec=sealbox-desktop --smart-extract -- %F
+
+[Desktop Action ExtractHere]
+Name=Extract Here
+Name[zh_CN]=解压到当前文件夹
+Icon=archive-extract
+Exec=sealbox-desktop --extract-here -- %F
+
+[Desktop Action ExtractToFolder]
+Name=Extract to Subfolder
+Name[zh_CN]=解压到同名文件夹
+Icon=archive-extract
+Exec=sealbox-desktop --extract-to-folder -- %F
+
+[Desktop Action ExtractDialog]
+Name=Extract To...
+Name[zh_CN]=解压到...
+Icon=archive-extract
+Exec=sealbox-desktop --extract-dialog -- %F
+
+[Desktop Action TestArchive]
+Name=Test Archive
+Name[zh_CN]=测试归档完整性
+Icon=document-properties
+Exec=sealbox-desktop --test -- %F

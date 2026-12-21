@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+    <id>io.github.sealbox.SealBox</id>
+    <metadata_license>CC0-1.0</metadata_license>
+    <project_license>GPL-3.0-or-later</project_license>
+    <name>SealBox</name>
+    <summary>Lightweight native archive manager and encrypted password vault</summary>
+    <summary xml:lang="zh-CN">轻量原生解压缩与本地加密密码本</summary>
+    <developer id="io.github.sealbox">
+        <name>SealBox Contributors</name>
+    </developer>
+    <description>
+        <p>
+            SealBox is a lightweight, offline-first archive manager built with Rust and a thin native 7-Zip COM adapter. It combines fast multi-format extraction and compression with a local Argon2id and AES-256-GCM encrypted password vault for automated password lookup.
+        </p>
+        <p xml:lang="zh-CN">
+            SealBox 是一款基于 Rust 与轻薄原生 7-Zip 适配层构建的极简轻量、纯本地隐私优先归档管理器，将多格式高速解压压缩与 Argon2id + AES-256-GCM 本地加密密码本融为一体。
+        </p>
+        <ul>
+            <li>Supports 7z, ZIP, TAR, Zstd, Gzip, Bzip2, XZ, LZ4, ISO, CAB, and optional RAR (full build)</li>
+            <li xml:lang="zh-CN">支持 7z、ZIP、TAR、Zstd、Gzip、Bzip2、XZ、LZ4、ISO、CAB 及可选 RAR（full 构建）</li>
+            <li>Smart extraction, Zip-Slip path sanitization, and streaming I/O with a minimal memory footprint</li>
+            <li xml:lang="zh-CN">智能解压、防 Zip-Slip 路径校验与流式 I/O，保持极低内存占用</li>
+            <li>Local encrypted password vault with bounded concurrent password probing</li>
+            <li xml:lang="zh-CN">本地加密密码本与有界并发自动试密</li>
+        </ul>
+    </description>
+    <launchable type="desktop-id">io.github.sealbox.SealBox.desktop</launchable>
+    <url type="homepage">https://github.com/Agugu-official/SealBox</url>
+    <url type="bugtracker">https://github.com/Agugu-official/SealBox/issues</url>
+    <content_rating type="oars-1.1"/>
+    <supports>
+        <control>pointing</control>
+        <control>keyboard</control>
+    </supports>
+</component>

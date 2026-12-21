@@ -1,0 +1,33 @@
+# Homebrew Cask template for SealBox (Stage 4)
+#
+# Render placeholders during a signed macOS release:
+#   - @SEALBOX_VERSION@ : semantic version matching workspace Cargo.toml (e.g. 0.1.0)
+#   - @SEALBOX_SHA256@  : 64-char SHA-256 hex digest of SealBox-<version>-macos-universal.dmg
+#
+# Release prerequisite before submitting to official `homebrew/cask`:
+#   - Sign the `.app` bundle and bundled binaries/dylibs with an Apple Developer ID
+#     certificate and Hardened Runtime (`codesign --options runtime`).
+#   - Notarize the `.dmg` via `xcrun notarytool` and staple the ticket via
+#     `xcrun stapler staple`.
+#   - Do NOT rely on the removed/deprecated `--no-quarantine` flag.
+
+cask "sealbox" do
+  version "@SEALBOX_VERSION@"
+  sha256 "@SEALBOX_SHA256@"
+
+  url "https://github.com/Agugu-official/SealBox/releases/download/v#{version}/SealBox-#{version}-macos-universal.dmg"
+  name "SealBox"
+  desc "Lightweight native archive manager and local encrypted password vault"
+  homepage "https://github.com/Agugu-official/SealBox"
+
+  depends_on macos: ">= :ventura"
+
+  app "SealBox.app"
+  binary "#{appdir}/SealBox.app/Contents/MacOS/sealbox"
+
+  zap trash: [
+    "~/Library/Application Support/SealBox",
+    "~/Library/Caches/io.github.sealbox.SealBox",
+    "~/Library/Preferences/io.github.sealbox.SealBox.plist",
+  ]
+end

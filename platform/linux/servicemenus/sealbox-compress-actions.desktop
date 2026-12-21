@@ -1,0 +1,32 @@
+[Desktop Entry]
+Type=Service
+X-KDE-ServiceTypes=KonqPopupMenu/Plugin
+MimeType=all/all;
+Actions=CompressDialog;QuickCompress7z;QuickCompressZip;ComputeHash;
+X-KDE-Submenu=SealBox
+X-KDE-Submenu[zh_CN]=SealBox
+Icon=io.github.sealbox.SealBox
+
+[Desktop Action CompressDialog]
+Name=Add to Archive...
+Name[zh_CN]=添加到压缩包...
+Icon=archive-insert
+Exec=sealbox-desktop --compress-dialog -- %F
+
+[Desktop Action QuickCompress7z]
+Name=Quick Compress to 7z
+Name[zh_CN]=快速压缩为 7z
+Icon=archive-insert
+Exec=sealbox-desktop --quick-compress-7z -- %F
+
+[Desktop Action QuickCompressZip]
+Name=Quick Compress to ZIP
+Name[zh_CN]=快速压缩为 ZIP
+Icon=archive-insert
+Exec=sealbox-desktop --quick-compress-zip -- %F
+
+[Desktop Action ComputeHash]
+Name=Compute Checksums (Hash)
+Name[zh_CN]=计算校验和 (Hash)
+Icon=document-properties
+Exec=sealbox-desktop --hash -- %F

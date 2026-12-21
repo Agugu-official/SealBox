@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Name=SealBox
+GenericName=Archive Manager
+GenericName[zh_CN]=归档管理器
+Comment=Lightweight native archive manager and encrypted password vault
+Comment[zh_CN]=轻量原生解压缩与本地加密密码本
+Exec=sealbox-desktop --open -- %F
+Icon=io.github.sealbox.SealBox
+Terminal=false
+Categories=Utility;Archiving;Compression;
+Keywords=zip;7z;rar;tar;zstd;archive;compress;extract;unzip;
+Keywords[zh_CN]=压缩;解压;归档;密码本;7z;zip;rar;tar;zstd;
+MimeType=application/x-7z-compressed;application/zip;application/vnd.rar;application/x-rar-compressed;application/x-tar;application/gzip;application/x-compressed-tar;application/x-bzip2;application/x-bzip-compressed-tar;application/x-xz;application/x-xz-compressed-tar;application/zstd;application/x-zstd-compressed-tar;application/x-lz4;application/x-cd-image;application/vnd.ms-cab-compressed;
+StartupNotify=true
+StartupWMClass=sealbox-desktop
