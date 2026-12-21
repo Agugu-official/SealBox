@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">SealBox</string>
+    <string name="notification_channel_jobs_name">Archive Operations</string>
+    <string name="notification_channel_jobs_desc">Progress notifications for archive extraction and integrity tests.</string>
+    <string name="action_cancel">Cancel</string>
+</resources>
