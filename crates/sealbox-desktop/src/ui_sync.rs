@@ -384,13 +384,13 @@ pub(crate) fn resize_window_for_mode(app: &MainWindow, mini_mode: bool) {
         )
     } else {
         (
-            LogicalSize::new(840.0_f64, 540.0_f64),
-            LogicalSize::new(1180.0_f64, 740.0_f64),
+            LogicalSize::new(624.0_f64, 460.0_f64),
+            LogicalSize::new(1080.0_f64, 640.0_f64),
         )
     };
     app.window().with_winit_window(|winit_win| {
         // Lower/update `min_inner_size` BEFORE requesting inner size so Windows
-        // `WM_GETMINMAXINFO` never clamps shrinking into Mini Mode at 840x540!
+        // `WM_GETMINMAXINFO` never clamps shrinking into Mini Mode at 624x460!
         winit_win.set_min_inner_size(Some(min_size));
         let _ = winit_win.request_inner_size(target_size);
     });

@@ -39,9 +39,8 @@ export component Tag inherits Rectangle {
             text: root.text;
             color: root.fg;
             font-family: Theme.mono;
-            font-size: 10.5px;
+            font-size: Theme.font-badge;
             font-weight: 600;
-            letter-spacing: 0.4px;
             vertical-alignment: center;
         }
     }
@@ -50,7 +49,7 @@ export component Tag inherits Rectangle {
 export component Kbd inherits Rectangle {
     in property <string> text: "";
 
-    height: 19px;
+    height: 20px;
     border-radius: Theme.radius;
     border-width: 1px;
     border-color: Theme.border;
@@ -82,7 +81,7 @@ export component Kbd inherits Rectangle {
             text: root.text;
             color: Theme.text;
             font-family: Theme.mono;
-            font-size: 10.5px;
+            font-size: Theme.font-badge;
             font-weight: 600;
             vertical-alignment: center;
         }
@@ -101,7 +100,7 @@ export component StatusDot inherits Rectangle {
 export component CornerFrame inherits Rectangle {
     in property <color> stroke: Theme.border-strong;
     in property <length> arm: 10px;
-    in property <length> thickness: 1.5px;
+    in property <length> thickness: 2px;
 
     background: transparent;
 
@@ -165,8 +164,8 @@ export component FlatBtn inherits Rectangle {
 
         Text {
             text: root.text;
-            font-size: root.compact ? Theme.font-xs : Theme.font-sm;
-            font-weight: (root.primary || root.active) ? 600 : 400;
+            font-size: Theme.font-xs;
+            font-weight: (root.primary || root.active) ? 500 : 400;
             vertical-alignment: center;
             color: !root.enabled ? Theme.text-disabled
                 : root.primary ? Theme.on-accent
@@ -206,15 +205,15 @@ export component SegmentBtn inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding-left: 10px;
-        padding-right: 10px;
+        padding-left: root.compact ? 8px : 10px;
+        padding-right: root.compact ? 8px : 10px;
         alignment: center;
 
         Text {
             text: root.text;
             color: root.active ? Theme.on-accent : Theme.text-dim;
-            font-size: root.compact ? Theme.font-xs : Theme.font-sm;
-            font-weight: root.active ? 600 : 400;
+            font-size: Theme.font-xs;
+            font-weight: root.active ? 500 : 400;
             vertical-alignment: center;
             overflow: TextOverflow.elide;
         }
@@ -278,8 +277,8 @@ export component ModalShell inherits Rectangle {
             Rectangle {
                 width: min(root.max-modal-width, parent.width - 20px);
                 height: min(root.max-modal-height, parent.height - 20px);
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
+                x: round((parent.width - self.width) / 2px) * 1px;
+                y: round((parent.height - self.height) / 2px) * 1px;
                 background: Theme.surface;
                 border-width: 1px;
                 border-color: Theme.border-strong;

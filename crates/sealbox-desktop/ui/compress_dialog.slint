@@ -5,9 +5,9 @@ import { Theme, PresetOption } from "./theme.slint";
 import { Divider, FlatBtn, ModalShell, SegmentBtn } from "./components.slint";
 
 component GroupLabel inherits Text {
-    color: Theme.text-dim;
+    color: Theme.text;
     font-size: Theme.font-xs;
-    font-weight: 600;
+    font-weight: 500;
 }
 
 component FieldLabel inherits Text {
@@ -51,7 +51,7 @@ export component CompressDialog {
     in-out property <string> comment: "";
     in property <string> cli-preview: "";
     in-out property <bool> cli-dialect-ps: true;
-    private property <bool> narrow: root.width < 540px;
+    private property <bool> narrow: root.width < 680px;
 
     callback close();
     callback pick-inputs-files();
@@ -67,8 +67,8 @@ export component CompressDialog {
 
     if root.visible : ModalShell {
         title: "新建压缩归档";
-        max-modal-width: 720px;
-        max-modal-height: 640px;
+        max-modal-width: 740px;
+        max-modal-height: 660px;
         close => { root.close(); }
 
         sv := ScrollView {
@@ -78,31 +78,92 @@ export component CompressDialog {
 
             VerticalLayout {
                 width: sv.visible-width;
-                padding: 12px;
-                spacing: 10px;
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-top: 8px;
+                padding-bottom: 8px;
+                spacing: 5px;
                 alignment: start;
 
                 // Presets
                 if root.presets.length > 0 : VerticalLayout {
                     spacing: 4px;
-                    GroupLabel { text: "预设"; }
 
-                    Flickable {
-                        height: 42px;
-                        content-width: max(self.width, root.presets.length * 116px + max(0, root.presets.length - 1) * 6px);
+                    HorizontalLayout {
+                        spacing: 6px;
+
+                        GroupLabel {
+                            text: "预设";
+                            vertical-alignment: center;
+                        }
+
+                        if root.selected-preset-idx >= 0 && root.selected-preset-idx < root.presets.length && root.presets[root.selected-preset-idx].summary != "" : HorizontalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            spacing: 6px;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 1px;
+                                    height: 10px;
+                                    background: Theme.border;
+                                }
+                            }
+
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                text: root.presets[root.selected-preset-idx].summary;
+                                color: Theme.text-muted;
+                                font-size: Theme.font-xs;
+                                vertical-alignment: center;
+                                overflow: TextOverflow.elide;
+                            }
+                        }
+
+                        if root.selected-preset-idx < 0 || root.selected-preset-idx >= root.presets.length : HorizontalLayout {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            spacing: 6px;
+
+                            VerticalLayout {
+                                alignment: center;
+                                Rectangle {
+                                    width: 1px;
+                                    height: 10px;
+                                    background: Theme.border;
+                                }
+                            }
+
+                            Text {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                text: "点击预设快速填充格式、算法与压缩级别";
+                                color: Theme.text-muted;
+                                font-size: Theme.font-xs;
+                                vertical-alignment: center;
+                                overflow: TextOverflow.elide;
+                            }
+                        }
+                    }
+
+                    if !root.narrow : Flickable {
+                        height: 28px;
+                        content-width: max(self.width, root.presets.length * 124px + max(0, root.presets.length - 1) * 5px);
                         content-height: self.height;
 
                         HorizontalLayout {
                             x: 0px;
                             y: 0px;
-                            width: max(parent.width, root.presets.length * 116px + max(0, root.presets.length - 1) * 6px);
-                            height: 42px;
-                            spacing: 6px;
+                            width: max(parent.width, root.presets.length * 124px + max(0, root.presets.length - 1) * 5px);
+                            height: 28px;
+                            spacing: 5px;
 
                             for preset[idx] in root.presets : Rectangle {
                                 horizontal-stretch: 1;
                                 min-width: 0px;
-                                height: 42px;
+                                height: 28px;
                                 border-radius: Theme.radius;
                                 border-width: 1px;
                                 clip: true;
@@ -120,25 +181,19 @@ export component CompressDialog {
                                     background: Theme.accent;
                                 }
 
-                                VerticalLayout {
-                                    padding-left: 8px;
-                                    padding-right: 8px;
-                                    padding-top: 6px;
-                                    padding-bottom: 5px;
-                                    spacing: 1px;
-                                    alignment: center;
+                                HorizontalLayout {
+                                    padding-left: 6px;
+                                    padding-right: 6px;
 
                                     Text {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
                                         text: preset.name;
-                                        color: Theme.text;
+                                        color: idx == root.selected-preset-idx ? Theme.text : Theme.text-dim;
                                         font-size: Theme.font-xs;
-                                        font-weight: 600;
-                                        overflow: TextOverflow.elide;
-                                    }
-                                    if preset.summary != "" : Text {
-                                        text: preset.summary;
-                                        color: Theme.text-muted;
-                                        font-size: 10px;
+                                        font-weight: idx == root.selected-preset-idx ? 500 : 400;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
                                         overflow: TextOverflow.elide;
                                     }
                                 }
@@ -154,6 +209,61 @@ export component CompressDialog {
                             }
                         }
                     }
+
+                    if root.narrow : Rectangle {
+                        height: root.presets.length > 3 ? 60px : 28px;
+                        private property <length> w1: (self.width - 8px) / 3;
+                        private property <length> w2: (self.width - 4px) / 2;
+
+                        for preset[idx] in root.presets : Rectangle {
+                            x: idx < 3 ? idx * (parent.w1 + 4px) : (idx - 3) * (parent.w2 + 4px);
+                            y: idx < 3 ? 0px : 32px;
+                            width: idx < 3 ? parent.w1 : parent.w2;
+                            height: 28px;
+                            border-radius: Theme.radius;
+                            border-width: 1px;
+                            clip: true;
+                            background: idx == root.selected-preset-idx
+                                ? (pn-ta.has-hover ? Theme.selected-hover : Theme.selected)
+                                : (pn-ta.has-hover ? Theme.hover : Theme.panel);
+                            border-color: idx == root.selected-preset-idx ? Theme.accent
+                                : (pn-ta.has-hover ? Theme.border-strong : Theme.border);
+
+                            if idx == root.selected-preset-idx : Rectangle {
+                                x: 0px;
+                                y: 0px;
+                                width: parent.width;
+                                height: 2px;
+                                background: Theme.accent;
+                            }
+
+                            HorizontalLayout {
+                                padding-left: 4px;
+                                padding-right: 4px;
+
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: preset.name;
+                                    color: idx == root.selected-preset-idx ? Theme.text : Theme.text-dim;
+                                    font-size: Theme.font-xs;
+                                    font-weight: idx == root.selected-preset-idx ? 500 : 400;
+                                    horizontal-alignment: center;
+                                    vertical-alignment: center;
+                                    overflow: TextOverflow.elide;
+                                }
+                            }
+
+                            pn-ta := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
+                                clicked => {
+                                    root.selected-preset-idx = idx;
+                                    root.apply-preset(idx);
+                                    root.refresh-cli-preview();
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Inputs & Output
@@ -164,13 +274,18 @@ export component CompressDialog {
                     border-radius: Theme.radius;
 
                     VerticalLayout {
-                        padding: 10px;
-                        spacing: 8px;
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: 4px;
 
                         GroupLabel { text: "输入与输出"; }
 
                         HorizontalLayout {
-                            spacing: 6px;
+                            spacing: 8px;
+
+                            FieldLabel { text: "输入来源"; }
 
                             Rectangle {
                                 horizontal-stretch: 1;
@@ -196,8 +311,11 @@ export component CompressDialog {
                                 }
                             }
 
-                            Button { height: 28px; text: "文件..."; clicked => { root.pick-inputs-files(); } }
-                            Button { height: 28px; text: "文件夹..."; clicked => { root.pick-inputs-folder(); } }
+                            HorizontalLayout {
+                                spacing: 6px;
+                                Button { height: 28px; text: "文件..."; clicked => { root.pick-inputs-files(); } }
+                                Button { height: 28px; text: "文件夹..."; clicked => { root.pick-inputs-folder(); } }
+                            }
                         }
 
                         HorizontalLayout {
@@ -227,20 +345,69 @@ export component CompressDialog {
                     border-radius: Theme.radius;
 
                     VerticalLayout {
-                        padding: 10px;
-                        spacing: 8px;
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: 4px;
 
                         GroupLabel { text: "格式与参数"; }
 
-                        HorizontalLayout {
+                        if !root.narrow : HorizontalLayout {
                             spacing: 8px;
 
-                            VerticalLayout {
+                            FieldLabel { text: "格式"; }
+                            ComboBox {
                                 horizontal-stretch: 1;
                                 min-width: 96px;
-                                spacing: 3px;
-                                Text { text: "格式"; color: Theme.text-dim; font-size: Theme.font-xs; }
+                                height: 28px;
+                                model: [
+                                    "7z (.7z)",
+                                    "ZIP (.zip)",
+                                    "TAR (.tar)",
+                                    "Zstd (.tar.zst / .zst)",
+                                    "SFX 图形自解压 (.exe)",
+                                    "SFX 控制台自解压 (.exe)",
+                                ];
+                                current-index <=> root.format-idx;
+                                selected(_) => { root.refresh-cli-preview(); }
+                            }
+
+                            Rectangle { width: 4px; }
+
+                            Text {
+                                text: "算法";
+                                color: Theme.text-dim;
+                                font-size: Theme.font-xs;
+                                vertical-alignment: center;
+                            }
+                            ComboBox {
+                                horizontal-stretch: 1;
+                                min-width: 96px;
+                                height: 28px;
+                                model: [
+                                    "Default",
+                                    "LZMA2",
+                                    "Fast-LZMA2",
+                                    "Zstd",
+                                    "Brotli",
+                                    "LZ4",
+                                    "Deflate",
+                                    "Store",
+                                ];
+                                current-index <=> root.method-idx;
+                                selected(_) => { root.refresh-cli-preview(); }
+                            }
+                        }
+
+                        if root.narrow : VerticalLayout {
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                spacing: 8px;
+                                FieldLabel { text: "格式"; }
                                 ComboBox {
+                                    horizontal-stretch: 1;
                                     min-width: 96px;
                                     height: 28px;
                                     model: [
@@ -256,12 +423,11 @@ export component CompressDialog {
                                 }
                             }
 
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                min-width: 96px;
-                                spacing: 3px;
-                                Text { text: "算法"; color: Theme.text-dim; font-size: Theme.font-xs; }
+                            HorizontalLayout {
+                                spacing: 8px;
+                                FieldLabel { text: "算法"; }
                                 ComboBox {
+                                    horizontal-stretch: 1;
                                     min-width: 96px;
                                     height: 28px;
                                     model: [
@@ -281,7 +447,7 @@ export component CompressDialog {
                         }
 
                         HorizontalLayout {
-                            spacing: 10px;
+                            spacing: 8px;
 
                             Text {
                                 text: "级别 " + root.level + " (" + (
@@ -301,6 +467,7 @@ export component CompressDialog {
 
                             Slider {
                                 horizontal-stretch: 1;
+                                height: 20px;
                                 minimum: 0;
                                 maximum: 9;
                                 step: 1;
@@ -320,7 +487,7 @@ export component CompressDialog {
 
                             VerticalLayout {
                                 horizontal-stretch: 1;
-                                spacing: 4px;
+                                spacing: 0px;
                                 OptionCheck { text: "固实压缩 (Solid, 7z)"; checked <=> root.solid; toggled => { root.refresh-cli-preview(); } }
                                 OptionCheck { text: "排除系统垃圾 (.DS_Store / Thumbs.db)"; checked <=> root.exclude-junk; toggled => { root.refresh-cli-preview(); } }
                                 OptionCheck { text: "隐私脱敏（剥离图片 EXIF/元数据）"; checked <=> root.strip-metadata; toggled => { root.refresh-cli-preview(); } }
@@ -328,7 +495,7 @@ export component CompressDialog {
 
                             VerticalLayout {
                                 horizontal-stretch: 1;
-                                spacing: 4px;
+                                spacing: 0px;
                                 OptionCheck { text: "高速模式 (跳过已压缩媒体)"; checked <=> root.high-speed; toggled => { root.refresh-cli-preview(); } }
                                 OptionCheck { text: "遵循 .gitignore"; checked <=> root.respect-gitignore; toggled => { root.refresh-cli-preview(); } }
                                 OptionCheck { text: "确定性打包（固定时间戳，相同输入产出一致 SHA-256）"; checked <=> root.deterministic; toggled => { root.refresh-cli-preview(); } }
@@ -336,7 +503,7 @@ export component CompressDialog {
                         }
 
                         if root.narrow : VerticalLayout {
-                            spacing: 4px;
+                            spacing: 2px;
                             OptionCheck { compact: true; text: "固实压缩 (Solid, 7z)"; checked <=> root.solid; toggled => { root.refresh-cli-preview(); } }
                             OptionCheck { compact: true; text: "高速模式 (跳过已压缩媒体)"; checked <=> root.high-speed; toggled => { root.refresh-cli-preview(); } }
                             OptionCheck { compact: true; text: "排除系统垃圾 (.DS_Store / Thumbs.db)"; checked <=> root.exclude-junk; toggled => { root.refresh-cli-preview(); } }
@@ -410,8 +577,11 @@ export component CompressDialog {
                     border-radius: Theme.radius;
 
                     VerticalLayout {
-                        padding: 10px;
-                        spacing: 8px;
+                        padding-left: 10px;
+                        padding-right: 10px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: 4px;
 
                         GroupLabel { text: "加密与 2FA 密钥文件"; }
 
@@ -497,17 +667,17 @@ export component CompressDialog {
                                 padding-left: 8px;
                                 padding-right: 6px;
                                 spacing: 8px;
-                                alignment: space-between;
 
                                 GroupLabel {
                                     horizontal-stretch: 1;
+                                    min-width: 0px;
                                     text: "等效 CLI 命令 (密码已脱敏)";
                                     vertical-alignment: center;
                                     overflow: TextOverflow.elide;
                                 }
 
                                 HorizontalLayout {
-                                    spacing: 4px;
+                                    spacing: 2px;
 
                                     VerticalLayout {
                                         alignment: center;
@@ -537,6 +707,17 @@ export component CompressDialog {
 
                                     VerticalLayout {
                                         alignment: center;
+                                        padding-left: 3px;
+                                        padding-right: 3px;
+                                        Rectangle {
+                                            width: 1px;
+                                            height: 12px;
+                                            background: Theme.border;
+                                        }
+                                    }
+
+                                    VerticalLayout {
+                                        alignment: center;
                                         FlatBtn {
                                             compact: true;
                                             text: "刷新";
@@ -550,7 +731,7 @@ export component CompressDialog {
                         Divider { line-color: Theme.border; }
 
                         TextEdit {
-                            height: 68px;
+                            height: 60px;
                             read-only: true;
                             font-family: Theme.mono;
                             font-size: Theme.font-xs;
@@ -566,7 +747,7 @@ export component CompressDialog {
 
         // Footer
         Rectangle {
-            height: 44px;
+            height: 40px;
             background: Theme.panel;
 
             HorizontalLayout {

@@ -153,6 +153,8 @@ export component ToolsDialog {
     callback grep-start();
     callback grep-cancel();
 
+    private property <bool> narrow: root.width < 720px;
+
     width: 100%;
     height: 100%;
 
@@ -162,12 +164,12 @@ export component ToolsDialog {
         max-modal-height: 640px;
         close => { root.close(); }
 
-        // 8-Tab Bar
+        // 8-Tab Bar (1-row wide, 2-row 4+4 compact on narrow 720p windows)
         Rectangle {
-            height: 36px;
+            height: root.narrow ? 62px : 36px;
             background: Theme.bg;
 
-            HorizontalLayout {
+            if !root.narrow : HorizontalLayout {
                 padding-left: 10px;
                 padding-right: 10px;
                 padding-top: 4px;
@@ -182,6 +184,30 @@ export component ToolsDialog {
                 SegmentBtn { compact: true; horizontal-stretch: 1; text: "系统集成"; active: root.active-tab == 5; clicked => { root.active-tab = 5; root.shell-refresh-status(); } }
                 SegmentBtn { compact: true; horizontal-stretch: 1; text: "归档对比"; active: root.active-tab == 6; clicked => { root.active-tab = 6; } }
                 SegmentBtn { compact: true; horizontal-stretch: 1; text: "包内搜索"; active: root.active-tab == 7; clicked => { root.active-tab = 7; } }
+            }
+
+            if root.narrow : VerticalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-top: 5px;
+                padding-bottom: 5px;
+                spacing: 4px;
+
+                HorizontalLayout {
+                    spacing: 4px;
+                    SegmentBtn { compact: true; horizontal-stretch: 1; text: "PAR2"; active: root.active-tab == 0; clicked => { root.active-tab = 0; } }
+                    SegmentBtn { compact: true; horizontal-stretch: 1; text: "损坏修复"; active: root.active-tab == 1; clicked => { root.active-tab = 1; } }
+                    SegmentBtn { compact: true; horizontal-stretch: 1; text: "哈希校验"; active: root.active-tab == 2; clicked => { root.active-tab = 2; } }
+                    SegmentBtn { compact: true; horizontal-stretch: 1; text: "批量转换"; active: root.active-tab == 3; clicked => { root.active-tab = 3; } }
+                }
+
+                HorizontalLayout {
+                    spacing: 4px;
+                    SegmentBtn { compact: true; horizontal-stretch: 1; text: "密码恢复"; active: root.active-tab == 4; clicked => { root.active-tab = 4; } }
+                    SegmentBtn { compact: true; horizontal-stretch: 1; text: "系统集成"; active: root.active-tab == 5; clicked => { root.active-tab = 5; root.shell-refresh-status(); } }
+                    SegmentBtn { compact: true; horizontal-stretch: 1; text: "归档对比"; active: root.active-tab == 6; clicked => { root.active-tab = 6; } }
+                    SegmentBtn { compact: true; horizontal-stretch: 1; text: "包内搜索"; active: root.active-tab == 7; clicked => { root.active-tab = 7; } }
+                }
             }
         }
 
@@ -203,7 +229,7 @@ export component ToolsDialog {
             HorizontalLayout {
                 spacing: 6px;
                 Text { text: "目标路径"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
-                LineEdit { horizontal-stretch: 1; placeholder-text: "源文件或 .par2 索引路径"; text <=> root.par2-input-path; }
+                LineEdit { horizontal-stretch: 1; min-width: 0px; placeholder-text: "源文件或 .par2 索引路径"; text <=> root.par2-input-path; }
                 Button { text: "浏览..."; clicked => { root.par2-pick-input(); } }
             }
 
@@ -265,14 +291,14 @@ export component ToolsDialog {
             HorizontalLayout {
                 spacing: 6px;
                 Text { text: "损坏归档"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
-                LineEdit { horizontal-stretch: 1; placeholder-text: "待修复 .zip 或待诊断 .7z"; text <=> root.repair-input-path; }
+                LineEdit { horizontal-stretch: 1; min-width: 0px; placeholder-text: "待修复 .zip 或待诊断 .7z"; text <=> root.repair-input-path; }
                 Button { text: "浏览..."; clicked => { root.repair-pick-input(); } }
             }
 
             HorizontalLayout {
                 spacing: 6px;
                 Text { text: "输出路径"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
-                LineEdit { horizontal-stretch: 1; placeholder-text: "修复后 ZIP 保存路径 (仅修复 ZIP 需要)"; text <=> root.repair-output-path; }
+                LineEdit { horizontal-stretch: 1; min-width: 0px; placeholder-text: "修复后 ZIP 保存路径 (仅修复 ZIP 需要)"; text <=> root.repair-output-path; }
                 Button { text: "保存至..."; clicked => { root.repair-pick-output(); } }
             }
 
@@ -302,14 +328,14 @@ export component ToolsDialog {
             HorizontalLayout {
                 spacing: 6px;
                 Text { text: "目标文件"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
-                LineEdit { horizontal-stretch: 1; placeholder-text: "待计算校验和的文件"; text <=> root.hash-file-path; }
+                LineEdit { horizontal-stretch: 1; min-width: 0px; placeholder-text: "待计算校验和的文件"; text <=> root.hash-file-path; }
                 Button { text: "文件..."; clicked => { root.hash-pick-file(); } }
             }
 
             HorizontalLayout {
                 spacing: 6px;
                 Text { text: "校验清单"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
-                LineEdit { horizontal-stretch: 1; placeholder-text: "可选 GNU 清单 (.sha256 / .md5 / .b3sum)"; text <=> root.hash-manifest-path; }
+                LineEdit { horizontal-stretch: 1; min-width: 0px; placeholder-text: "可选 GNU 清单 (.sha256 / .md5 / .b3sum)"; text <=> root.hash-manifest-path; }
                 Button { text: "清单..."; clicked => { root.hash-pick-manifest(); } }
             }
 
@@ -353,9 +379,9 @@ export component ToolsDialog {
                             padding-left: 8px;
                             padding-right: 8px;
                             spacing: 8px;
-                            Text { text: "算法"; color: Theme.text-muted; font-size: Theme.font-xs; font-weight: 600; width: 108px; vertical-alignment: center; }
-                            Text { text: "摘要 (Hex)"; color: Theme.text-muted; font-size: Theme.font-xs; font-weight: 600; horizontal-stretch: 1; vertical-alignment: center; }
-                            Text { text: "操作"; color: Theme.text-muted; font-size: Theme.font-xs; font-weight: 600; width: 48px; horizontal-alignment: center; vertical-alignment: center; }
+                            Text { text: "算法"; color: Theme.text-muted; font-size: Theme.font-xs; font-weight: 500; width: 108px; vertical-alignment: center; }
+                            Text { text: "摘要 (Hex)"; color: Theme.text-muted; font-size: Theme.font-xs; font-weight: 500; horizontal-stretch: 1; vertical-alignment: center; }
+                            Text { text: "操作"; color: Theme.text-muted; font-size: Theme.font-xs; font-weight: 500; width: 48px; horizontal-alignment: center; vertical-alignment: center; }
                         }
                     }
 
@@ -461,7 +487,7 @@ export component ToolsDialog {
             HorizontalLayout {
                 spacing: 6px;
                 Text { text: "输出目录"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
-                LineEdit { horizontal-stretch: 1; placeholder-text: "转换输出目录"; text <=> root.convert-output-dir; }
+                LineEdit { horizontal-stretch: 1; min-width: 0px; placeholder-text: "转换输出目录"; text <=> root.convert-output-dir; }
                 Button { text: "目录..."; clicked => { root.convert-pick-output-dir(); } }
             }
 
@@ -537,7 +563,7 @@ export component ToolsDialog {
                 HorizontalLayout {
                     spacing: 6px;
                     Text { text: "目标归档"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
-                    LineEdit { horizontal-stretch: 1; placeholder-text: "加密 ZIP / 7z / RAR 路径"; text <=> root.recovery-archive-path; }
+                    LineEdit { horizontal-stretch: 1; min-width: 0px; placeholder-text: "加密 ZIP / 7z / RAR 路径"; text <=> root.recovery-archive-path; }
                     Button { text: "浏览..."; clicked => { root.recovery-pick-archive(); } }
                 }
 
@@ -568,23 +594,37 @@ export component ToolsDialog {
                     HorizontalLayout {
                         spacing: 6px;
                         Text { text: "字典文件"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
-                        LineEdit { horizontal-stretch: 1; placeholder-text: "UTF-8 词表 (.txt)"; text <=> root.recovery-wordlist-path; }
+                        LineEdit { horizontal-stretch: 1; min-width: 0px; placeholder-text: "UTF-8 词表 (.txt)"; text <=> root.recovery-wordlist-path; }
                         Button { text: "字典..."; clicked => { root.recovery-pick-wordlist(); } }
                     }
 
-                    HorizontalLayout {
+                    if !root.narrow : HorizontalLayout {
                         spacing: 12px;
                         CheckBox { text: "lowercase"; checked <=> root.recovery-rule-lower; }
                         CheckBox { text: "UPPERCASE"; checked <=> root.recovery-rule-upper; }
                         CheckBox { text: "Capitalize"; checked <=> root.recovery-rule-capitalize; }
                         CheckBox { text: "Leet (a->4, e->3, o->0)"; checked <=> root.recovery-rule-leet; }
                     }
+
+                    if root.narrow : VerticalLayout {
+                        spacing: 4px;
+                        HorizontalLayout {
+                            spacing: 12px;
+                            CheckBox { horizontal-stretch: 1; text: "lowercase"; checked <=> root.recovery-rule-lower; }
+                            CheckBox { horizontal-stretch: 1; text: "UPPERCASE"; checked <=> root.recovery-rule-upper; }
+                        }
+                        HorizontalLayout {
+                            spacing: 12px;
+                            CheckBox { horizontal-stretch: 1; text: "Capitalize"; checked <=> root.recovery-rule-capitalize; }
+                            CheckBox { horizontal-stretch: 1; text: "Leet (a->4, e->3, o->0)"; checked <=> root.recovery-rule-leet; }
+                        }
+                    }
                 }
 
                 HorizontalLayout {
                     spacing: 6px;
                     Text { text: "断点文件"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
-                    LineEdit { horizontal-stretch: 1; placeholder-text: "可选断点续算 JSON 路径"; text <=> root.recovery-checkpoint-path; }
+                    LineEdit { horizontal-stretch: 1; min-width: 0px; placeholder-text: "可选断点续算 JSON 路径"; text <=> root.recovery-checkpoint-path; }
                     Button { text: "路径..."; clicked => { root.recovery-pick-checkpoint(); } }
                 }
 
@@ -768,7 +808,7 @@ export component ToolsDialog {
                         padding: 10px;
                         spacing: 6px;
 
-                        HorizontalLayout {
+                        if !root.narrow : HorizontalLayout {
                             alignment: space-between;
                             spacing: 8px;
 
@@ -810,6 +850,41 @@ export component ToolsDialog {
                                         fg: root.shell-thumbnails-registered ? Theme.accent : Theme.text-muted;
                                         stroke: root.shell-thumbnails-registered ? Theme.accent : Theme.border;
                                     }
+                                }
+                            }
+                        }
+
+                        if root.narrow : VerticalLayout {
+                            spacing: 6px;
+
+                            Text {
+                                text: "HKCU 右键菜单指向状态";
+                                color: Theme.text;
+                                font-size: Theme.font-sm;
+                                font-weight: 600;
+                                overflow: TextOverflow.elide;
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+
+                                Tag {
+                                    text: root.shell-registered ? "已注册" : "未注册";
+                                    fg: root.shell-registered ? Theme.success : Theme.text-muted;
+                                    stroke: root.shell-registered ? Theme.success : Theme.border;
+                                }
+
+                                Tag {
+                                    text: root.shell-associations-registered ? "文件关联: 已注册" : "文件关联: 未注册";
+                                    fg: root.shell-associations-registered ? Theme.accent : Theme.text-muted;
+                                    stroke: root.shell-associations-registered ? Theme.accent : Theme.border;
+                                }
+
+                                Tag {
+                                    text: root.shell-thumbnails-registered ? "封面缩略图: 已注册" : "封面缩略图: 未注册";
+                                    fg: root.shell-thumbnails-registered ? Theme.accent : Theme.text-muted;
+                                    stroke: root.shell-thumbnails-registered ? Theme.accent : Theme.border;
                                 }
                             }
                         }
@@ -1033,7 +1108,7 @@ export component ToolsDialog {
 
                         Divider {}
 
-                        HorizontalLayout {
+                        if !root.narrow : HorizontalLayout {
                             spacing: 6px;
                             alignment: start;
 
@@ -1065,6 +1140,46 @@ export component ToolsDialog {
                                 text: "清理封面缩略图";
                                 enabled: !root.busy;
                                 clicked => { root.shell-unregister-thumbs-clicked(); }
+                            }
+                        }
+
+                        if root.narrow : VerticalLayout {
+                            spacing: 6px;
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                FlatBtn {
+                                    compact: true;
+                                    text: "仅注册文件关联";
+                                    enabled: !root.busy;
+                                    clicked => { root.shell-register-assoc-clicked(); }
+                                }
+                                FlatBtn {
+                                    compact: true;
+                                    danger: true;
+                                    text: "清理文件关联";
+                                    enabled: !root.busy;
+                                    clicked => { root.shell-unregister-assoc-clicked(); }
+                                }
+                            }
+
+                            HorizontalLayout {
+                                spacing: 6px;
+                                alignment: start;
+                                FlatBtn {
+                                    compact: true;
+                                    text: "注册封面缩略图";
+                                    enabled: !root.busy;
+                                    clicked => { root.shell-register-thumbs-clicked(); }
+                                }
+                                FlatBtn {
+                                    compact: true;
+                                    danger: true;
+                                    text: "清理封面缩略图";
+                                    enabled: !root.busy;
+                                    clicked => { root.shell-unregister-thumbs-clicked(); }
+                                }
                             }
                         }
                     }
@@ -1108,14 +1223,14 @@ export component ToolsDialog {
             HorizontalLayout {
                 spacing: 6px;
                 Text { text: "基准归档"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
-                LineEdit { horizontal-stretch: 1; placeholder-text: "左侧（旧版本）归档路径"; text <=> root.diff-left-path; }
+                LineEdit { horizontal-stretch: 1; min-width: 0px; placeholder-text: "左侧（旧版本）归档路径"; text <=> root.diff-left-path; }
                 Button { text: "浏览..."; clicked => { root.diff-pick-left(); } }
             }
 
             HorizontalLayout {
                 spacing: 6px;
                 Text { text: "目标归档"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
-                LineEdit { horizontal-stretch: 1; placeholder-text: "右侧（新版本）归档路径"; text <=> root.diff-right-path; }
+                LineEdit { horizontal-stretch: 1; min-width: 0px; placeholder-text: "右侧（新版本）归档路径"; text <=> root.diff-right-path; }
                 Button { text: "浏览..."; clicked => { root.diff-pick-right(); } }
             }
 
@@ -1170,7 +1285,7 @@ export component ToolsDialog {
             HorizontalLayout {
                 spacing: 6px;
                 Text { text: "目标归档"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
-                LineEdit { horizontal-stretch: 1; placeholder-text: "待搜索的归档路径 (ZIP / 7z / TAR / RAR)"; text <=> root.grep-archive-path; }
+                LineEdit { horizontal-stretch: 1; min-width: 0px; placeholder-text: "待搜索的归档路径 (ZIP / 7z / TAR / RAR)"; text <=> root.grep-archive-path; }
                 Button { text: "浏览..."; clicked => { root.grep-pick-archive(); } }
             }
 
@@ -1179,6 +1294,7 @@ export component ToolsDialog {
                 Text { text: "搜索模式"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
                 LineEdit {
                     horizontal-stretch: 1;
+                    min-width: 0px;
                     placeholder-text: root.grep-mode == 0 ? "输入字面关键字..." : (root.grep-mode == 1 ? "输入正则表达式 (Thompson NFA 线性安全)..." : "输入通配符模式 (* / ? / [a-z])...");
                     text <=> root.grep-pattern;
                     accepted(_) => {
@@ -1189,7 +1305,7 @@ export component ToolsDialog {
                 }
             }
 
-            HorizontalLayout {
+            if !root.narrow : HorizontalLayout {
                 spacing: 8px;
                 alignment: space-between;
 
@@ -1206,6 +1322,38 @@ export component ToolsDialog {
 
                 HorizontalLayout {
                     spacing: 6px;
+                    Button {
+                        text: "开始搜索";
+                        primary: true;
+                        enabled: !root.grep-running && !root.busy;
+                        clicked => { root.grep-start(); }
+                    }
+                    Button {
+                        text: "停止";
+                        enabled: root.grep-running;
+                        clicked => { root.grep-cancel(); }
+                    }
+                }
+            }
+
+            if root.narrow : VerticalLayout {
+                spacing: 6px;
+
+                HorizontalLayout {
+                    spacing: 4px;
+                    alignment: start;
+                    SegmentBtn { compact: true; text: "字面量"; active: root.grep-mode == 0; clicked => { root.grep-mode = 0; } }
+                    SegmentBtn { compact: true; text: "正则"; active: root.grep-mode == 1; clicked => { root.grep-mode = 1; } }
+                    SegmentBtn { compact: true; text: "通配符"; active: root.grep-mode == 2; clicked => { root.grep-mode = 2; } }
+                    CheckBox {
+                        text: "区分大小写";
+                        checked <=> root.grep-case-sensitive;
+                    }
+                }
+
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
                     Button {
                         text: "开始搜索";
                         primary: true;

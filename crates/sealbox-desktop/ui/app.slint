@@ -103,7 +103,7 @@ component TabChip inherits Rectangle {
             text: "[" + tab.format-badge + "]";
             color: tab.is-nested ? Theme.purple : (tab.active ? Theme.accent : Theme.text-muted);
             font-family: Theme.mono;
-            font-size: 10.5px;
+            font-size: Theme.font-badge;
             font-weight: 600;
             vertical-alignment: center;
         }
@@ -179,7 +179,7 @@ component ColumnHeaderCell inherits Rectangle {
             text: root.label + root.indicator;
             color: root.is-active ? Theme.accent : Theme.text-muted;
             font-size: Theme.font-xs;
-            font-weight: 600;
+            font-weight: 500;
             vertical-alignment: center;
             horizontal-alignment: root.text-align;
             overflow: TextOverflow.elide;
@@ -225,7 +225,7 @@ component DirTreeRow inherits Rectangle {
             text: root.node.active ? "v" : ">";
             color: root.node.active ? Theme.accent : Theme.text-muted;
             font-family: Theme.mono;
-            font-size: 10.5px;
+            font-size: Theme.font-badge;
             vertical-alignment: center;
         }
 
@@ -243,7 +243,7 @@ component DirTreeRow inherits Rectangle {
             text: root.node.child-count;
             color: Theme.text-muted;
             font-family: Theme.mono;
-            font-size: 10.5px;
+            font-size: Theme.font-badge;
             vertical-alignment: center;
         }
     }
@@ -252,6 +252,9 @@ component DirTreeRow inherits Rectangle {
 component FileListRow inherits Rectangle {
     in property <FileRow> item;
     in property <bool> striped: false;
+    in property <bool> show-packed: true;
+    in property <bool> show-modified: true;
+    in property <bool> show-crc: true;
 
     callback row-clicked(int);
     callback row-double-clicked(int);
@@ -304,7 +307,7 @@ component FileListRow inherits Rectangle {
         // Col 0: Monospace type tag + Name + concise inline flags
         HorizontalLayout {
             horizontal-stretch: 1;
-            min-width: 164px;
+            min-width: 120px;
             padding-left: 4px;
             padding-right: 6px;
             spacing: 6px;
@@ -335,9 +338,8 @@ component FileListRow inherits Rectangle {
                             : item.is-image ? Theme.info
                             : Theme.text-muted;
                         font-family: Theme.mono;
-                        font-size: 10.5px;
+                        font-size: Theme.font-badge;
                         font-weight: 700;
-                        letter-spacing: 0.4px;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                     }
@@ -358,7 +360,7 @@ component FileListRow inherits Rectangle {
                 text: "[ENC]";
                 color: Theme.warning;
                 font-family: Theme.mono;
-                font-size: 10.5px;
+                font-size: Theme.font-badge;
                 font-weight: 600;
                 vertical-alignment: center;
             }
@@ -367,7 +369,7 @@ component FileListRow inherits Rectangle {
                 text: "[NEST]";
                 color: Theme.purple;
                 font-family: Theme.mono;
-                font-size: 10.5px;
+                font-size: Theme.font-badge;
                 font-weight: 600;
                 vertical-alignment: center;
             }
@@ -376,7 +378,7 @@ component FileListRow inherits Rectangle {
                 text: "[LNK]";
                 color: Theme.danger;
                 font-family: Theme.mono;
-                font-size: 10.5px;
+                font-size: Theme.font-badge;
                 font-weight: 600;
                 vertical-alignment: center;
             }
@@ -395,7 +397,7 @@ component FileListRow inherits Rectangle {
         }
 
         // Col 2: Packed Size
-        Text {
+        if root.show-packed : Text {
             width: 80px;
             text: item.packed-text;
             color: Theme.text-muted;
@@ -419,7 +421,7 @@ component FileListRow inherits Rectangle {
         }
 
         // Col 4: Modified Timestamp
-        Text {
+        if root.show-modified : Text {
             width: 124px;
             text: item.modified-text;
             color: Theme.text-muted;
@@ -431,7 +433,7 @@ component FileListRow inherits Rectangle {
         }
 
         // Col 5: CRC32
-        Text {
+        if root.show-crc : Text {
             width: 74px;
             text: item.crc-text;
             color: Theme.text-muted;
@@ -525,7 +527,7 @@ component GalleryCard inherits Rectangle {
             text: item.size-text;
             color: Theme.text-muted;
             font-family: Theme.mono;
-            font-size: 10.5px;
+            font-size: Theme.font-badge;
             overflow: TextOverflow.elide;
         }
     }
@@ -534,6 +536,9 @@ component GalleryCard inherits Rectangle {
 component VirtualizedFileList inherits Rectangle {
     in property <[FileRow]> rows: [];
     in property <int> focused-row: -1;
+    in property <bool> show-packed: true;
+    in property <bool> show-modified: true;
+    in property <bool> show-crc: true;
 
     callback row-clicked(int);
     callback row-double-clicked(int);
@@ -558,6 +563,9 @@ component VirtualizedFileList inherits Rectangle {
         for row[idx] in root.rows : FileListRow {
             item: row;
             striped: mod(idx, 2) == 1;
+            show-packed: root.show-packed;
+            show-modified: root.show-modified;
+            show-crc: root.show-crc;
             row-clicked(r) => { root.row-clicked(r); }
             row-double-clicked(r) => { root.row-double-clicked(r); }
             row-drag-out(entry-idx) => { root.row-drag-out(entry-idx); }
@@ -614,11 +622,12 @@ component ShortcutHintRow inherits HorizontalLayout {
     in property <string> keys: "";
     in property <string> keys2: "";
     in property <string> desc: "";
+    in property <bool> compact: false;
     spacing: 8px;
     height: 24px;
 
     HorizontalLayout {
-        width: 124px;
+        width: root.compact ? 108px : 124px;
         alignment: start;
         spacing: 4px;
 
@@ -633,7 +642,7 @@ component ShortcutHintRow inherits HorizontalLayout {
             text: "/";
             color: Theme.text-muted;
             font-family: Theme.mono;
-            font-size: 10px;
+            font-size: Theme.font-badge;
             vertical-alignment: center;
         }
 
@@ -659,10 +668,11 @@ component FilterBoxHost inherits Rectangle {
     in-out property <string> query: "";
     in property <int> focus-seq: 0;
     in-out property <bool> input-focused: false;
+    in property <length> box-width: 196px;
     callback edited(string);
     callback accepted();
 
-    width: 196px;
+    width: root.box-width;
     height: 28px;
     background: transparent;
 
@@ -689,12 +699,15 @@ component FilterBoxHost inherits Rectangle {
 
 export component MainWindow inherits Window {
     title: root.window-title;
-    preferred-width: root.shell-task-mode ? (root.password-prompt-open ? 520px : 480px) : (root.mini-drop-mode ? 400px : 1180px);
-    preferred-height: root.shell-task-mode ? (root.password-prompt-open ? 380px : 220px) : (root.mini-drop-mode ? 340px : 740px);
-    min-width: root.shell-task-mode ? (root.password-prompt-open ? 440px : 420px) : (root.mini-drop-mode ? 320px : 840px);
-    min-height: root.shell-task-mode ? (root.password-prompt-open ? 360px : 190px) : (root.mini-drop-mode ? 280px : 540px);
+    icon: @image-url("../assets/sealbox-icon.png");
+    preferred-width: root.shell-task-mode ? (root.password-prompt-open ? 520px : 480px) : (root.mini-drop-mode ? 400px : 1080px);
+    preferred-height: root.shell-task-mode ? (root.password-prompt-open ? 380px : 220px) : (root.mini-drop-mode ? 340px : 640px);
+    min-width: root.shell-task-mode ? (root.password-prompt-open ? 440px : 420px) : (root.mini-drop-mode ? 320px : 624px);
+    min-height: root.shell-task-mode ? (root.password-prompt-open ? 360px : 190px) : (root.mini-drop-mode ? 280px : 460px);
     background: Theme.bg;
     forward-focus: root-fs;
+
+    private property <bool> compact-toolbar: root.width < 870px;
 
     // ------------------------------------------------------------------------
     // Window, Theme & View Mode Properties
@@ -1582,9 +1595,9 @@ export component MainWindow inherits Window {
             padding: 0px;
             spacing: 0px;
 
-            // Layer 1: Compact Tab Bar (29px, active tab merges cleanly into toolbar)
+            // Layer 1: Compact Tab Bar (30px even height for crisp pixel centering)
             Rectangle {
-                height: 29px;
+                height: 30px;
                 background: Theme.bg;
 
                 // Bottom hairline drawn BEHIND active TabChip so its surface cover masks the seam
@@ -1599,22 +1612,30 @@ export component MainWindow inherits Window {
                 HorizontalLayout {
                     padding-left: 6px;
                     padding-right: 6px;
-                    spacing: 4px;
+                    spacing: 8px;
 
-                    HorizontalLayout {
+                    tabs-area := Rectangle {
                         horizontal-stretch: 1;
-                        spacing: 3px;
+                        min-width: 0px;
+                        height: 30px;
+                        clip: true;
+
+                        private property <length> plus-w: 22px;
+                        private property <length> gap: 3px;
+                        private property <length> avail-tabs-w: max(0px, self.width - self.plus-w - self.gap);
 
                         Flickable {
-                            horizontal-stretch: 1;
-                            height: 29px;
+                            x: 0px;
+                            y: 0px;
+                            width: min(tabs-strip.preferred-width, parent.avail-tabs-w);
+                            height: 30px;
                             content-width: max(self.width, tabs-strip.preferred-width);
                             content-height: self.height;
 
                             tabs-strip := HorizontalLayout {
                                 x: 0px;
                                 y: 0px;
-                                height: 29px;
+                                height: 30px;
                                 spacing: 3px;
                                 alignment: start;
 
@@ -1635,36 +1656,118 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        VerticalLayout {
-                            alignment: center;
-                            FlatBtn {
-                                compact: true;
-                                text: "+";
+                        Rectangle {
+                            x: min(tabs-strip.preferred-width, parent.avail-tabs-w)
+                                + (tabs-strip.preferred-width > 0px ? parent.gap : 0px);
+                            y: round((parent.height - self.height) / 2px) * 1px;
+                            width: parent.plus-w;
+                            height: 22px;
+                            border-radius: Theme.radius;
+                            border-width: 1px;
+                            background: plus-ta.pressed ? Theme.active
+                                : (plus-ta.has-hover ? Theme.hover : transparent);
+                            border-color: (plus-ta.has-hover || plus-ta.pressed) ? Theme.border-strong : transparent;
+
+                            plus-ta := TouchArea {
+                                mouse-cursor: MouseCursor.pointer;
                                 clicked => { root.open-archive(); }
+                            }
+
+                            Text {
+                                width: parent.width;
+                                height: parent.height;
+                                text: "+";
+                                color: (plus-ta.has-hover || plus-ta.pressed) ? Theme.text : Theme.text-dim;
+                                font-size: 13px;
+                                font-weight: 400;
+                                horizontal-alignment: center;
+                                vertical-alignment: center;
                             }
                         }
                     }
 
-                    HorizontalLayout {
-                        spacing: 4px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
 
-                        VerticalLayout {
-                            alignment: center;
-                            FlatBtn {
-                                compact: true;
-                                text: "迷你";
-                                clicked => { root.toggle-mini-mode(); }
-                            }
-                        }
+                        Rectangle {
+                            horizontal-stretch: 0;
+                            height: 22px;
+                            border-radius: 4px;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            background: Theme.stripe;
+                            clip: true;
 
-                        VerticalLayout {
-                            alignment: center;
-                            FlatBtn {
-                                compact: true;
-                                text: root.dark-mode ? "浅色" : "暗色";
-                                clicked => {
-                                    root.dark-mode = !root.dark-mode;
-                                    root.theme-toggled(root.dark-mode);
+                            HorizontalLayout {
+                                horizontal-stretch: 0;
+                                padding: 1px;
+                                spacing: 0px;
+
+                                Rectangle {
+                                    horizontal-stretch: 0;
+                                    border-top-left-radius: 3px;
+                                    border-bottom-left-radius: 3px;
+                                    background: mini-ta.pressed ? Theme.active
+                                        : (mini-ta.has-hover ? Theme.hover : transparent);
+
+                                    mini-ta := TouchArea {
+                                        mouse-cursor: MouseCursor.pointer;
+                                        clicked => { root.toggle-mini-mode(); }
+                                    }
+
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        alignment: center;
+
+                                        Text {
+                                            text: "迷你";
+                                            color: (mini-ta.has-hover || mini-ta.pressed) ? Theme.text : Theme.text-dim;
+                                            font-size: Theme.font-xs;
+                                            font-weight: 400;
+                                            vertical-alignment: center;
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    Rectangle {
+                                        width: 1px;
+                                        height: 12px;
+                                        background: Theme.border;
+                                    }
+                                }
+
+                                Rectangle {
+                                    horizontal-stretch: 0;
+                                    border-top-right-radius: 3px;
+                                    border-bottom-right-radius: 3px;
+                                    background: theme-ta.pressed ? Theme.active
+                                        : (theme-ta.has-hover ? Theme.hover : transparent);
+
+                                    theme-ta := TouchArea {
+                                        mouse-cursor: MouseCursor.pointer;
+                                        clicked => {
+                                            root.dark-mode = !root.dark-mode;
+                                            root.theme-toggled(root.dark-mode);
+                                        }
+                                    }
+
+                                    HorizontalLayout {
+                                        padding-left: 8px;
+                                        padding-right: 8px;
+                                        alignment: center;
+
+                                        Text {
+                                            text: root.dark-mode ? "浅色" : "暗色";
+                                            color: (theme-ta.has-hover || theme-ta.pressed) ? Theme.text : Theme.text-dim;
+                                            font-size: Theme.font-xs;
+                                            font-weight: 400;
+                                            vertical-alignment: center;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -1672,8 +1775,8 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // Layer 2: Dense Action Toolbar (30px, zero clipping)
-            Rectangle {
+            // Layer 2: Dense Action Toolbar (1-row wide >=960px, 2-row compact <960px, zero clipping)
+            if !root.compact-toolbar : Rectangle {
                 height: 30px;
                 background: Theme.surface;
 
@@ -1755,6 +1858,99 @@ export component MainWindow inherits Window {
                 }
             }
 
+            if root.compact-toolbar : Rectangle {
+                background: Theme.surface;
+
+                VerticalLayout {
+                    padding: 0px;
+                    spacing: 0px;
+
+                    // Row 1: Primary I/O, Tools & View Toggles
+                    Rectangle {
+                        height: 28px;
+
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            spacing: 4px;
+
+                            HorizontalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 2px;
+                                alignment: start;
+
+                                VerticalLayout { alignment: center; FlatBtn { text: "打开"; clicked => { root.open-archive(); } } }
+                                VerticalLayout { alignment: center; FlatBtn { text: "智能解压"; primary: true; enabled: root.has-archive; clicked => { root.smart-extract-clicked(); } } }
+                                VerticalLayout { alignment: center; FlatBtn { text: "解压到"; enabled: root.has-archive; clicked => { root.open-extract-dialog(); } } }
+                                VerticalLayout { alignment: center; FlatBtn { text: "压缩"; clicked => { root.open-compress-dialog(); } } }
+
+                                VerticalLayout { alignment: center; padding-left: 3px; padding-right: 3px; Divider { vertical: true; height: 14px; } }
+
+                                VerticalLayout { alignment: center; FlatBtn { text: "密码本"; clicked => { root.open-vault-clicked(); } } }
+                                VerticalLayout { alignment: center; FlatBtn { text: "工具箱"; clicked => { root.open-tools-dialog(); } } }
+                                VerticalLayout { alignment: center; FlatBtn { text: "设置"; clicked => { root.open-settings-dialog(); } } }
+                            }
+
+                            VerticalLayout { alignment: center; Divider { vertical: true; height: 14px; } }
+
+                            HorizontalLayout {
+                                spacing: 2px;
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    FlatBtn {
+                                        text: "目录树";
+                                        active: root.show-dir-tree;
+                                        enabled: root.has-archive;
+                                        clicked => {
+                                            root.show-dir-tree = !root.show-dir-tree;
+                                            root.toggle-dir-tree();
+                                        }
+                                    }
+                                }
+
+                                VerticalLayout {
+                                    alignment: center;
+                                    FlatBtn {
+                                        text: root.gallery-mode ? "列表" : "画廊";
+                                        active: root.gallery-mode;
+                                        enabled: root.has-archive;
+                                        clicked => { root.toggle-gallery-mode(); }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    Divider { line-color: Theme.border-subtle; }
+
+                    // Row 2: In-place Edit, Drag/Copy, Verify, Preview & Probe
+                    Rectangle {
+                        height: 28px;
+
+                        HorizontalLayout {
+                            padding-left: 6px;
+                            padding-right: 6px;
+                            spacing: 2px;
+                            alignment: start;
+
+                            VerticalLayout { alignment: center; FlatBtn { text: "添加"; enabled: root.has-archive; clicked => { root.add-files-clicked(); } } }
+                            VerticalLayout { alignment: center; FlatBtn { text: "新建目录"; enabled: root.has-archive; clicked => { root.create-folder-clicked(); } } }
+                            VerticalLayout { alignment: center; FlatBtn { text: "重命名"; enabled: root.has-archive && root.has-selection; clicked => { root.open-rename-dialog(); } } }
+                            VerticalLayout { alignment: center; FlatBtn { text: "删除"; danger: true; enabled: root.has-archive && root.has-selection; clicked => { root.delete-selected-clicked(); } } }
+                            VerticalLayout { alignment: center; FlatBtn { text: "拖出"; enabled: root.has-archive && root.has-selection; clicked => { root.drag-out-selected(); } } }
+                            VerticalLayout { alignment: center; FlatBtn { text: "复制"; enabled: root.has-archive && root.has-selection; clicked => { root.copy-selected-to-clipboard(); } } }
+
+                            VerticalLayout { alignment: center; padding-left: 3px; padding-right: 3px; Divider { vertical: true; height: 14px; } }
+
+                            VerticalLayout { alignment: center; FlatBtn { text: "校验"; enabled: root.has-archive; clicked => { root.test-archive-clicked(); } } }
+                            VerticalLayout { alignment: center; FlatBtn { text: "预览"; enabled: root.has-archive && root.has-selection; clicked => { root.quick-look-selected(); } } }
+                            VerticalLayout { alignment: center; FlatBtn { text: "试密"; enabled: root.has-archive; clicked => { root.smart-probe-clicked(); } } }
+                        }
+                    }
+                }
+            }
+
             Divider {}
 
             // Layer 3: Navigation, Breadcrumbs, Codepage & Filter (36px)
@@ -1803,6 +1999,7 @@ export component MainWindow inherits Window {
                     VerticalLayout {
                         alignment: center;
                         horizontal-stretch: 1;
+                        min-width: 0px;
 
                         Rectangle {
                             height: 28px;
@@ -1897,7 +2094,7 @@ export component MainWindow inherits Window {
                     if root.has-archive && root.codepage-options.length > 0 : HorizontalLayout {
                         spacing: 4px;
 
-                        Text {
+                        if root.width >= 720px : Text {
                             text: "编码";
                             color: Theme.text-muted;
                             font-size: Theme.font-xs;
@@ -1907,7 +2104,7 @@ export component MainWindow inherits Window {
                         VerticalLayout {
                             alignment: center;
                             ComboBox {
-                                width: 112px;
+                                width: root.width < 760px ? 96px : 112px;
                                 height: 28px;
                                 model: root.codepage-options;
                                 current-index <=> root.codepage-index;
@@ -1923,6 +2120,7 @@ export component MainWindow inherits Window {
                         alignment: center;
                         FilterBoxHost {
                             query <=> root.filter-query;
+                            box-width: root.width < 760px ? 132px : 196px;
                             focus-seq: root.filter-focus-seq;
                             input-focused <=> root.filter-input-focused;
                             edited(q) => { root.filter-changed(q); }
@@ -1959,15 +2157,15 @@ export component MainWindow inherits Window {
                     VerticalLayout {
                         width: start-sv.visible-width;
                         min-height: start-sv.visible-height;
-                        padding: 16px;
+                        padding: root.height < 540px ? 10px : 14px;
                         alignment: center;
 
                         HorizontalLayout {
                             alignment: center;
 
                             VerticalLayout {
-                                width: min(820px, max(320px, start-sv.visible-width - 32px));
-                                spacing: 14px;
+                                width: min(820px, max(280px, start-sv.visible-width - 20px));
+                                spacing: root.height < 540px ? 8px : 12px;
 
                                 Rectangle {
                                     background: Theme.surface;
@@ -2012,7 +2210,7 @@ export component MainWindow inherits Window {
                                             text: "最近打开 (" + root.recent-items.length + ")";
                                             color: Theme.text;
                                             font-size: Theme.font-xs;
-                                            font-weight: 600;
+                                            font-weight: 500;
                                             vertical-alignment: center;
                                         }
 
@@ -2055,7 +2253,8 @@ export component MainWindow inherits Window {
                                                         font-weight: 500;
                                                         vertical-alignment: center;
                                                         overflow: TextOverflow.elide;
-                                                        max-width: 340px;
+                                                        min-width: 0px;
+                                                        max-width: root.width < 760px ? 190px : 340px;
                                                     }
 
                                                     Text {
@@ -2065,6 +2264,7 @@ export component MainWindow inherits Window {
                                                         font-size: Theme.font-xs;
                                                         vertical-alignment: center;
                                                         horizontal-alignment: TextHorizontalAlignment.right;
+                                                        min-width: 0px;
                                                         horizontal-stretch: 1;
                                                         overflow: TextOverflow.elide;
                                                     }
@@ -2082,7 +2282,7 @@ export component MainWindow inherits Window {
                                         text: "快捷键";
                                         color: Theme.text;
                                         font-size: Theme.font-xs;
-                                        font-weight: 600;
+                                        font-weight: 500;
                                     }
 
                                     Rectangle {
@@ -2092,31 +2292,33 @@ export component MainWindow inherits Window {
                                         border-radius: Theme.radius;
 
                                         HorizontalLayout {
-                                            padding: 10px;
-                                            spacing: 24px;
+                                            padding: root.width < 760px ? 8px : 10px;
+                                            spacing: root.width < 760px ? 10px : 24px;
 
                                             VerticalLayout {
                                                 horizontal-stretch: 1;
+                                                min-width: 0px;
                                                 spacing: 2px;
-                                                ShortcutHintRow { keys: "Ctrl+O"; desc: "打开归档"; }
-                                                ShortcutHintRow { keys: "Ctrl+N"; desc: "新建压缩归档"; }
-                                                ShortcutHintRow { keys: "F5"; desc: "智能解压"; }
-                                                ShortcutHintRow { keys: "Ctrl+E"; desc: "解压选项对话框"; }
-                                                ShortcutHintRow { keys: "Ctrl+T"; desc: "校验归档完整性"; }
-                                                ShortcutHintRow { keys: "Ctrl+K"; desc: "本地加密密码本"; }
-                                                ShortcutHintRow { keys: "Ctrl+C"; desc: "复制虚拟文件到剪贴板"; }
+                                                ShortcutHintRow { compact: root.width < 760px; keys: "Ctrl+O"; desc: "打开归档"; }
+                                                ShortcutHintRow { compact: root.width < 760px; keys: "Ctrl+N"; desc: "新建压缩归档"; }
+                                                ShortcutHintRow { compact: root.width < 760px; keys: "F5"; desc: "智能解压"; }
+                                                ShortcutHintRow { compact: root.width < 760px; keys: "Ctrl+E"; desc: "解压选项对话框"; }
+                                                ShortcutHintRow { compact: root.width < 760px; keys: "Ctrl+T"; desc: "校验归档完整性"; }
+                                                ShortcutHintRow { compact: root.width < 760px; keys: "Ctrl+K"; desc: "本地加密密码本"; }
+                                                ShortcutHintRow { compact: root.width < 760px; keys: "Ctrl+C"; desc: "复制虚拟文件到剪贴板"; }
                                             }
 
                                             VerticalLayout {
                                                 horizontal-stretch: 1;
+                                                min-width: 0px;
                                                 spacing: 2px;
-                                                ShortcutHintRow { keys: "/"; keys2: "Ctrl+F"; desc: "实时过滤文件名"; }
-                                                ShortcutHintRow { keys: "Space"; desc: "快速预览 (Quick Look)"; }
-                                                ShortcutHintRow { keys: "Enter"; desc: "进入目录 / 打开条目"; }
-                                                ShortcutHintRow { keys: "Backspace"; desc: "返回上级 / 外层归档"; }
-                                                ShortcutHintRow { keys: "F2"; keys2: "Del"; desc: "重命名 / 删除选中项"; }
-                                                ShortcutHintRow { keys: "Ctrl+B"; keys2: "Ctrl+G"; desc: "切换目录树 / 画廊视图"; }
-                                                ShortcutHintRow { keys: "Esc"; desc: "关闭弹窗 / 返回列表"; }
+                                                ShortcutHintRow { compact: root.width < 760px; keys: "/"; keys2: "Ctrl+F"; desc: "实时过滤文件名"; }
+                                                ShortcutHintRow { compact: root.width < 760px; keys: "Space"; desc: "快速预览 (Quick Look)"; }
+                                                ShortcutHintRow { compact: root.width < 760px; keys: "Enter"; desc: "进入目录 / 打开条目"; }
+                                                ShortcutHintRow { compact: root.width < 760px; keys: "Backspace"; desc: "返回上级 / 外层归档"; }
+                                                ShortcutHintRow { compact: root.width < 760px; keys: "F2"; keys2: "Del"; desc: "重命名 / 删除选中项"; }
+                                                ShortcutHintRow { compact: root.width < 760px; keys: "Ctrl+B"; keys2: "Ctrl+G"; desc: "切换目录树 / 画廊视图"; }
+                                                ShortcutHintRow { compact: root.width < 760px; keys: "Esc"; desc: "关闭弹窗 / 返回列表"; }
                                             }
                                         }
                                     }
@@ -2132,7 +2334,7 @@ export component MainWindow inherits Window {
                     spacing: 0px;
 
                     if root.show-dir-tree : Rectangle {
-                        width: 204px;
+                        width: root.width < 760px ? 156px : 204px;
                         background: Theme.surface;
 
                         VerticalLayout {
@@ -2152,7 +2354,7 @@ export component MainWindow inherits Window {
                                         text: "目录";
                                         color: Theme.text-muted;
                                         font-size: Theme.font-xs;
-                                        font-weight: 600;
+                                        font-weight: 500;
                                         vertical-alignment: center;
                                     }
 
@@ -2160,7 +2362,7 @@ export component MainWindow inherits Window {
                                         text: root.dir-count-text;
                                         color: Theme.text-muted;
                                         font-family: Theme.mono;
-                                        font-size: 10.5px;
+                                        font-size: Theme.font-badge;
                                         vertical-alignment: center;
                                     }
                                 }
@@ -2184,9 +2386,14 @@ export component MainWindow inherits Window {
 
                     if root.show-dir-tree : Divider { vertical: true; }
 
-                    Rectangle {
+                    file-pane := Rectangle {
                         horizontal-stretch: 1;
+                        min-width: 0px;
                         background: Theme.bg;
+
+                        private property <bool> show-crc: self.width >= 600px;
+                        private property <bool> show-packed: self.width >= 520px;
+                        private property <bool> show-modified: self.width >= 420px;
 
                         // Mode A: High-Density Sortable File Table
                         if !root.gallery-mode : VerticalLayout {
@@ -2204,7 +2411,7 @@ export component MainWindow inherits Window {
 
                                     ColumnHeaderCell {
                                         horizontal-stretch: 1;
-                                        min-width: 164px;
+                                        min-width: 120px;
                                         label: "名称";
                                         col-id: 0;
                                         active-sort-col: root.sort-column;
@@ -2223,7 +2430,7 @@ export component MainWindow inherits Window {
                                         sort-clicked(c) => { root.sort-by-column(c); }
                                     }
 
-                                    ColumnHeaderCell {
+                                    if file-pane.show-packed : ColumnHeaderCell {
                                         width: 80px;
                                         label: "压缩后";
                                         col-id: 2;
@@ -2243,7 +2450,7 @@ export component MainWindow inherits Window {
                                         sort-clicked(c) => { root.sort-by-column(c); }
                                     }
 
-                                    ColumnHeaderCell {
+                                    if file-pane.show-modified : ColumnHeaderCell {
                                         width: 124px;
                                         label: "修改时间";
                                         col-id: 4;
@@ -2253,7 +2460,7 @@ export component MainWindow inherits Window {
                                         sort-clicked(c) => { root.sort-by-column(c); }
                                     }
 
-                                    ColumnHeaderCell {
+                                    if file-pane.show-crc : ColumnHeaderCell {
                                         width: 74px;
                                         label: "CRC32";
                                         clickable: false;
@@ -2273,6 +2480,9 @@ export component MainWindow inherits Window {
                                     height: 100%;
                                     rows: root.rows;
                                     focused-row: root.selected-row-index;
+                                    show-packed: file-pane.show-packed;
+                                    show-modified: file-pane.show-modified;
+                                    show-crc: file-pane.show-crc;
 
                                     row-clicked(r) => {
                                         root-fs.focus();
@@ -2464,11 +2674,11 @@ export component MainWindow inherits Window {
                 }
             }
 
-            // Layer 7: Compact Status Bar (22px)
+            // Layer 7: Compact Status Bar (24px even height for crisp pixel centering)
             Divider {}
 
             Rectangle {
-                height: 22px;
+                height: 24px;
                 background: Theme.panel;
 
                 HorizontalLayout {
@@ -2491,6 +2701,7 @@ export component MainWindow inherits Window {
                         font-size: Theme.font-xs;
                         vertical-alignment: center;
                         overflow: TextOverflow.elide;
+                        min-width: 0px;
                         horizontal-stretch: 1;
                     }
 
@@ -2498,7 +2709,7 @@ export component MainWindow inherits Window {
                         text: "|";
                         color: Theme.text-disabled;
                         font-family: Theme.mono;
-                        font-size: 10.5px;
+                        font-size: Theme.font-badge;
                         vertical-alignment: center;
                     }
 
@@ -2506,7 +2717,7 @@ export component MainWindow inherits Window {
                         text: "[" + root.security-alert-text + "]";
                         color: Theme.danger;
                         font-family: Theme.mono;
-                        font-size: 10.5px;
+                        font-size: Theme.font-badge;
                         font-weight: 700;
                         vertical-alignment: center;
                         overflow: TextOverflow.elide;
@@ -2517,7 +2728,7 @@ export component MainWindow inherits Window {
                         text: "[" + root.archive-format-badge + "]";
                         color: Theme.accent;
                         font-family: Theme.mono;
-                        font-size: 10.5px;
+                        font-size: Theme.font-badge;
                         font-weight: 700;
                         vertical-alignment: center;
                     }
@@ -2526,7 +2737,7 @@ export component MainWindow inherits Window {
                         text: "[SOLID]";
                         color: Theme.info;
                         font-family: Theme.mono;
-                        font-size: 10.5px;
+                        font-size: Theme.font-badge;
                         font-weight: 600;
                         vertical-alignment: center;
                     }
@@ -2535,7 +2746,7 @@ export component MainWindow inherits Window {
                         text: "[ENC]";
                         color: Theme.warning;
                         font-family: Theme.mono;
-                        font-size: 10.5px;
+                        font-size: Theme.font-badge;
                         font-weight: 600;
                         vertical-alignment: center;
                     }
@@ -2544,8 +2755,9 @@ export component MainWindow inherits Window {
                         text: root.archive-summary-text;
                         color: Theme.text-dim;
                         font-family: Theme.mono;
-                        font-size: 10.5px;
+                        font-size: Theme.font-badge;
                         vertical-alignment: center;
+                        overflow: TextOverflow.elide;
                     }
                 }
             }
@@ -2560,8 +2772,8 @@ export component MainWindow inherits Window {
             Rectangle {
                 width: min(420px, max(280px, parent.width - 60px));
                 height: 112px;
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
+                x: round((parent.width - self.width) / 2px) * 1px;
+                y: round((parent.height - self.height) / 2px) * 1px;
                 border-radius: Theme.radius;
                 background: Theme.surface;
                 border-width: 2px;

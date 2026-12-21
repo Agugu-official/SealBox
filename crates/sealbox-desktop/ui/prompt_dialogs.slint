@@ -29,11 +29,12 @@ export component PasswordPromptDialog {
         max-modal-height: 300px;
         close => { root.cancel(); }
 
-        ScrollView {
+        pw-sv := ScrollView {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
 
             VerticalLayout {
+                width: pw-sv.visible-width;
                 padding: 12px;
                 spacing: 8px;
 
@@ -42,6 +43,7 @@ export component PasswordPromptDialog {
                     Text { text: "密码"; color: Theme.text-dim; font-size: Theme.font-xs; width: 52px; vertical-alignment: center; }
                     LineEdit {
                         horizontal-stretch: 1;
+                        min-width: 0px;
                         placeholder-text: "输入归档密码...";
                         input-type: InputType.password;
                         text <=> root.password;
@@ -54,6 +56,7 @@ export component PasswordPromptDialog {
                     Text { text: "2FA 密钥"; color: Theme.text-dim; font-size: Theme.font-xs; width: 52px; vertical-alignment: center; }
                     LineEdit {
                         horizontal-stretch: 1;
+                        min-width: 0px;
                         placeholder-text: "可选双因素密钥文件...";
                         text <=> root.keyfile-path;
                     }
@@ -137,11 +140,12 @@ export component ExtractDialog {
         max-modal-height: 400px;
         close => { root.cancel(); }
 
-        ScrollView {
+        ex-sv := ScrollView {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
 
             VerticalLayout {
+                width: ex-sv.visible-width;
                 padding: 12px;
                 spacing: 10px;
 
@@ -150,6 +154,7 @@ export component ExtractDialog {
                     Text { text: "目标目录"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
                     LineEdit {
                         horizontal-stretch: 1;
+                        min-width: 0px;
                         placeholder-text: "解压输出目录...";
                         text <=> root.output-dir;
                         accepted(_) => { root.start(); }
@@ -260,11 +265,12 @@ export component RenameDialog {
         max-modal-height: 240px;
         close => { root.cancel(); }
 
-        ScrollView {
+        rn-sv := ScrollView {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
 
             VerticalLayout {
+                width: rn-sv.visible-width;
                 padding: 12px;
                 spacing: 8px;
 
@@ -299,6 +305,7 @@ export component RenameDialog {
                     Text { text: "新路径"; color: Theme.text-dim; font-size: Theme.font-xs; width: 42px; vertical-alignment: center; }
                     LineEdit {
                         horizontal-stretch: 1;
+                        min-width: 0px;
                         placeholder-text: "归档内相对路径 (/ 分隔)...";
                         text <=> root.new-path;
                         accepted(_) => { root.confirm(); }
@@ -358,16 +365,17 @@ export component SavePasswordBanner {
                 text: "保存本次密码到密码本" + (root.archive-hint != "" ? " (" + root.archive-hint + ")" : "");
                 color: Theme.text;
                 font-size: Theme.font-xs;
-                font-weight: 600;
+                font-weight: 500;
                 vertical-alignment: center;
                 overflow: TextOverflow.elide;
+                min-width: 0px;
                 horizontal-stretch: 1;
             }
 
             VerticalLayout {
                 alignment: center;
                 LineEdit {
-                    width: 180px;
+                    width: root.width < 700px ? 128px : 180px;
                     placeholder-text: "标签名称...";
                     text <=> root.label;
                     accepted(_) => { root.save(); }
@@ -404,11 +412,12 @@ export component SettingsDialog {
         max-modal-height: 390px;
         close => { root.cancel(); }
 
-        ScrollView {
+        st-sv := ScrollView {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
 
             VerticalLayout {
+                width: st-sv.visible-width;
                 padding: 12px;
                 spacing: 10px;
 
@@ -416,7 +425,7 @@ export component SettingsDialog {
                     text: "密码本安全";
                     color: Theme.text;
                     font-size: Theme.font-xs;
-                    font-weight: 600;
+                    font-weight: 500;
                 }
 
                 HorizontalLayout {
@@ -488,7 +497,7 @@ export component SettingsDialog {
                     text: "默认解压行为";
                     color: Theme.text;
                     font-size: Theme.font-xs;
-                    font-weight: 600;
+                    font-weight: 500;
                 }
 
                 HorizontalLayout {

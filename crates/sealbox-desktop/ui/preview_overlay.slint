@@ -97,8 +97,8 @@ export component PreviewOverlay {
             Rectangle {
                 width: max(280px, parent.width - 36px);
                 height: max(240px, parent.height - 32px);
-                x: (parent.width - self.width) / 2;
-                y: (parent.height - self.height) / 2;
+                x: round((parent.width - self.width) / 2px) * 1px;
+                y: round((parent.height - self.height) / 2px) * 1px;
                 background: Theme.surface;
                 border-width: 1px;
                 border-color: Theme.border-strong;
@@ -204,8 +204,8 @@ export component PreviewOverlay {
                                     height: max(img-stage.height - 12px, (img-stage.height - 12px) * root.zoom-percent / 100);
 
                                     Image {
-                                        x: (parent.width - self.width) / 2;
-                                        y: (parent.height - self.height) / 2;
+                                        x: round((parent.width - self.width) / 2px) * 1px;
+                                        y: round((parent.height - self.height) / 2px) * 1px;
                                         width: max(64px, (img-stage.width - 24px) * root.zoom-percent / 100);
                                         height: max(64px, (img-stage.height - 24px) * root.zoom-percent / 100);
                                         source: root.preview-image;
@@ -216,14 +216,14 @@ export component PreviewOverlay {
 
                             if root.can-prev : NavBtn {
                                 x: 8px;
-                                y: (parent.height - self.height) / 2;
+                                y: round((parent.height - self.height) / 2px) * 1px;
                                 glyph: "<";
                                 clicked => { root.prev-image(); }
                             }
 
                             if root.can-next : NavBtn {
                                 x: parent.width - self.width - 8px;
-                                y: (parent.height - self.height) / 2;
+                                y: round((parent.height - self.height) / 2px) * 1px;
                                 glyph: ">";
                                 clicked => { root.next-image(); }
                             }
@@ -345,7 +345,7 @@ export component PreviewOverlay {
                                             : "Esc 关闭";
                                 color: Theme.text-muted;
                                 font-family: Theme.mono;
-                                font-size: 10.5px;
+                                font-size: Theme.font-badge;
                                 vertical-alignment: center;
                                 horizontal-stretch: 1;
                                 overflow: TextOverflow.elide;
@@ -374,7 +374,7 @@ export component PreviewOverlay {
                                 text: root.image-index-text;
                                 color: Theme.text-dim;
                                 font-family: Theme.mono;
-                                font-size: 10.5px;
+                                font-size: Theme.font-badge;
                                 vertical-alignment: center;
                             }
                         }
