@@ -35,5 +35,5 @@
   - Windows 原生 `7z.dll` 准备（仅在 `build/native/win-x64/7z.dll` 缺失时）：`powershell -ExecutionPolicy Bypass -File scripts/build-7z.ps1`
 - **假绿陷阱**：[sevenzip_e2e.rs](crates/sealbox-core/tests/sevenzip_e2e.rs) 在缺少 `build/native/win-x64/7z.dll` 时会静默跳过并判绿。凡修改原生引擎、`sealbox-7z-sys` 或归档读写链路，必须跑 `cargo test -p sealbox-core --test sevenzip_e2e -- --nocapture` 并确认输出不含 `Skipping E2E`。
   - **反假测试与先排己雷**：严禁空断言或重型伪造桩“假测试”；缺陷定性前先排查本地脏状态与旧构建，缺改动前基线不断言本次引入。
-- **交付与提交纪律**：修改前保留工作树中与本任务无关的并行改动；按可独立审阅/回退的逻辑单元分批提交，仅完整完成且通过对应验证的改动可合入 `main`（**半成品不得提交**）；提交前核对 `git status --short` 与 `git diff`，仅显式 `git add <路径>`（禁 `git add -A` 卷入并行改动、私有凭据或构建产物），**共享工作树严禁全局 `git stash`**；英文 Conventional 标题、按需中文正文，手写逻辑与大规模脚本/机械生成物分开提交；同步远端用 `git fetch --prune` + 快进（`--ff-only`），遇活改动重叠停下汇报，废弃/合并临时分支后清理远端与本地追踪引用；交付时汇报实际改动文件、验证命令与真实结果（含 E2E 是否实跑）及未决项。
+- **交付与提交纪律**：修改前保留工作树中与本任务无关的并行改动；按可独立审阅/回退的逻辑单元分批推进，单人维护期**完整完成且通过对应验证的任务（用户未要求暂缓提交时）可自主本地 `git commit`**（**半成品或未验证项不得提交**；`git push` 须待用户显式指令）；提交前核对 `git status --short` 与 `git diff`，仅显式 `git add <路径>`（禁 `git add -A` 卷入并行改动、私有凭据或构建产物），**共享工作树严禁全局 `git stash`**；英文 Conventional 标题、按需中文正文，手写逻辑与大规模脚本/机械生成物分开提交；同步远端用 `git fetch --prune` + 快进（`--ff-only`），遇活改动重叠停下汇报，废弃/合并临时分支后清理远端与本地追踪引用；交付时汇报实际改动文件、验证命令与真实结果（含 E2E 是否实跑）及未决项。
   - **证据分层与盲区明示**：交付时严格区分「源码推导 / 静态检查」与「真实运行期实测（真 `7z.dll` / Slint 桌面交互）」，并如实注明未覆盖平台与 `foss` 分轨边界。
