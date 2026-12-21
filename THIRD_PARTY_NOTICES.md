@@ -1,0 +1,92 @@
+# Third-Party Notices & Dual-Flavor Licensing
+
+SealBox source code is licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**. See [LICENSE](LICENSE) for the full license text.
+
+This document summarizes the licenses of native and Rust third-party components incorporated into or dynamically loaded by SealBox, as well as the strict licensing boundary between SealBox's **`full`** and **`foss`** distribution flavors.
+
+---
+
+## 1. Dual-Flavor Distribution (`full` vs `foss`) & UnRAR Isolation
+
+SealBox maintains two strictly separated build flavors controlled by the `SEALBOX_ENABLE_UNRAR` CMake/environment boundary and the `sealbox-core/foss` (`sealbox-7z-sys/foss`, `sealbox-ffi/foss`) Cargo feature:
+
+| Flavor | Engine & Build Configuration | RAR / RAR5 Decompression | License Compliance Scope |
+| :--- | :--- | :--- | :--- |
+| **`full`** (default) | `SEALBOX_ENABLE_UNRAR=ON`, `scripts/build-7z.ps1` (default), `scripts/package-win-portable.ps1` | Enabled (read/extract only via `7z.dll` / `7z.so` / `7z.dylib`) | Includes the non-OSI **unRAR license restriction** (GitHub Releases / direct downloads) |
+| **`foss`** | `SEALBOX_ENABLE_UNRAR=OFF`, Cargo `--features sealbox-core/foss` (or `sealbox-ffi/foss`), `scripts/build-7z.ps1 -Foss`, `scripts/package-win-portable.ps1 -Foss` | **Excluded** (RAR objects stripped from `7z.dll` / `7z.so` / `7z.dylib` and disabled in `sealbox-engine-7z`) | **Pure OSI-approved open-source & public-domain components only** (suitable for F-Droid and strict FOSS channels) |
+
+### unRAR License Restriction (`full` flavor ONLY — excluded from `foss`)
+
+In **`full`** builds, RAR / RAR5 decompression in `7z.dll` / `7z.so` / `7z.dylib` (`CPP/7zip/Compress/Rar*`) is derived from the unRAR source code:
+
+- All copyrights to RAR and the original unRAR code are owned by **Alexander Roshal**.
+- Those files are governed by both the **GNU LGPL v2.1+** and the **unRAR license restriction** (a non-OSI restriction):
+
+> The unRAR sources cannot be used to re-create the RAR compression algorithm, which is proprietary. Distribution of modified unRAR sources in separate form or as a part of other software is permitted, provided that it is clearly stated in the documentation and source comments that the code may not be used to develop a RAR (WinRAR) compatible archiver.
+
+SealBox uses unRAR decompression strictly for reading/extracting existing RAR archives in `full` builds and never implements RAR compression. In **`foss`** builds (`SEALBOX_ENABLE_UNRAR=OFF` / `-Foss`), all unRAR source/object files and format handlers are excluded.
+
+---
+
+## 2. Native Archive Engine: `7-Zip` & `mcmilk/7-Zip-zstd`
+
+SealBox's thin C++17 COM adapter (`engine/sealbox-engine-7z`) dynamically loads the native `7z.dll` / `7z.so` / `7z.dylib` shared library at runtime and discovers formats through 7-Zip v23+ COM vtables. By default, SealBox builds against [`mcmilk/7-Zip-zstd`](https://github.com/mcmilk/7-Zip-zstd) (default tag `v26.05-v1.5.7-R1` in `scripts/build-7z.ps1`), and also supports building against upstream official 7-Zip ([`ip7z/7zip`](https://github.com/ip7z/7zip)) via `-Upstream official`.
+
+### Upstream 7-Zip
+- **Copyright**: Copyright (C) 1999–2026 Igor Pavlov ([https://www.7-zip.org/](https://www.7-zip.org/))
+- **Licenses**:
+  - Most 7-Zip source files: **GNU Lesser General Public License v2.1 or later (`LGPL-2.1-or-later`)**
+  - LZMA SDK portions: **Public Domain** (Igor Pavlov)
+  - LZFSE decoder (`CPP/7zip/Compress/LzfseDecoder.cpp`, derived from Apple Inc.): **BSD-3-Clause**
+  - Zstd decoder (`C/zstd/*`, derived from Facebook/Meta): **BSD-3-Clause**
+  - XXH64 (`C/Xxh64.c`, derived from Yann Collet): **BSD-2-Clause**
+  - RAR decompression (`CPP/7zip/Compress/Rar*`, **`full` flavor only**): **LGPL-2.1-or-later with unRAR license restriction** (omitted in `foss` builds)
+
+### `mcmilk/7-Zip-zstd` Codec & Cipher Extensions
+- **Upstream**: Tino Reichardt & contributors ([https://github.com/mcmilk/7-Zip-zstd](https://github.com/mcmilk/7-Zip-zstd))
+- **Bundled codec / cipher licenses**:
+  - **Zstandard (`zstd`)** (Yann Collet / Meta): **BSD-3-Clause**
+  - **Brotli** (Google): **MIT**
+  - **LZ4** (Yann Collet): **BSD-2-Clause**
+  - **LZ5** & **Lizard** (Przemyslaw Skibinski): **BSD-2-Clause**
+  - **Fast-LZMA2** (Conor McCarthy): **BSD-3-Clause**
+  - **Extended cipher plugins** (XChaCha20, XChaCha20-Poly1305, Ascon, AEGIS integrations): **LGPL-2.1-or-later**
+
+---
+
+## 3. Embedded Database: Bundled SQLite
+
+- **Component**: **SQLite** ([https://www.sqlite.org/](https://www.sqlite.org/)), statically bundled into `sealbox-core` via `rusqlite` (`features = ["bundled"]`) / `libsqlite3-sys` for the local encrypted password vault (paired with pure-Rust Argon2id + AES-256-GCM; no OpenSSL).
+- **License**:
+  - SQLite C amalgamation: **Public Domain** (dedicated to the public domain by its authors)
+  - `rusqlite` & `libsqlite3-sys` Rust bindings: **MIT**
+
+---
+
+## 4. Desktop GUI Framework: Slint
+
+- **Component**: **`slint`** and **`slint-build`** (SixtyFPS GmbH, [https://slint.dev/](https://slint.dev/)), used by `crates/sealbox-desktop`.
+- **Upstream Multi-License**: `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0`
+- **Usage in SealBox**: SealBox is open-source software licensed under `GPL-3.0-or-later` and distributes `sealbox-desktop` with Slint under the **GNU General Public License v3.0 (`GPL-3.0-only`)** option (making the combined `sealbox-desktop` binary subject to GPLv3 terms). Commercial and Royalty-Free licenses for Slint remain available directly from SixtyFPS GmbH.
+
+---
+
+## 5. Key Rust Workspace Crates (`Cargo.toml`)
+
+Direct third-party dependencies declared in the root workspace [`Cargo.toml`](Cargo.toml) (SPDX identifiers verified against `cargo metadata`):
+
+| Category | Crate(s) | License (SPDX) |
+| :--- | :--- | :--- |
+| **Desktop UI** | `slint`, `slint-build` | `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0` |
+| **Mobile / Native FFI** (`sealbox-ffi`) | `uniffi` | `MPL-2.0` |
+| **Encrypted Local Vault** | `rusqlite` (`bundled` SQLite) | `MIT` (Rust bindings) + **Public Domain** (SQLite) |
+| **Pure-Rust Cryptography & Hashing** | `argon2`, `hkdf`, `hmac`, `crc32fast`, `blake2`, `sha2`, `sha1`, `md-5` | `MIT OR Apache-2.0` |
+| **Pure-Rust Cryptography & Hashing** | `zeroize`, `aes-gcm` | `Apache-2.0 OR MIT` |
+| **Pure-Rust Cryptography & Hashing** | `blake3` | `CC0-1.0 OR Apache-2.0 OR Apache-2.0 WITH LLVM-exception` |
+| **Encoding Detection & Repair** | `chardetng` | `Apache-2.0 OR MIT` |
+| **Encoding Detection & Repair** | `encoding_rs` | `(Apache-2.0 OR MIT) AND BSD-3-Clause` |
+| **Core, Concurrency & Preview** | `thiserror`, `serde`, `serde_json`, `rayon`, `image` | `MIT OR Apache-2.0` |
+| **Native File Dialogs** | `rfd` | `MIT` |
+| **CLI & Build / Platform Glue** | `clap`, `windows-sys`, `cmake` | `MIT OR Apache-2.0` |
+
+> **Note**: `MPL-2.0` (used by `uniffi` in `sealbox-ffi`) is compatible with `GPL-3.0-or-later`. To audit the complete resolved transitive Rust dependency graph and licenses locked in `Cargo.lock`, run `cargo metadata --format-version 1`.

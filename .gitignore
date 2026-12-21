@@ -7,6 +7,7 @@
 /build/
 **/build/
 /out/
+/dist/
 cmake-build-*/
 *.obj
 *.o
@@ -21,7 +22,6 @@ cmake-build-*/
 *.exe
 
 # Keep checked-in third-party/vendor scripts or explicit configs, ignore downloaded SDKs
-/third_party/
 /vendor/7zip/
 
 # Android / Gradle
