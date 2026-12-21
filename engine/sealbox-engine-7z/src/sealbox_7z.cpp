@@ -927,6 +927,75 @@ bool is_safe_volume_name(const wchar_t* name) {
     return is_safe_path_component(utf8);
 }
 
+bool is_junk_archive_path(const std::vector<std::string>& parts) noexcept {
+    if (parts.empty()) return false;
+    for (const auto& part : parts) {
+        if (part.size() >= 2 && part[0] == '.' && part[1] == '_') {
+            return true;
+        }
+        if (to_lower_ascii(part) == "__macosx") {
+            return true;
+        }
+    }
+    const std::string leaf = to_lower_ascii(parts.back());
+    return leaf == ".ds_store"
+        || leaf == "thumbs.db"
+        || leaf == "ehthumbs.db"
+        || leaf == "desktop.ini";
+}
+
+void write_missing_volume_buf(const SbOpenOptions* options, const std::string& vol_name) noexcept {
+    if (!options || !options->missing_volume_buf || options->missing_volume_buf_len == 0) {
+        return;
+    }
+    const size_t copy_len = (std::min)(vol_name.size(), options->missing_volume_buf_len - 1);
+    if (copy_len > 0) {
+        std::memcpy(options->missing_volume_buf, vol_name.data(), copy_len);
+    }
+    options->missing_volume_buf[copy_len] = '\0';
+}
+
+bool extract_missing_volume_from_archive(IInArchive* arc, std::string& out_vol) {
+    out_vol.clear();
+    if (!arc) return false;
+    PropVariantGuard err_p;
+    if (arc->GetArchiveProperty(kpid::kError, &err_p.prop) != S_OK
+        || err_p.prop.vt != VT_BSTR || !err_p.prop.bstrVal) {
+        return false;
+    }
+    const std::string err_utf8 = bstr_to_utf8(err_p.prop.bstrVal);
+    const std::string lower = to_lower_ascii(err_utf8);
+    size_t prefix_len = 0;
+    if (lower.rfind("missing volume : ", 0) == 0) {
+        prefix_len = 17;
+    } else if (lower.rfind("missing volume:", 0) == 0) {
+        prefix_len = 15;
+    } else {
+        return false;
+    }
+    size_t start = prefix_len;
+    while (start < err_utf8.size() && (err_utf8[start] == ' ' || err_utf8[start] == '\t')) {
+        ++start;
+    }
+    size_t end = err_utf8.size();
+    while (end > start && (err_utf8[end - 1] == ' ' || err_utf8[end - 1] == '\t'
+                           || err_utf8[end - 1] == '\r' || err_utf8[end - 1] == '\n')) {
+        --end;
+    }
+    if (end <= start) return false;
+    out_vol = err_utf8.substr(start, end - start);
+    return true;
+}
+
+uint32_t get_archive_error_flags(IInArchive* arc) {
+    if (!arc) return 0;
+    PropVariantGuard flags_p;
+    if (arc->GetArchiveProperty(kpid::kErrorFlags, &flags_p.prop) == S_OK) {
+        return static_cast<uint32_t>(prop_to_u64(flags_p.prop, 0));
+    }
+    return 0;
+}
+
 std::wstring format_dict_size_wide(uint64_t bytes) {
     if (bytes == 0) return {};
     constexpr uint64_t kGiB = 1ULL << 30;
@@ -1645,6 +1714,12 @@ public:
 
     const std::wstring& final_file_path() const noexcept { return final_file_path_; }
 
+    void apply_mtime(const FILETIME& ft) noexcept {
+        if (handle_ != INVALID_HANDLE_VALUE) {
+            (void)::SetFileTime(handle_, nullptr, nullptr, &ft);
+        }
+    }
+
     static SafePathResult create(const std::filesystem::path& path, ComPtr<FileOutStream>& out_stream) {
         out_stream.reset();
         const std::wstring wpath = to_win32_long_path(path);
@@ -1792,6 +1867,8 @@ public:
         const std::vector<std::string>& parts,
         bool is_dir,
         uint32_t conflict_policy,
+        bool entry_has_mtime,
+        int64_t entry_mtime_unix_secs,
         const std::string& origin_security_tag,
         std::shared_ptr<ExtractWriteAccounting> acct,
         ComPtr<FileOutStream>& out_stream
@@ -1932,7 +2009,7 @@ public:
                 return SafePathResult::IoError;
             }
         } else {
-            // SB_CONFLICT_OVERWRITE
+            // SB_CONFLICT_OVERWRITE and SB_CONFLICT_OVERWRITE_OLDER
             std::filesystem::path full_dest = cur / std::filesystem::u8path(parts.back());
             std::wstring wpath = to_win32_long_path(full_dest);
             const DWORD pre_attrs = ::GetFileAttributesW(wpath.c_str());
@@ -2015,6 +2092,14 @@ public:
             return SafePathResult::UnsafeSymlink;
         }
 
+        if (!created_new && conflict_policy == SB_CONFLICT_OVERWRITE_OLDER) {
+            const int64_t existing_mtime = filetime_to_unix_secs(info.ftLastWriteTime);
+            if (!entry_has_mtime || entry_mtime_unix_secs <= existing_mtime) {
+                ::CloseHandle(h);
+                return SafePathResult::Skipped;
+            }
+        }
+
         if (!created_new) {
             LARGE_INTEGER zero{};
             if (!::SetFilePointerEx(h, zero, nullptr, FILE_BEGIN) || !::SetEndOfFile(h)) {
@@ -2081,6 +2166,20 @@ public:
             ::close(fd_);
             fd_ = -1;
         }
+    }
+
+    void apply_mtime(const FILETIME& ft) noexcept {
+        if (fd_ < 0) return;
+        const uint64_t ticks = (static_cast<uint64_t>(ft.dwHighDateTime) << 32) | ft.dwLowDateTime;
+        constexpr uint64_t kEpochDiff = 116444736000000000ULL;
+        if (ticks < kEpochDiff) return;
+        const uint64_t unix_ticks = ticks - kEpochDiff;
+        struct timespec ts[2]{};
+        ts[0].tv_sec = 0;
+        ts[0].tv_nsec = UTIME_OMIT;
+        ts[1].tv_sec = static_cast<time_t>(unix_ticks / 10000000ULL);
+        ts[1].tv_nsec = static_cast<long>((unix_ticks % 10000000ULL) * 100ULL);
+        (void)::futimens(fd_, ts);
     }
 
     static SafePathResult create(const std::filesystem::path& path, ComPtr<FileOutStream>& out_stream) {
@@ -2177,6 +2276,8 @@ public:
         const std::vector<std::string>& parts,
         bool is_dir,
         uint32_t conflict_policy,
+        bool entry_has_mtime,
+        int64_t entry_mtime_unix_secs,
         const std::string& origin_security_tag,
         std::shared_ptr<ExtractWriteAccounting> acct,
         ComPtr<FileOutStream>& out_stream
@@ -2212,6 +2313,7 @@ public:
         }
 
         int fd = -1;
+        bool created_new = false;
         if (conflict_policy == SB_CONFLICT_SKIP) {
             const std::string& leaf = parts.back();
             fd = ::openat(
@@ -2220,7 +2322,9 @@ public:
                 O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK,
                 0644
             );
-            if (fd < 0) {
+            if (fd >= 0) {
+                created_new = true;
+            } else {
                 const int err = errno;
                 if (err == EEXIST || err == ELOOP) {
                     struct stat st{};
@@ -2260,6 +2364,7 @@ public:
                     0644
                 );
                 if (fd >= 0) {
+                    created_new = true;
                     break;
                 }
                 const int err = errno;
@@ -2276,6 +2381,44 @@ public:
             }
             if (fd < 0) {
                 return SafePathResult::IoError;
+            }
+        } else if (conflict_policy == SB_CONFLICT_OVERWRITE_OLDER) {
+            const std::string& leaf = parts.back();
+            fd = ::openat(
+                cur_fd.get(),
+                leaf.c_str(),
+                O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK,
+                0644
+            );
+            if (fd >= 0) {
+                created_new = true;
+            } else {
+                const int err = errno;
+                if (err == ELOOP) {
+                    return SafePathResult::UnsafeSymlink;
+                }
+                if (err != EEXIST) {
+                    return SafePathResult::IoError;
+                }
+                fd = ::openat(
+                    cur_fd.get(),
+                    leaf.c_str(),
+                    O_WRONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK,
+                    0644
+                );
+                if (fd < 0) {
+                    const int err2 = errno;
+                    if (err2 == ELOOP) {
+                        return SafePathResult::UnsafeSymlink;
+                    }
+                    struct stat st{};
+                    if (::fstatat(cur_fd.get(), leaf.c_str(), &st, AT_SYMLINK_NOFOLLOW) == 0) {
+                        if (S_ISLNK(st.st_mode) || (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode))) {
+                            return SafePathResult::UnsafeSymlink;
+                        }
+                    }
+                    return SafePathResult::IoError;
+                }
             }
         } else {
             // SB_CONFLICT_OVERWRITE: open with O_NONBLOCK and without O_TRUNC first to defeat FIFO hang DoS.
@@ -2310,12 +2453,21 @@ public:
             ::close(fd);
             return SafePathResult::UnsafeSymlink;
         }
+        if (!created_new && conflict_policy == SB_CONFLICT_OVERWRITE_OLDER) {
+            const int64_t existing_mtime = static_cast<int64_t>(st.st_mtime);
+            if (!entry_has_mtime || entry_mtime_unix_secs <= existing_mtime) {
+                ::close(fd);
+                return SafePathResult::Skipped;
+            }
+        }
         const int fl = ::fcntl(fd, F_GETFL);
         if (fl < 0 || ::fcntl(fd, F_SETFL, fl & ~O_NONBLOCK) != 0) {
             ::close(fd);
             return SafePathResult::IoError;
         }
-        if (conflict_policy == SB_CONFLICT_OVERWRITE && st.st_size > 0) {
+        if (!created_new
+            && (conflict_policy == SB_CONFLICT_OVERWRITE || conflict_policy == SB_CONFLICT_OVERWRITE_OLDER)
+            && st.st_size > 0) {
             if (posix_ftruncate_retry(fd, 0) != 0) {
                 ::close(fd);
                 return SafePathResult::IoError;
@@ -3312,6 +3464,11 @@ public:
         return password_requested_.load(std::memory_order_acquire);
     }
 
+    std::string first_missing_volume() const {
+        std::lock_guard<std::mutex> lock(missing_mu_);
+        return first_missing_volume_;
+    }
+
     STDMETHODIMP QueryInterface(REFIID iid, void** outObject) override {
         if (!outObject) return E_FAIL;
         if (IsEqualGUID(iid, kIidIUnknown) || IsEqualGUID(iid, kIidIArchiveOpenCallback)) {
@@ -3387,6 +3544,10 @@ public:
                     value->uhVal.QuadPart = archive_size_;
                 }
                 return S_OK;
+            case kpid::kAttrib:
+                value->vt = VT_UI4;
+                value->ulVal = 0x80u;
+                return S_OK;
             default:
                 return S_OK;
         }
@@ -3409,8 +3570,17 @@ public:
             int status = SB_OK;
             auto vol_stream = FileInStream::open_fs_path(sibling, status);
             if (!vol_stream) {
-                // Returning S_FALSE cleanly signals normal end-of-volume scanning to 7-Zip.
-                return (status == SB_NOT_FOUND) ? S_FALSE : E_FAIL;
+                if (status == SB_NOT_FOUND) {
+                    {
+                        std::lock_guard<std::mutex> lock(missing_mu_);
+                        if (first_missing_volume_.empty()) {
+                            first_missing_volume_ = name_utf8;
+                        }
+                    }
+                    // Returning S_FALSE cleanly signals missing/end-of-volume to 7-Zip.
+                    return S_FALSE;
+                }
+                return E_FAIL;
             }
             *inStream = vol_stream.detach();
             return S_OK;
@@ -3426,6 +3596,8 @@ private:
     uint64_t archive_size_ = 0;
     bool has_archive_size_ = false;
     std::atomic<bool> password_requested_{false};
+    mutable std::mutex missing_mu_;
+    std::string first_missing_volume_;
 };
 
 class ExtractCallback final : public IArchiveExtractCallback, public ICryptoGetTextPassword {
@@ -3454,6 +3626,7 @@ public:
           test_only_(test_only),
           conflict_policy_(conflict_policy),
           preserve_paths_((extract_flags & SB_EXTRACT_PRESERVE_PATHS) != 0),
+          filter_junk_((extract_flags & SB_EXTRACT_FILTER_JUNK) != 0),
           origin_security_tag_(std::move(origin_security_tag)),
           acct_(std::make_shared<ExtractWriteAccounting>()) {
         acct_->max_output_bytes = max_output_bytes;
@@ -3545,6 +3718,8 @@ public:
         *outStream = nullptr;
         return catch_com_exceptions([&]() -> HRESULT {
             current_out_.reset();
+            current_entry_has_mtime_ = false;
+            current_entry_mtime_ft_ = FILETIME{};
             validating_link_stream_.reset();
             validating_link_parts_.clear();
 
@@ -3662,6 +3837,12 @@ public:
                 }
             }
 
+            // OS junk filtering (__MACOSX, ._*, .DS_Store, Thumbs.db, ehthumbs.db, desktop.ini)
+            // runs AFTER path & symlink security validation and BEFORE flatten mode.
+            if (filter_junk_ && is_junk_archive_path(rel_parts)) {
+                return S_OK;
+            }
+
             // Flatten mode: skip directory entries and extract files directly to output_dir_ root.
             if (!preserve_paths_) {
                 if (is_dir) {
@@ -3670,6 +3851,22 @@ public:
                 std::string leaf = std::move(rel_parts.back());
                 rel_parts.clear();
                 rel_parts.push_back(std::move(leaf));
+            }
+
+            bool entry_has_mtime = false;
+            int64_t entry_mtime_unix_secs = 0;
+            FILETIME entry_mtime_ft{};
+            if (!is_dir) {
+                PropVariantGuard mtime_p;
+                if (archive_->GetProperty(index, kpid::kMTime, &mtime_p.prop) == S_OK
+                    && mtime_p.prop.vt == VT_FILETIME) {
+                    const int64_t unix_secs = filetime_to_unix_secs(mtime_p.prop.filetime);
+                    if (unix_secs > 0) {
+                        entry_has_mtime = true;
+                        entry_mtime_unix_secs = unix_secs;
+                        entry_mtime_ft = mtime_p.prop.filetime;
+                    }
+                }
             }
 
             // Fast-fail if declared entry size already exceeds remaining hard output budget.
@@ -3692,6 +3889,8 @@ public:
                 rel_parts,
                 is_dir,
                 conflict_policy_,
+                entry_has_mtime,
+                entry_mtime_unix_secs,
                 origin_security_tag_,
                 acct_,
                 current_out_
@@ -3710,6 +3909,8 @@ public:
             if (is_dir) {
                 return S_OK;
             }
+            current_entry_has_mtime_ = entry_has_mtime;
+            current_entry_mtime_ft_ = entry_mtime_ft;
             current_out_->AddRef();
             *outStream = current_out_.get();
             return S_OK;
@@ -3740,6 +3941,13 @@ public:
                 }
                 return S_OK;
             }
+            // Restore archive mtime on the open handle/fd before closing so subsequent
+            // `SB_CONFLICT_OVERWRITE_OLDER` checks observe accurate timestamps without TOCTOU.
+            if (current_out_ && opRes == op_result::kOK && current_entry_has_mtime_) {
+                current_out_->apply_mtime(current_entry_mtime_ft_);
+            }
+            current_entry_has_mtime_ = false;
+            current_entry_mtime_ft_ = FILETIME{};
             // `FileOutStream` propagates MotW / macOS quarantine unconditionally upon creation
             // and destructor teardown regardless of `opRes` (even on `kCRCError` or mid-stream abort).
             current_out_.reset();
@@ -3773,11 +3981,14 @@ private:
     bool test_only_ = false;
     uint32_t conflict_policy_ = SB_CONFLICT_OVERWRITE;
     bool preserve_paths_ = true;
+    bool filter_junk_ = false;
     std::string origin_security_tag_;
     std::shared_ptr<ExtractWriteAccounting> acct_;
 
     std::atomic<uint64_t> test_completed_bytes_{0};
     ComPtr<FileOutStream> current_out_;
+    bool current_entry_has_mtime_ = false;
+    FILETIME current_entry_mtime_ft_{};
     ComPtr<LinkTargetCaptureStream> validating_link_stream_;
     std::vector<std::string> validating_link_parts_;
     std::atomic<int32_t> last_op_result_{op_result::kOK};
@@ -4264,7 +4475,8 @@ int find_format_index_by_name(const SbEngine& engine, const char* lower_name) {
 std::vector<size_t> build_candidate_formats(
     const SbEngine& engine,
     const std::vector<uint8_t>& header,
-    const std::string& display_name
+    const std::string& display_name,
+    bool prefer_split_first = false
 ) {
     std::vector<size_t> candidates;
     auto push_unique = [&](size_t idx) {
@@ -4285,7 +4497,14 @@ std::vector<size_t> build_candidate_formats(
         ext = to_lower_ascii(display_name.substr(dot + 1));
     }
 
-    // 0. Self-extracting executable (.exe with MZ header): probe embedded archive formats
+    // 0a. Numeric split volumes (.001, .000, .aa): probe Split handler BEFORE magic-byte
+    // handlers so `.zip.001`+`.zip.002` or `.7z.001`+`.7z.002` concatenate cleanly instead of
+    // salvage-opening `.001` alone.
+    if (prefer_split_first && is_split_numeric_ext(ext)) {
+        push_by_name("split");
+    }
+
+    // 0b. Self-extracting executable (.exe with MZ header): probe embedded archive formats
     // before PE so 7z/zip SFX archives open directly as archives while plain EXEs fall back to PE.
     if (ext == "exe" && header.size() >= 2 && header[0] == 'M' && header[1] == 'Z') {
         push_by_name("7z");
@@ -4335,9 +4554,15 @@ int open_archive_from_stream(
     const std::string& display_name,
     const std::filesystem::path& archive_fs_path,
     const char* password_utf8,
+    uint32_t code_page,
     SbArchive** out_archive,
-    bool allow_split_unwrap = true
+    bool allow_split_unwrap = true,
+    std::string* out_missing_volume = nullptr,
+    bool* out_had_candidates = nullptr
 ) {
+    if (out_missing_volume) out_missing_volume->clear();
+    if (out_had_candidates) *out_had_candidates = false;
+
     // Peek first 4KB for magic signature detection
     stream->Seek(0, STREAM_SEEK_SET, nullptr);
     std::vector<uint8_t> header(4096, 0);
@@ -4345,7 +4570,8 @@ int open_archive_from_stream(
     stream->Read(header.data(), static_cast<uint32_t>(header.size()), &read_bytes);
     header.resize(read_bytes);
 
-    auto candidates = build_candidate_formats(*engine, header, display_name);
+    auto candidates = build_candidate_formats(*engine, header, display_name, allow_split_unwrap);
+    if (out_had_candidates) *out_had_candidates = !candidates.empty();
     if (candidates.empty()) {
         return SB_UNSUPPORTED_FORMAT;
     }
@@ -4357,6 +4583,7 @@ int open_archive_from_stream(
 
     bool saw_password_required = false;
     bool saw_invalid_password = false;
+    std::string saw_missing_volume;
 
     for (size_t fmt_idx : candidates) {
         const auto& fmt = engine->formats[fmt_idx];
@@ -4368,6 +4595,18 @@ int open_archive_from_stream(
             continue;
         }
 
+        if (code_page != 0) {
+            ComPtr<ISetProperties> set_props;
+            if (arc->QueryInterface(kIidISetProperties, reinterpret_cast<void**>(set_props.put())) == S_OK && set_props) {
+                const wchar_t* prop_name = L"cp";
+                PROPVARIANT val{};
+                val.vt = VT_UI4;
+                val.ulVal = code_page;
+                // Ignore errors cleanly for handlers that do not accept "cp" (e.g. 7z, tar, Split).
+                (void)set_props->SetProperties(&prop_name, &val, 1);
+            }
+        }
+
         ComPtr<OpenCallback> open_cb(new OpenCallback(wide_pwd, has_pwd, archive_fs_path));
         const uint64_t max_check = 1ULL << 23; // 8 MiB SFX scan budget (matches upstream kMaxCheckStartPosition)
         hr = arc->Open(stream.get(), &max_check, open_cb.get());
@@ -4375,6 +4614,7 @@ int open_archive_from_stream(
             // Unwrap two-layer Split archives (e.g. foo.7z.001 / foo.zip.001) transparently
             // via IInArchiveGetStream -> CMultiStream (IInStream).
             if (allow_split_unwrap && to_lower_ascii(fmt.name) == "split") {
+                const std::string split_missing_vol = open_cb->first_missing_volume();
                 ComPtr<IInArchiveGetStream> get_stream;
                 if (arc->QueryInterface(kIidIInArchiveGetStream, reinterpret_cast<void**>(get_stream.put())) == S_OK
                     && get_stream) {
@@ -4394,16 +4634,33 @@ int open_archive_from_stream(
                             }
 
                             SbArchive* inner_raw = nullptr;
+                            std::string inner_missing_vol;
+                            bool inner_had_candidates = false;
                             int inner_res = open_archive_from_stream(
                                 engine,
                                 std::move(multi_in),
                                 inner_name,
                                 {},
                                 password_utf8,
+                                code_page,
                                 &inner_raw,
-                                /*allow_split_unwrap=*/false
+                                /*allow_split_unwrap=*/false,
+                                &inner_missing_vol,
+                                &inner_had_candidates
                             );
                             if (inner_res == SB_OK && inner_raw) {
+                                constexpr uint32_t kTruncFlags =
+                                    error_flags::kUnexpectedEnd
+                                    | error_flags::kHeadersError
+                                    | error_flags::kUnconfirmedStart
+                                    | error_flags::kUnavailableStart;
+                                const uint32_t inner_err_flags = get_archive_error_flags(inner_raw->archive.get());
+                                if ((inner_err_flags & kTruncFlags) != 0 && !split_missing_vol.empty()) {
+                                    delete inner_raw;
+                                    arc->Close();
+                                    if (out_missing_volume) *out_missing_volume = split_missing_vol;
+                                    return SB_MISSING_VOLUME;
+                                }
                                 inner_raw->outer_archive = std::move(arc);
                                 inner_raw->outer_stream = std::move(stream);
                                 *out_archive = inner_raw;
@@ -4413,9 +4670,32 @@ int open_archive_from_stream(
                                 arc->Close();
                                 return inner_res;
                             }
+                            if (inner_res == SB_MISSING_VOLUME) {
+                                arc->Close();
+                                if (out_missing_volume) {
+                                    *out_missing_volume = !inner_missing_vol.empty()
+                                        ? inner_missing_vol
+                                        : split_missing_vol;
+                                }
+                                return SB_MISSING_VOLUME;
+                            }
+                            if (inner_had_candidates && !split_missing_vol.empty()) {
+                                arc->Close();
+                                if (out_missing_volume) *out_missing_volume = split_missing_vol;
+                                return SB_MISSING_VOLUME;
+                            }
                         }
                     }
                 }
+            }
+
+            // Detect missing volumes reported by ZIP (.z01/.zip) and RAR/RAR5 (.part2.rar/.r00)
+            // handlers via `kpid::kError = "Missing volume : <filename>"`.
+            std::string detected_missing;
+            if (extract_missing_volume_from_archive(arc.get(), detected_missing)) {
+                arc->Close();
+                if (out_missing_volume) *out_missing_volume = std::move(detected_missing);
+                return SB_MISSING_VOLUME;
             }
 
             auto result = std::make_unique<SbArchive>();
@@ -4440,10 +4720,21 @@ int open_archive_from_stream(
             // Don't misclassify an encrypted archive by trying unrelated fallback handlers
             break;
         }
+
+        if (saw_missing_volume.empty()) {
+            std::string cb_missing = open_cb->first_missing_volume();
+            if (!cb_missing.empty()) {
+                saw_missing_volume = std::move(cb_missing);
+            }
+        }
     }
 
     if (saw_invalid_password) return SB_INVALID_PASSWORD;
     if (saw_password_required) return SB_PASSWORD_REQUIRED;
+    if (!saw_missing_volume.empty()) {
+        if (out_missing_volume) *out_missing_volume = std::move(saw_missing_volume);
+        return SB_MISSING_VOLUME;
+    }
     return SB_UNSUPPORTED_FORMAT;
 }
 
@@ -4820,16 +5111,22 @@ uint32_t sb_engine_format_count(const SbEngine* engine) {
     return engine ? static_cast<uint32_t>(engine->formats.size()) : 0u;
 }
 
-int sb_archive_open_path(
+int sb_archive_open_path_ex(
     SbEngine* engine,
     const char* archive_path_utf8,
-    const char* password_utf8,
+    const SbOpenOptions* options,
     SbArchive** out_archive
 ) {
     return catch_ffi_exceptions([&]() -> int {
+        if (options && options->missing_volume_buf && options->missing_volume_buf_len > 0) {
+            options->missing_volume_buf[0] = '\0';
+        }
         if (!engine || !archive_path_utf8 || archive_path_utf8[0] == '\0' || !out_archive) {
             return SB_INVALID_ARG;
         }
+        const char* password_utf8 = options ? options->password_utf8 : nullptr;
+        const uint32_t code_page = options ? options->code_page : 0u;
+
         int status = SB_OK;
         std::string path_str(archive_path_utf8);
         std::filesystem::path fs_path = std::filesystem::u8path(path_str);
@@ -4843,20 +5140,96 @@ int sb_archive_open_path(
         std::string origin_tag = read_macos_quarantine_tag_fd(stream->native_fd());
 #endif
         ComPtr<IInStream> in_stream(stream.detach());
+        std::string missing_vol;
         int res = open_archive_from_stream(
             engine,
             std::move(in_stream),
             path_str,
             fs_path,
             password_utf8,
-            out_archive
+            code_page,
+            out_archive,
+            /*allow_split_unwrap=*/true,
+            &missing_vol
         );
+        if (res == SB_MISSING_VOLUME && !missing_vol.empty()) {
+            write_missing_volume_buf(options, missing_vol);
+        }
 #if defined(_WIN32) || defined(__APPLE__)
         if (res == SB_OK && *out_archive) {
             (*out_archive)->origin_security_tag = std::move(origin_tag);
         }
 #endif
         return res;
+    });
+}
+
+int sb_archive_open_path(
+    SbEngine* engine,
+    const char* archive_path_utf8,
+    const char* password_utf8,
+    SbArchive** out_archive
+) {
+    SbOpenOptions opts{};
+    opts.password_utf8 = password_utf8;
+    opts.code_page = 0u;
+    opts.missing_volume_buf = nullptr;
+    opts.missing_volume_buf_len = 0;
+    return sb_archive_open_path_ex(engine, archive_path_utf8, &opts, out_archive);
+}
+
+int sb_archive_open_fd_ex(
+    SbEngine* engine,
+    int fd,
+    const char* display_name_utf8,
+    const SbOpenOptions* options,
+    SbArchive** out_archive
+) {
+    return catch_ffi_exceptions([&]() -> int {
+        if (options && options->missing_volume_buf && options->missing_volume_buf_len > 0) {
+            options->missing_volume_buf[0] = '\0';
+        }
+        if (!engine || fd < 0 || !display_name_utf8 || !out_archive) {
+            return SB_INVALID_ARG;
+        }
+#ifdef _WIN32
+        (void)options;
+        return SB_UNSUPPORTED_FORMAT;
+#else
+        const char* password_utf8 = options ? options->password_utf8 : nullptr;
+        const uint32_t code_page = options ? options->code_page : 0u;
+
+        int status = SB_OK;
+        auto stream = FileInStream::from_dup_fd(fd, status);
+        if (!stream) {
+            return status;
+        }
+#ifdef __APPLE__
+        std::string origin_tag = read_macos_quarantine_tag_fd(stream->native_fd());
+#endif
+        ComPtr<IInStream> in_stream(stream.detach());
+        std::string missing_vol;
+        int res = open_archive_from_stream(
+            engine,
+            std::move(in_stream),
+            std::string(display_name_utf8),
+            {},
+            password_utf8,
+            code_page,
+            out_archive,
+            /*allow_split_unwrap=*/true,
+            &missing_vol
+        );
+        if (res == SB_MISSING_VOLUME && !missing_vol.empty()) {
+            write_missing_volume_buf(options, missing_vol);
+        }
+#ifdef __APPLE__
+        if (res == SB_OK && *out_archive) {
+            (*out_archive)->origin_security_tag = std::move(origin_tag);
+        }
+#endif
+        return res;
+#endif
     });
 }
 
@@ -4867,39 +5240,12 @@ int sb_archive_open_fd(
     const char* password_utf8,
     SbArchive** out_archive
 ) {
-    return catch_ffi_exceptions([&]() -> int {
-        if (!engine || fd < 0 || !display_name_utf8 || !out_archive) {
-            return SB_INVALID_ARG;
-        }
-#ifdef _WIN32
-        (void)password_utf8;
-        return SB_UNSUPPORTED_FORMAT;
-#else
-        int status = SB_OK;
-        auto stream = FileInStream::from_dup_fd(fd, status);
-        if (!stream) {
-            return status;
-        }
-#ifdef __APPLE__
-        std::string origin_tag = read_macos_quarantine_tag_fd(stream->native_fd());
-#endif
-        ComPtr<IInStream> in_stream(stream.detach());
-        int res = open_archive_from_stream(
-            engine,
-            std::move(in_stream),
-            std::string(display_name_utf8),
-            {},
-            password_utf8,
-            out_archive
-        );
-#ifdef __APPLE__
-        if (res == SB_OK && *out_archive) {
-            (*out_archive)->origin_security_tag = std::move(origin_tag);
-        }
-#endif
-        return res;
-#endif
-    });
+    SbOpenOptions opts{};
+    opts.password_utf8 = password_utf8;
+    opts.code_page = 0u;
+    opts.missing_volume_buf = nullptr;
+    opts.missing_volume_buf_len = 0;
+    return sb_archive_open_fd_ex(engine, fd, display_name_utf8, &opts, out_archive);
 }
 
 void sb_archive_close(SbArchive* archive) {
@@ -5354,15 +5700,10 @@ int sb_archive_test_password_mem(
     });
 }
 
-int sb_archive_extract(
+int sb_archive_extract_ex(
     SbArchive* archive,
     const char* output_dir_utf8,
-    const uint32_t* selected_indices,
-    uint32_t selected_count,
-    uint32_t threads,
-    uint64_t max_output_bytes,
-    uint32_t conflict_policy,
-    uint32_t extract_flags,
+    const SbExtractOptions* options,
     SbProgressFn progress_cb,
     void* user_data
 ) {
@@ -5370,7 +5711,15 @@ int sb_archive_extract(
         if (!archive || !archive->archive || !output_dir_utf8 || output_dir_utf8[0] == '\0') {
             return SB_INVALID_ARG;
         }
-        if (conflict_policy > SB_CONFLICT_AUTO_RENAME) {
+
+        const uint32_t* selected_indices = options ? options->selected_indices : nullptr;
+        const uint32_t selected_count = options ? options->selected_count : 0u;
+        const uint32_t threads = options ? options->threads : 0u;
+        const uint64_t max_output_bytes = options ? options->max_output_bytes : 0u;
+        const uint32_t conflict_policy = options ? options->conflict_policy : static_cast<uint32_t>(SB_CONFLICT_OVERWRITE);
+        const uint32_t extract_flags = options ? options->extract_flags : SB_EXTRACT_PRESERVE_PATHS;
+
+        if (conflict_policy > SB_CONFLICT_OVERWRITE_OLDER) {
             return SB_INVALID_ARG;
         }
         if (selected_count > 0 && !selected_indices) {
@@ -5469,6 +5818,28 @@ int sb_archive_extract(
             cb->had_io_error()
         );
     });
+}
+
+int sb_archive_extract(
+    SbArchive* archive,
+    const char* output_dir_utf8,
+    const uint32_t* selected_indices,
+    uint32_t selected_count,
+    uint32_t threads,
+    uint64_t max_output_bytes,
+    uint32_t conflict_policy,
+    uint32_t extract_flags,
+    SbProgressFn progress_cb,
+    void* user_data
+) {
+    SbExtractOptions opts{};
+    opts.selected_indices = selected_indices;
+    opts.selected_count = selected_count;
+    opts.threads = threads;
+    opts.max_output_bytes = max_output_bytes;
+    opts.conflict_policy = conflict_policy;
+    opts.extract_flags = extract_flags;
+    return sb_archive_extract_ex(archive, output_dir_utf8, &opts, progress_cb, user_data);
 }
 
 int sb_archive_compress(

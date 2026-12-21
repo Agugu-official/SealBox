@@ -26,6 +26,7 @@ typedef enum SbStatus {
     SB_LIMIT_EXCEEDED = 9,
     SB_CORRUPT_ARCHIVE = 10,
     SB_UNSAFE_PATH = 11,
+    SB_MISSING_VOLUME = 12,
     SB_INTERNAL_ERROR = 99
 } SbStatus;
 
@@ -96,6 +97,25 @@ void sb_engine_destroy(SbEngine* engine);
  */
 uint32_t sb_engine_format_count(const SbEngine* engine);
 
+typedef struct SbOpenOptions {
+    const char* password_utf8;
+    uint32_t code_page; /* 0 = default, 936 = GBK, 932 = Shift-JIS, 950 = Big5, 65001 = UTF-8 */
+    char* missing_volume_buf;
+    size_t missing_volume_buf_len;
+} SbOpenOptions;
+
+/**
+ * Opens an archive by UTF-8 filesystem path with extended options (legacy ZIP code page and
+ * exact missing-volume filename reporting on `SB_MISSING_VOLUME`).
+ * Pass `options = NULL` for default behavior (no password, default code page).
+ */
+int sb_archive_open_path_ex(
+    SbEngine* engine,
+    const char* archive_path_utf8,
+    const SbOpenOptions* options,
+    SbArchive** out_archive
+);
+
 /**
  * Opens an archive by UTF-8 filesystem path (desktop & direct POSIX paths).
  * Pass `password_utf8 = NULL` if no password is supplied.
@@ -104,6 +124,17 @@ int sb_archive_open_path(
     SbEngine* engine,
     const char* archive_path_utf8,
     const char* password_utf8,
+    SbArchive** out_archive
+);
+
+/**
+ * Opens an archive directly from a POSIX file descriptor with extended options.
+ */
+int sb_archive_open_fd_ex(
+    SbEngine* engine,
+    int fd,
+    const char* display_name_utf8,
+    const SbOpenOptions* options,
     SbArchive** out_archive
 );
 
@@ -225,10 +256,34 @@ typedef struct SbUpdateItem {
 typedef enum SbConflictPolicy {
     SB_CONFLICT_OVERWRITE = 0,
     SB_CONFLICT_SKIP = 1,
-    SB_CONFLICT_AUTO_RENAME = 2
+    SB_CONFLICT_AUTO_RENAME = 2,
+    SB_CONFLICT_OVERWRITE_OLDER = 3
 } SbConflictPolicy;
 
 #define SB_EXTRACT_PRESERVE_PATHS 1u
+#define SB_EXTRACT_FILTER_JUNK 2u
+
+typedef struct SbExtractOptions {
+    const uint32_t* selected_indices;
+    uint32_t selected_count;
+    uint32_t threads;
+    uint64_t max_output_bytes;
+    uint32_t conflict_policy;
+    uint32_t extract_flags;
+} SbExtractOptions;
+
+/**
+ * Extracts entries using structured `SbExtractOptions` (supports `SB_CONFLICT_OVERWRITE_OLDER`,
+ * `SB_EXTRACT_FILTER_JUNK`, `SB_EXTRACT_PRESERVE_PATHS`, and `max_output_bytes` cap).
+ * Pass `options = NULL` for defaults (all entries, overwrite, preserve paths, no byte cap).
+ */
+int sb_archive_extract_ex(
+    SbArchive* archive,
+    const char* output_dir_utf8,
+    const SbExtractOptions* options,
+    SbProgressFn progress_cb,
+    void* user_data
+);
 
 /**
  * Extracts all entries (or `selected_indices` if `selected_count > 0`) into `output_dir_utf8`.
@@ -236,9 +291,9 @@ typedef enum SbConflictPolicy {
  * extracted files before bytes are written to disk, aborting immediately with
  * `SB_LIMIT_EXCEEDED` if exceeded.
  * `conflict_policy` selects `SbConflictPolicy` (`SB_CONFLICT_OVERWRITE`, `SB_CONFLICT_SKIP`,
- * or `SB_CONFLICT_AUTO_RENAME`).
- * `extract_flags` is a bitmask of `SB_EXTRACT_*` flags (set `SB_EXTRACT_PRESERVE_PATHS` to
- * preserve archive directory hierarchy, or `0` to flatten files directly into `output_dir_utf8`).
+ * `SB_CONFLICT_AUTO_RENAME`, or `SB_CONFLICT_OVERWRITE_OLDER`).
+ * `extract_flags` is a bitmask of `SB_EXTRACT_*` flags (`SB_EXTRACT_PRESERVE_PATHS`,
+ * `SB_EXTRACT_FILTER_JUNK`).
  */
 int sb_archive_extract(
     SbArchive* archive,

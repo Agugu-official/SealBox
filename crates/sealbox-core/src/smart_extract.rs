@@ -7,7 +7,7 @@
 //! - strip a redundant single top-level directory prefix when configured
 //!   ([`SmartExtractMode::ExtractAndStripTopDir`]).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -268,6 +268,12 @@ pub fn derive_archive_stem(archive_path: &Path, fallback_folder_name: &str) -> S
     }
 
     DEFAULT_FALLBACK_FOLDER.to_string()
+}
+
+/// Strips compound, multi-volume, and single archive extensions from `filename` and returns a
+/// clean, filesystem-safe folder stem (falling back to `"extracted"` if empty or unsafe).
+pub fn strip_archive_stem(filename: &str) -> String {
+    derive_archive_stem(Path::new(filename), DEFAULT_FALLBACK_FOLDER)
 }
 
 fn strip_archive_extensions(file_name: &str) -> &str {
@@ -545,6 +551,428 @@ fn resolve_subdir_collision(base_output_dir: &Path, desired: &str) -> Result<Str
             base_output_dir.display()
         ),
     )))
+}
+
+// ============================================================================
+// Multi-Volume Group Detection & Input Deduplication
+// ============================================================================
+
+/// Multi-volume archive naming convention detected for a set of sibling files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum VolumePattern {
+    /// Generic numeric split volumes: `name.ext.001`, `name.ext.002`, ...
+    NumericSplit,
+    /// Modern RAR multi-part volumes: `name.part1.rar`, `name.part01.rar`, `name.part2.rar`, ...
+    PartRar,
+    /// Split ZIP volumes: `name.zip` paired with `name.z01`, `name.z02`, ...
+    ZipSplit,
+    /// Legacy RAR split volumes: `name.rar` paired with `name.r00`, `name.r01`, ...
+    OldRar,
+}
+
+/// Resolved group of sibling volumes belonging to a single multi-volume archive.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VolumeGroup {
+    /// Entry-point volume that archive engines should open (e.g. `.001`, `.part1.rar`, `.zip`, `.rar`).
+    pub primary_volume: PathBuf,
+    /// All existing sibling volume files in deterministic order (starting with `primary_volume`).
+    pub volumes: Vec<PathBuf>,
+    /// Multi-volume naming scheme matched by this group.
+    pub pattern: VolumePattern,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ParsedVolumeName {
+    NumericSplit { base_lower: String, seq: u64 },
+    PartRar { base_lower: String, seq: u64 },
+    ZipPrimary { base_lower: String },
+    ZipPart { base_lower: String, seq: u64 },
+    OldRarPrimary { base_lower: String },
+    OldRarPart { base_lower: String, seq: u64 },
+}
+
+fn parse_volume_name(file_name: &str) -> Option<ParsedVolumeName> {
+    let (before_ext, ext) = file_name.rsplit_once('.')?;
+    if before_ext.is_empty() || ext.is_empty() {
+        return None;
+    }
+
+    let ext_bytes = ext.as_bytes();
+
+    // 1. Numeric split: `foo.7z.001`, `foo.zip.001`, `foo.tar.001`, `foo.001`
+    if ext_bytes.len() >= 3 && ext_bytes.iter().all(u8::is_ascii_digit) {
+        let seq = ext.parse::<u64>().ok()?;
+        return Some(ParsedVolumeName::NumericSplit {
+            base_lower: before_ext.to_lowercase(),
+            seq,
+        });
+    }
+
+    // 2. Modern RAR multi-part: `foo.part1.rar`, `foo.part01.rar` (must check before OldRar `.rar`)
+    if ext.eq_ignore_ascii_case("rar") {
+        if let Some((prefix, part_seg)) = before_ext.rsplit_once('.') {
+            if !prefix.is_empty() && is_part_volume_marker(part_seg) {
+                let seq = part_seg[4..].parse::<u64>().ok()?;
+                return Some(ParsedVolumeName::PartRar {
+                    base_lower: prefix.to_lowercase(),
+                    seq,
+                });
+            }
+        }
+        return Some(ParsedVolumeName::OldRarPrimary {
+            base_lower: before_ext.to_lowercase(),
+        });
+    }
+
+    // 3. Split ZIP: `foo.zip` + `foo.z01` / `.z02` / ...
+    if ext.eq_ignore_ascii_case("zip") {
+        return Some(ParsedVolumeName::ZipPrimary {
+            base_lower: before_ext.to_lowercase(),
+        });
+    }
+    if ext_bytes.len() >= 3
+        && ext_bytes[0].eq_ignore_ascii_case(&b'z')
+        && ext_bytes[1..].iter().all(u8::is_ascii_digit)
+    {
+        let seq = ext[1..].parse::<u64>().ok()?;
+        return Some(ParsedVolumeName::ZipPart {
+            base_lower: before_ext.to_lowercase(),
+            seq,
+        });
+    }
+
+    // 4. Legacy RAR split: `foo.rar` + `foo.r00` / `.r01` / ...
+    if ext_bytes.len() >= 3
+        && ext_bytes[0].eq_ignore_ascii_case(&b'r')
+        && ext_bytes[1..].iter().all(u8::is_ascii_digit)
+    {
+        let seq = ext[1..].parse::<u64>().ok()?;
+        return Some(ParsedVolumeName::OldRarPart {
+            base_lower: before_ext.to_lowercase(),
+            seq,
+        });
+    }
+
+    None
+}
+
+fn normalized_parent_key(path: &Path) -> String {
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let canonical_or_raw = fs::canonicalize(parent).unwrap_or_else(|_| parent.to_path_buf());
+    let raw = canonical_or_raw.to_string_lossy();
+    if cfg!(windows) {
+        raw.to_lowercase()
+    } else {
+        raw.into_owned()
+    }
+}
+
+/// Detects whether `path` belongs to a multi-volume archive group in its parent directory.
+///
+/// Supported patterns:
+/// - `name.ext.001` / `.002` / ... ([`VolumePattern::NumericSplit`])
+/// - `name.part1.rar` / `name.part01.rar` / `name.part2.rar` / ... ([`VolumePattern::PartRar`])
+/// - `name.zip` + `name.z01` / `.z02` / ... ([`VolumePattern::ZipSplit`])
+/// - `name.rar` + `name.r00` / `.r01` / ... ([`VolumePattern::OldRar`])
+///
+/// Standalone `.zip` and `.rar` files with no `.zNN` / `.rNN` siblings return `None`.
+pub fn detect_volume_group(path: &Path) -> Option<VolumeGroup> {
+    let file_name = path.file_name()?.to_str()?;
+    let parsed = parse_volume_name(file_name)?;
+
+    let (pattern, target_base, requires_part_sibling) = match parsed {
+        ParsedVolumeName::NumericSplit { base_lower, .. } => {
+            (VolumePattern::NumericSplit, base_lower, false)
+        }
+        ParsedVolumeName::PartRar { base_lower, .. } => {
+            (VolumePattern::PartRar, base_lower, false)
+        }
+        ParsedVolumeName::ZipPrimary { base_lower } => (VolumePattern::ZipSplit, base_lower, true),
+        ParsedVolumeName::ZipPart { base_lower, .. } => {
+            (VolumePattern::ZipSplit, base_lower, false)
+        }
+        ParsedVolumeName::OldRarPrimary { base_lower } => (VolumePattern::OldRar, base_lower, true),
+        ParsedVolumeName::OldRarPart { base_lower, .. } => {
+            (VolumePattern::OldRar, base_lower, false)
+        }
+    };
+
+    let raw_parent = path.parent().unwrap_or_else(|| Path::new(""));
+    let search_dir = if raw_parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        raw_parent
+    };
+
+    let read_dir = fs::read_dir(search_dir).ok()?;
+    let mut primary_candidate: Option<PathBuf> = None;
+    let mut numbered_parts: Vec<(u64, String, PathBuf)> = Vec::new();
+
+    for entry in read_dir.flatten() {
+        let entry_name_os = entry.file_name();
+        let Some(entry_name) = entry_name_os.to_str() else {
+            continue;
+        };
+        let sibling_path = if raw_parent.as_os_str().is_empty() {
+            PathBuf::from(entry_name)
+        } else {
+            raw_parent.join(entry_name)
+        };
+        let Ok(meta) = fs::symlink_metadata(&sibling_path) else {
+            continue;
+        };
+        if is_symlink_or_reparse(&meta) || !meta.is_file() {
+            continue;
+        }
+
+        let Some(sibling_parsed) = parse_volume_name(entry_name) else {
+            continue;
+        };
+
+        match (pattern, sibling_parsed) {
+            (VolumePattern::NumericSplit, ParsedVolumeName::NumericSplit { base_lower, seq })
+                if base_lower == target_base =>
+            {
+                numbered_parts.push((seq, entry_name.to_lowercase(), sibling_path));
+            }
+            (VolumePattern::PartRar, ParsedVolumeName::PartRar { base_lower, seq })
+                if base_lower == target_base =>
+            {
+                numbered_parts.push((seq, entry_name.to_lowercase(), sibling_path));
+            }
+            (VolumePattern::ZipSplit, ParsedVolumeName::ZipPrimary { base_lower })
+                if base_lower == target_base =>
+            {
+                primary_candidate = Some(sibling_path);
+            }
+            (VolumePattern::ZipSplit, ParsedVolumeName::ZipPart { base_lower, seq })
+                if base_lower == target_base =>
+            {
+                numbered_parts.push((seq, entry_name.to_lowercase(), sibling_path));
+            }
+            (VolumePattern::OldRar, ParsedVolumeName::OldRarPrimary { base_lower })
+                if base_lower == target_base =>
+            {
+                primary_candidate = Some(sibling_path);
+            }
+            (VolumePattern::OldRar, ParsedVolumeName::OldRarPart { base_lower, seq })
+                if base_lower == target_base =>
+            {
+                numbered_parts.push((seq, entry_name.to_lowercase(), sibling_path));
+            }
+            _ => {}
+        }
+    }
+
+    if requires_part_sibling && numbered_parts.is_empty() {
+        return None;
+    }
+
+    numbered_parts.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    let mut volumes = Vec::with_capacity(numbered_parts.len() + usize::from(primary_candidate.is_some()));
+    if let Some(primary) = primary_candidate {
+        volumes.push(primary);
+    }
+    volumes.extend(numbered_parts.into_iter().map(|(_, _, p)| p));
+
+    let primary_volume = volumes.first()?.clone();
+    Some(VolumeGroup {
+        primary_volume,
+        volumes,
+        pattern,
+    })
+}
+
+/// Returns all existing sibling volumes for `path` if it belongs to a multi-volume archive,
+/// or `vec![path.to_path_buf()]` if `path` is a standalone archive.
+pub fn find_sibling_volumes(path: &Path) -> Vec<PathBuf> {
+    match detect_volume_group(path) {
+        Some(group) if !group.volumes.is_empty() => group.volumes,
+        _ => vec![path.to_path_buf()],
+    }
+}
+
+/// Collapses multiple selected volumes of the same multi-volume archive into a single entry
+/// pointing to the primary volume (e.g. `.001`, `.part1.rar`, `.zip`, `.rar`) while preserving
+/// original input order for distinct archives.
+///
+/// Uses on-disk sibling discovery ([`detect_volume_group`]) when available and also falls back to
+/// lexical multi-volume grouping across `paths` when inputs are not yet materialized on disk.
+pub fn deduplicate_archive_inputs(paths: &[PathBuf]) -> Vec<PathBuf> {
+    #[derive(Debug, Clone, PartialEq, Eq, Hash)]
+    enum InputKey {
+        VolumeGroup {
+            parent: String,
+            pattern: VolumePattern,
+            base_lower: String,
+        },
+        Standalone {
+            parent: String,
+            file_lower: String,
+        },
+    }
+
+    // Track which `(parent, pattern, base_lower)` keys have at least one explicit split part in
+    // `paths`, so lexical `.zip`/`.rar` inputs only collapse when a companion `.zNN`/`.rNN` exists.
+    let mut lexical_part_groups: HashSet<(String, VolumePattern, String)> = HashSet::new();
+    for path in paths {
+        if let Some(file_name) = path.file_name().and_then(|n| n.to_str()) {
+            let parent = normalized_parent_key(path);
+            match parse_volume_name(file_name) {
+                Some(ParsedVolumeName::ZipPart { base_lower, .. }) => {
+                    lexical_part_groups.insert((parent, VolumePattern::ZipSplit, base_lower));
+                }
+                Some(ParsedVolumeName::OldRarPart { base_lower, .. }) => {
+                    lexical_part_groups.insert((parent, VolumePattern::OldRar, base_lower));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // For each input key, remember:
+    // - slot index in `order` (preserving first-seen order),
+    // - best candidate path + rank `(is_disk_primary_rev, is_primary_ext_rev, seq, name_lower)`.
+    type VolumeCandidateRank = (u8, u8, u64, String);
+    let mut order: Vec<InputKey> = Vec::new();
+    let mut chosen: HashMap<InputKey, (VolumeCandidateRank, PathBuf)> = HashMap::new();
+
+    for path in paths {
+        let parent = normalized_parent_key(path);
+        let file_name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+
+        let (key, candidate_rank, candidate_path) = if let Some(group) = detect_volume_group(path) {
+            let base_lower = match parse_volume_name(file_name) {
+                Some(
+                    ParsedVolumeName::NumericSplit { base_lower, .. }
+                    | ParsedVolumeName::PartRar { base_lower, .. }
+                    | ParsedVolumeName::ZipPrimary { base_lower }
+                    | ParsedVolumeName::ZipPart { base_lower, .. }
+                    | ParsedVolumeName::OldRarPrimary { base_lower }
+                    | ParsedVolumeName::OldRarPart { base_lower, .. },
+                ) => base_lower,
+                None => file_name.to_lowercase(),
+            };
+            let primary_name = group
+                .primary_volume
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or_default()
+                .to_lowercase();
+            (
+                InputKey::VolumeGroup {
+                    parent,
+                    pattern: group.pattern,
+                    base_lower,
+                },
+                (0u8, 0u8, 0u64, primary_name),
+                group.primary_volume,
+            )
+        } else {
+            match parse_volume_name(file_name) {
+                Some(ParsedVolumeName::NumericSplit { base_lower, seq }) => (
+                    InputKey::VolumeGroup {
+                        parent,
+                        pattern: VolumePattern::NumericSplit,
+                        base_lower,
+                    },
+                    (1u8, 1u8, seq, file_name.to_lowercase()),
+                    path.clone(),
+                ),
+                Some(ParsedVolumeName::PartRar { base_lower, seq }) => (
+                    InputKey::VolumeGroup {
+                        parent,
+                        pattern: VolumePattern::PartRar,
+                        base_lower,
+                    },
+                    (1u8, 1u8, seq, file_name.to_lowercase()),
+                    path.clone(),
+                ),
+                Some(ParsedVolumeName::ZipPrimary { base_lower })
+                    if lexical_part_groups.contains(&(
+                        parent.clone(),
+                        VolumePattern::ZipSplit,
+                        base_lower.clone(),
+                    )) =>
+                {
+                    (
+                        InputKey::VolumeGroup {
+                            parent,
+                            pattern: VolumePattern::ZipSplit,
+                            base_lower,
+                        },
+                        (1u8, 0u8, 0u64, file_name.to_lowercase()),
+                        path.clone(),
+                    )
+                }
+                Some(ParsedVolumeName::ZipPart { base_lower, seq }) => (
+                    InputKey::VolumeGroup {
+                        parent,
+                        pattern: VolumePattern::ZipSplit,
+                        base_lower,
+                    },
+                    (1u8, 1u8, seq, file_name.to_lowercase()),
+                    path.clone(),
+                ),
+                Some(ParsedVolumeName::OldRarPrimary { base_lower })
+                    if lexical_part_groups.contains(&(
+                        parent.clone(),
+                        VolumePattern::OldRar,
+                        base_lower.clone(),
+                    )) =>
+                {
+                    (
+                        InputKey::VolumeGroup {
+                            parent,
+                            pattern: VolumePattern::OldRar,
+                            base_lower,
+                        },
+                        (1u8, 0u8, 0u64, file_name.to_lowercase()),
+                        path.clone(),
+                    )
+                }
+                Some(ParsedVolumeName::OldRarPart { base_lower, seq }) => (
+                    InputKey::VolumeGroup {
+                        parent,
+                        pattern: VolumePattern::OldRar,
+                        base_lower,
+                    },
+                    (1u8, 1u8, seq, file_name.to_lowercase()),
+                    path.clone(),
+                ),
+                _ => (
+                    InputKey::Standalone {
+                        parent,
+                        file_lower: file_name.to_lowercase(),
+                    },
+                    (1u8, 0u8, 0u64, file_name.to_lowercase()),
+                    path.clone(),
+                ),
+            }
+        };
+
+        if let Some((best_rank, best_path)) = chosen.get_mut(&key) {
+            if candidate_rank < *best_rank {
+                *best_rank = candidate_rank;
+                *best_path = candidate_path;
+            }
+        } else {
+            order.push(key.clone());
+            chosen.insert(key, (candidate_rank, candidate_path));
+        }
+    }
+
+    order
+        .into_iter()
+        .filter_map(|key| chosen.remove(&key).map(|(_, path)| path))
+        .collect()
 }
 
 #[cfg(test)]
@@ -1131,5 +1559,172 @@ mod tests {
         assert_eq!(plan_ci.strip_prefix, None);
         assert_eq!(plan_ci.root_item_count, 1);
         assert_eq!(plan_ci.single_root_name.as_deref(), Some("Foo"));
+    }
+
+    #[test]
+    fn strip_archive_stem_handles_compound_multivolume_and_single_extensions() {
+        let cases = [
+            ("archive.tar.gz", "archive"),
+            ("archive.tar.xz", "archive"),
+            ("archive.tar.bz2", "archive"),
+            ("archive.tar.zst", "archive"),
+            ("archive.tar.zstd", "archive"),
+            ("archive.tar.lz4", "archive"),
+            ("archive.tar.lz5", "archive"),
+            ("archive.tar.br", "archive"),
+            ("archive.tar.lizard", "archive"),
+            ("archive.tgz", "archive"),
+            ("archive.txz", "archive"),
+            ("archive.tbz2", "archive"),
+            ("archive.tzst", "archive"),
+            ("foo.part01.rar", "foo"),
+            ("foo.part1.rar", "foo"),
+            ("foo.7z.001", "foo"),
+            ("foo.zip.001", "foo"),
+            ("foo.tar.001", "foo"),
+            ("foo.z01", "foo"),
+            ("foo.r00", "foo"),
+            ("pack.7z", "pack"),
+            ("pack.zip", "pack"),
+            ("pack.rar", "pack"),
+            ("pack.iso", "pack"),
+            ("pack.cab", "pack"),
+            ("pack.wim", "pack"),
+            (".zip", "extracted"),
+            ("", "extracted"),
+        ];
+
+        for (input, expected) in cases {
+            assert_eq!(
+                strip_archive_stem(input),
+                expected,
+                "unexpected strip_archive_stem for '{input}'"
+            );
+        }
+    }
+
+    #[test]
+    fn detect_volume_group_and_siblings_for_all_patterns() {
+        let tmp = TestTempDir::new("vol_groups");
+        let dir = tmp.path();
+
+        // 1. NumericSplit: pack.7z.001 .. 003
+        let n1 = dir.join("pack.7z.001");
+        let n2 = dir.join("pack.7z.002");
+        let n3 = dir.join("pack.7z.003");
+        for p in [&n1, &n2, &n3] {
+            fs::write(p, b"part").unwrap();
+        }
+        let g_num = detect_volume_group(&n2).expect("detect numeric split");
+        assert_eq!(g_num.pattern, VolumePattern::NumericSplit);
+        assert_eq!(g_num.primary_volume, n1);
+        assert_eq!(g_num.volumes, vec![n1.clone(), n2.clone(), n3.clone()]);
+        assert_eq!(find_sibling_volumes(&n3), vec![n1, n2, n3]);
+
+        // 2. PartRar: game.part1.rar, game.part2.rar, game.part10.rar (numeric sort, not lex!)
+        let r1 = dir.join("game.part1.rar");
+        let r2 = dir.join("game.part2.rar");
+        let r10 = dir.join("game.part10.rar");
+        for p in [&r1, &r2, &r10] {
+            fs::write(p, b"rar").unwrap();
+        }
+        let g_part = detect_volume_group(&r10).expect("detect part rar");
+        assert_eq!(g_part.pattern, VolumePattern::PartRar);
+        assert_eq!(g_part.primary_volume, r1);
+        assert_eq!(g_part.volumes, vec![r1, r2, r10]);
+
+        // 3. ZipSplit: photos.zip + photos.z01 + photos.z02
+        let z_main = dir.join("photos.zip");
+        let z01 = dir.join("photos.z01");
+        let z02 = dir.join("photos.z02");
+        for p in [&z_main, &z01, &z02] {
+            fs::write(p, b"zip").unwrap();
+        }
+        let g_zip = detect_volume_group(&z02).expect("detect zip split");
+        assert_eq!(g_zip.pattern, VolumePattern::ZipSplit);
+        assert_eq!(g_zip.primary_volume, z_main);
+        assert_eq!(g_zip.volumes, vec![z_main.clone(), z01, z02]);
+        assert_eq!(
+            detect_volume_group(&z_main).unwrap().pattern,
+            VolumePattern::ZipSplit
+        );
+
+        // 4. OldRar: backup.rar + backup.r00 + backup.r01
+        let o_main = dir.join("backup.rar");
+        let o00 = dir.join("backup.r00");
+        let o01 = dir.join("backup.r01");
+        for p in [&o_main, &o00, &o01] {
+            fs::write(p, b"oldrar").unwrap();
+        }
+        let g_old = detect_volume_group(&o01).expect("detect old rar");
+        assert_eq!(g_old.pattern, VolumePattern::OldRar);
+        assert_eq!(g_old.primary_volume, o_main);
+        assert_eq!(g_old.volumes, vec![o_main.clone(), o00, o01]);
+
+        // 5. Standalone archives must NOT be misclassified as volume groups.
+        let solo_zip = dir.join("solo.zip");
+        let solo_rar = dir.join("solo.rar");
+        fs::write(&solo_zip, b"solo").unwrap();
+        fs::write(&solo_rar, b"solo").unwrap();
+        assert_eq!(detect_volume_group(&solo_zip), None);
+        assert_eq!(detect_volume_group(&solo_rar), None);
+        assert_eq!(find_sibling_volumes(&solo_zip), vec![solo_zip]);
+    }
+
+    #[test]
+    fn deduplicate_archive_inputs_collapses_volumes_and_preserves_order() {
+        let tmp = TestTempDir::new("dedup_inputs");
+        let dir = tmp.path();
+
+        let p1 = dir.join("movie.7z.001");
+        let p2 = dir.join("movie.7z.002");
+        let p3 = dir.join("movie.7z.003");
+        let solo = dir.join("docs.zip");
+        let rar1 = dir.join("bundle.part01.rar");
+        let rar2 = dir.join("bundle.part02.rar");
+        let zmain = dir.join("split.zip");
+        let z01 = dir.join("split.z01");
+        let old_main = dir.join("legacy.rar");
+        let old_r00 = dir.join("legacy.r00");
+        for p in [
+            &p1, &p2, &p3, &solo, &rar1, &rar2, &zmain, &z01, &old_main, &old_r00,
+        ] {
+            fs::write(p, b"data").unwrap();
+        }
+
+        // User selected volumes out of order (including omitting `.001` and `legacy.rar`!).
+        let inputs = vec![
+            p3.clone(),
+            solo.clone(),
+            rar2.clone(),
+            p2.clone(),
+            z01.clone(),
+            rar1.clone(),
+            zmain.clone(),
+            old_r00.clone(),
+        ];
+
+        let deduped = deduplicate_archive_inputs(&inputs);
+        assert_eq!(deduped, vec![p1, solo, rar1, zmain, old_main]);
+    }
+
+    #[test]
+    fn deduplicate_archive_inputs_works_lexically_when_files_are_not_on_disk() {
+        let inputs = vec![
+            PathBuf::from("/virtual/set.part2.rar"),
+            PathBuf::from("/virtual/notes.7z"),
+            PathBuf::from("/virtual/set.part1.rar"),
+            PathBuf::from("/virtual/pics.z01"),
+            PathBuf::from("/virtual/pics.zip"),
+        ];
+        let deduped = deduplicate_archive_inputs(&inputs);
+        assert_eq!(
+            deduped,
+            vec![
+                PathBuf::from("/virtual/set.part1.rar"),
+                PathBuf::from("/virtual/notes.7z"),
+                PathBuf::from("/virtual/pics.zip"),
+            ]
+        );
     }
 }

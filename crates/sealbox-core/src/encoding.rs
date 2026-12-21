@@ -57,7 +57,7 @@ impl CodepageId {
 
         match normalized.as_str() {
             "auto" | "autodetect" | "default" => Some(Self::Auto),
-            "utf8" => Some(Self::Utf8),
+            "utf8" | "65001" => Some(Self::Utf8),
             "gbk" | "gb2312" | "gb18030" | "cp936" | "ms936" | "windows936" | "936" | "chs" => {
                 Some(Self::Gbk)
             }
@@ -96,6 +96,21 @@ impl CodepageId {
             Self::Windows1251 => Some(encoding_rs::WINDOWS_1251),
             Self::Cp866 => Some(encoding_rs::IBM866),
             Self::Windows1252 => Some(encoding_rs::WINDOWS_1252),
+        }
+    }
+
+    /// Returns the corresponding Windows code page identifier, or `None` for `Auto`.
+    pub const fn to_windows_cp(&self) -> Option<u32> {
+        match self {
+            Self::Auto => None,
+            Self::Utf8 => Some(65001),
+            Self::Gbk => Some(936),
+            Self::Big5 => Some(950),
+            Self::ShiftJis => Some(932),
+            Self::EucKr => Some(949),
+            Self::Windows1251 => Some(1251),
+            Self::Cp866 => Some(866),
+            Self::Windows1252 => Some(1252),
         }
     }
 

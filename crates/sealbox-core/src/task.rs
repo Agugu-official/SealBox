@@ -1123,6 +1123,7 @@ fn convert_single_archive(
         preserve_paths: true,
         threads: target_opts.threads,
         max_total_uncompressed_bytes: Some(DEFAULT_MAX_TOTAL_UNCOMPRESSED_BYTES),
+        filter_junk: false,
     };
 
     if let Err(err) = engine.extract(&source, source_password, &extract_opts, cancel, &|_| {}) {

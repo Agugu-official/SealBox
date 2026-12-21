@@ -28,6 +28,9 @@ pub enum SealBoxError {
     #[error("corrupt archive: {0}")]
     CorruptArchive(String),
 
+    #[error("missing archive volume: {0}")]
+    MissingVolume(String),
+
     #[error("vault error: {0}")]
     Vault(String),
 

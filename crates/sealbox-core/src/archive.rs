@@ -323,6 +323,28 @@ pub enum ConflictPolicy {
     Overwrite,
     Skip,
     AutoRename,
+    OverwriteOlder,
+}
+
+/// Optional parameters controlling how an archive is opened (password and legacy filename code page).
+#[derive(Debug, Clone, Default)]
+pub struct OpenOptions<'a> {
+    pub password: Option<&'a str>,
+    pub code_page: Option<u32>,
+}
+
+/// Parses a human-friendly code page specification into a Windows code page ID.
+///
+/// Returns `None` for `"auto"`, `"0"`, empty input, or unrecognized names.
+pub fn parse_code_page(spec: &str) -> Option<u32> {
+    let trimmed = spec.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(cp) = crate::encoding::CodepageId::from_name(trimmed) {
+        return cp.to_windows_cp();
+    }
+    trimmed.parse::<u32>().ok().filter(|&cp| cp > 0)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -336,6 +358,9 @@ pub struct ExtractOptions {
     /// Optional hard cumulative uncompressed output byte cap enforced before disk writes.
     #[serde(default)]
     pub max_total_uncompressed_bytes: Option<u64>,
+    /// Skip OS metadata junk entries (`.DS_Store`, `__MACOSX/`, `Thumbs.db`, `desktop.ini`, etc.).
+    #[serde(default)]
+    pub filter_junk: bool,
 }
 
 impl Default for ExtractOptions {
@@ -347,6 +372,7 @@ impl Default for ExtractOptions {
             preserve_paths: true,
             threads: 0, // 0 = auto
             max_total_uncompressed_bytes: None,
+            filter_junk: false,
         }
     }
 }
@@ -524,5 +550,33 @@ mod tests {
             collect_compress_items(&[missing]),
             Err(crate::SealBoxError::NotFound(_))
         ));
+    }
+
+    #[test]
+    fn parse_code_page_handles_aliases_and_numeric_ids() {
+        assert_eq!(parse_code_page("auto"), None);
+        assert_eq!(parse_code_page("AUTO"), None);
+        assert_eq!(parse_code_page("0"), None);
+        assert_eq!(parse_code_page(""), None);
+        assert_eq!(parse_code_page("utf8"), Some(65001));
+        assert_eq!(parse_code_page("UTF-8"), Some(65001));
+        assert_eq!(parse_code_page("65001"), Some(65001));
+        assert_eq!(parse_code_page("gbk"), Some(936));
+        assert_eq!(parse_code_page("GB18030"), Some(936));
+        assert_eq!(parse_code_page("cp936"), Some(936));
+        assert_eq!(parse_code_page("936"), Some(936));
+        assert_eq!(parse_code_page("shift-jis"), Some(932));
+        assert_eq!(parse_code_page("shift_jis"), Some(932));
+        assert_eq!(parse_code_page("sjis"), Some(932));
+        assert_eq!(parse_code_page("cp932"), Some(932));
+        assert_eq!(parse_code_page("932"), Some(932));
+        assert_eq!(parse_code_page("big5"), Some(950));
+        assert_eq!(parse_code_page("cp950"), Some(950));
+        assert_eq!(parse_code_page("950"), Some(950));
+        assert_eq!(parse_code_page("euc-kr"), Some(949));
+        assert_eq!(parse_code_page("cp949"), Some(949));
+        assert_eq!(parse_code_page("949"), Some(949));
+        assert_eq!(parse_code_page("437"), Some(437));
+        assert_eq!(parse_code_page("invalid-cp"), None);
     }
 }

@@ -11,14 +11,16 @@ use sealbox_core::{
     SealBoxError,
     archive::{
         ArchiveFormat, CancelToken, CompressItem, CompressOptions, CompressionMethod,
-        ConflictPolicy, ExtractOptions, UpdateOperation, collect_compress_items,
+        ConflictPolicy, ExtractOptions, OpenOptions, UpdateOperation, collect_compress_items,
     },
+    batch::{BatchExtractOptions, extract_batch},
     classifier::{Compressibility, classify_file, partition_for_high_speed},
     encoding::CodepageId,
     engine::{ArchiveEngine, ArchiveSource, detect_single_inner_tar, is_nested_archive_entry},
     filter::{ArchiveFilter, FilterOptions, collect_compress_items_filtered},
     hash::{self, HashAlgorithm, ManifestVerifyStatus},
     keyfile,
+    nested::{extract_transparent, inspect_and_list_transparent},
     par2::{self, Par2CreateOptions, Par2FileStatus, Par2VolumeScheme},
     password::{PasswordVault, RankingContext, SecretPassword},
     preview::{self, PreviewContent, PreviewLimits},
@@ -212,7 +214,7 @@ fn e2e_self_hosted_compress_zstd_flzma2_lz4_zip_and_parallel_vault_probing() {
         now_unix: 1_765_000_000,
     };
     let candidates = vault.ranked_probe_candidates(&ctx).unwrap();
-    assert_eq!(candidates[0].record_id, correct_id);
+    assert_eq!(candidates[0].vault_record_id(), Some(correct_id));
 
     let outcome = probe_passwords_parallel(&engine, &zstd_src, &candidates, None, 4, &cancel)
         .expect("probing failed");
@@ -5581,5 +5583,714 @@ fn e2e_vault_save_discovered_password_deduplicates_across_random_nonces() {
     }
 
     drop(reopened);
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+/// Builds a minimal valid Store-method ZIP archive with raw filename bytes and GP bit 11 = 0
+/// (legacy non-UTF-8 code page mode).
+fn build_raw_store_zip(filename_bytes: &[u8], payload: &[u8]) -> Vec<u8> {
+    let crc = crc32fast::hash(payload);
+    let name_len = u16::try_from(filename_bytes.len()).expect("filename len fits u16");
+    let data_len = u32::try_from(payload.len()).expect("payload len fits u32");
+
+    let mut out = Vec::new();
+
+    // Local File Header (PK\x03\x04)
+    out.extend_from_slice(&0x0403_4B50u32.to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+    out.extend_from_slice(&0u16.to_le_bytes()); // general purpose flags (bit 11 = 0)
+    out.extend_from_slice(&0u16.to_le_bytes()); // compression method = Store
+    out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+    out.extend_from_slice(&0x5421u16.to_le_bytes()); // mod date (2022-01-01)
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&data_len.to_le_bytes()); // compressed size
+    out.extend_from_slice(&data_len.to_le_bytes()); // uncompressed size
+    out.extend_from_slice(&name_len.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+    out.extend_from_slice(filename_bytes);
+    out.extend_from_slice(payload);
+
+    let cd_offset = u32::try_from(out.len()).expect("cd offset fits u32");
+
+    // Central Directory File Header (PK\x01\x02)
+    out.extend_from_slice(&0x0201_4B50u32.to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes()); // version made by
+    out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+    out.extend_from_slice(&0u16.to_le_bytes()); // general purpose flags (bit 11 = 0)
+    out.extend_from_slice(&0u16.to_le_bytes()); // compression method = Store
+    out.extend_from_slice(&0u16.to_le_bytes()); // mod time
+    out.extend_from_slice(&0x5421u16.to_le_bytes()); // mod date
+    out.extend_from_slice(&crc.to_le_bytes());
+    out.extend_from_slice(&data_len.to_le_bytes());
+    out.extend_from_slice(&data_len.to_le_bytes());
+    out.extend_from_slice(&name_len.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+    out.extend_from_slice(&0u16.to_le_bytes()); // disk number start
+    out.extend_from_slice(&0u16.to_le_bytes()); // internal file attrs
+    out.extend_from_slice(&0u32.to_le_bytes()); // external file attrs
+    out.extend_from_slice(&0u32.to_le_bytes()); // local header offset
+    out.extend_from_slice(filename_bytes);
+
+    let cd_size = u32::try_from(out.len()).expect("total len fits u32") - cd_offset;
+
+    // End of Central Directory Record (PK\x05\x06)
+    out.extend_from_slice(&0x0605_4B50u32.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // disk number
+    out.extend_from_slice(&0u16.to_le_bytes()); // cd start disk
+    out.extend_from_slice(&1u16.to_le_bytes()); // entries on this disk
+    out.extend_from_slice(&1u16.to_le_bytes()); // total entries
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // comment len
+
+    out
+}
+
+#[test]
+fn e2e_multivolume_split_roundtrip_and_missing_volume_error() {
+    let Some(engine) = load_native_engine() else {
+        return;
+    };
+
+    let work = make_temp_dir("multivol_missing");
+    let src_dir = work.join("src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+
+    // ~120 KB incompressible payload split at 40 KiB -> at least 3 volumes (.001, .002, .003)
+    let payload = generate_incompressible_bytes(120 * 1024, 0x5EA1_7001);
+    let payload_path = src_dir.join("big_payload.bin");
+    std::fs::write(&payload_path, &payload).unwrap();
+    let items = collect_compress_items(&[payload_path]).unwrap();
+    let cancel = CancelToken::new();
+
+    let base_archive = work.join("split_pack.7z");
+    engine
+        .compress(
+            &base_archive,
+            &items,
+            &CompressOptions {
+                format: ArchiveFormat::SevenZip,
+                method: CompressionMethod::Store,
+                level: Some(0),
+                threads: 2,
+                volume_size_bytes: Some(40_960),
+                encrypt_headers: false,
+                solid: false,
+                ..CompressOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("multi-volume 7z compress failed");
+
+    let vol1 = work.join("split_pack.7z.001");
+    let vol2 = work.join("split_pack.7z.002");
+    let vol3 = work.join("split_pack.7z.003");
+    assert!(vol1.is_file(), "expected .001 volume");
+    assert!(vol2.is_file(), "expected .002 volume");
+    assert!(vol3.is_file(), "expected .003 volume");
+
+    let src = ArchiveSource::Path(vol1.to_string_lossy().into_owned());
+    let summary = engine
+        .inspect(&src, None)
+        .expect("inspect complete multi-volume 7z should succeed");
+    assert_eq!(summary.entry_count, 1);
+
+    let out_dir = work.join("out");
+    engine
+        .extract(
+            &src,
+            None,
+            &ExtractOptions {
+                output_dir: out_dir.to_string_lossy().into_owned(),
+                threads: 2,
+                ..ExtractOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("extract complete multi-volume 7z should succeed");
+    assert_eq!(std::fs::read(out_dir.join("big_payload.bin")).unwrap(), payload);
+
+    // Delete middle volume `.002` and verify `MissingVolume` names the missing `.002` part.
+    std::fs::remove_file(&vol2).unwrap();
+    let err = engine
+        .inspect(&src, None)
+        .expect_err("inspect with missing .002 volume must fail");
+    match err {
+        SealBoxError::MissingVolume(name) => {
+            assert!(
+                name.contains(".002"),
+                "expected missing volume name to mention '.002', got '{name}'"
+            );
+        }
+        other => panic!("expected SealBoxError::MissingVolume, got {other:?}"),
+    }
+
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn e2e_legacy_zip_code_page_gbk_and_shift_jis() {
+    let Some(engine) = load_native_engine() else {
+        return;
+    };
+
+    let work = make_temp_dir("legacy_zip_cp");
+    let cancel = CancelToken::new();
+
+    // 1. GBK (CP936) legacy ZIP
+    let gbk_name = "中文测试.txt";
+    let (gbk_raw, _, gbk_unmappable) = encoding_rs::GBK.encode(gbk_name);
+    assert!(!gbk_unmappable);
+    let gbk_payload = b"GBK legacy zip payload content";
+    let gbk_zip = work.join("legacy_gbk.zip");
+    std::fs::write(&gbk_zip, build_raw_store_zip(&gbk_raw, gbk_payload)).unwrap();
+
+    let gbk_src = ArchiveSource::Path(gbk_zip.to_string_lossy().into_owned());
+    let gbk_open = OpenOptions {
+        password: None,
+        code_page: Some(936),
+    };
+    let gbk_entries = engine
+        .list_entries_with_options(&gbk_src, &gbk_open)
+        .expect("list GBK zip with code_page=936 failed");
+    assert_eq!(gbk_entries.len(), 1);
+    assert_eq!(gbk_entries[0].path, gbk_name);
+
+    let out_gbk = work.join("out_gbk");
+    engine
+        .extract_with_options(
+            &gbk_src,
+            &gbk_open,
+            &ExtractOptions {
+                output_dir: out_gbk.to_string_lossy().into_owned(),
+                ..ExtractOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("extract GBK zip with code_page=936 failed");
+    assert_eq!(std::fs::read(out_gbk.join(gbk_name)).unwrap(), gbk_payload);
+
+    // 2. Shift-JIS (CP932) legacy ZIP
+    let sjis_name = "テスト.txt";
+    let (sjis_raw, _, sjis_unmappable) = encoding_rs::SHIFT_JIS.encode(sjis_name);
+    assert!(!sjis_unmappable);
+    let sjis_payload = b"Shift-JIS legacy zip payload content";
+    let sjis_zip = work.join("legacy_sjis.zip");
+    std::fs::write(&sjis_zip, build_raw_store_zip(&sjis_raw, sjis_payload)).unwrap();
+
+    let sjis_src = ArchiveSource::Path(sjis_zip.to_string_lossy().into_owned());
+    let sjis_open = OpenOptions {
+        password: None,
+        code_page: Some(932),
+    };
+    let sjis_entries = engine
+        .list_entries_with_options(&sjis_src, &sjis_open)
+        .expect("list Shift-JIS zip with code_page=932 failed");
+    assert_eq!(sjis_entries.len(), 1);
+    assert_eq!(sjis_entries[0].path, sjis_name);
+
+    let out_sjis = work.join("out_sjis");
+    engine
+        .extract_with_options(
+            &sjis_src,
+            &sjis_open,
+            &ExtractOptions {
+                output_dir: out_sjis.to_string_lossy().into_owned(),
+                ..ExtractOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("extract Shift-JIS zip with code_page=932 failed");
+    assert_eq!(std::fs::read(out_sjis.join(sjis_name)).unwrap(), sjis_payload);
+
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn e2e_double_layer_tar_zst_transparent_inspect_and_extract() {
+    let Some(engine) = load_native_engine() else {
+        return;
+    };
+
+    let work = make_temp_dir("tar_zst_transparent");
+    let src_dir = work.join("src");
+    std::fs::create_dir_all(src_dir.join("sub")).unwrap();
+    std::fs::write(src_dir.join("alpha.txt"), "alpha content inside tar.zst").unwrap();
+    std::fs::write(src_dir.join("sub/beta.txt"), "beta nested content").unwrap();
+
+    let cancel = CancelToken::new();
+    let tar_items =
+        collect_compress_items(&[src_dir.join("alpha.txt"), src_dir.join("sub")]).unwrap();
+    let tar_path = work.join("bundle.tar");
+    engine
+        .compress(
+            &tar_path,
+            &tar_items,
+            &CompressOptions {
+                format: ArchiveFormat::Tar,
+                method: CompressionMethod::Default,
+                level: None,
+                threads: 2,
+                encrypt_headers: false,
+                solid: false,
+                ..CompressOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("create inner .tar failed");
+
+    let zst_items = collect_compress_items(std::slice::from_ref(&tar_path)).unwrap();
+    let tar_zst_path = work.join("bundle.tar.zst");
+    engine
+        .compress(
+            &tar_zst_path,
+            &zst_items,
+            &CompressOptions {
+                format: ArchiveFormat::Zstd,
+                method: CompressionMethod::Zstd,
+                level: Some(3),
+                threads: 2,
+                encrypt_headers: false,
+                solid: false,
+                ..CompressOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("compress .tar -> .tar.zst failed");
+
+    let zst_src = ArchiveSource::Path(tar_zst_path.to_string_lossy().into_owned());
+    let inspected = inspect_and_list_transparent(&engine, &zst_src, None)
+        .expect("inspect_and_list_transparent failed");
+    assert_eq!(inspected.outer_format, ArchiveFormat::Zstd);
+    assert!(inspected.is_nested_tar);
+    assert_eq!(inspected.summary.format, ArchiveFormat::Tar);
+    let inner_paths: Vec<&str> = inspected
+        .entries
+        .iter()
+        .filter(|e| !e.is_dir)
+        .map(|e| e.path.as_str())
+        .collect();
+    assert!(inner_paths.contains(&"alpha.txt"), "got {inner_paths:?}");
+    assert!(inner_paths.contains(&"sub/beta.txt"), "got {inner_paths:?}");
+
+    let out_base = work.join("out");
+    std::fs::create_dir_all(&out_base).unwrap();
+    let target_dir = extract_transparent(
+        &engine,
+        &zst_src,
+        None,
+        &ExtractOptions {
+            output_dir: out_base.to_string_lossy().into_owned(),
+            threads: 2,
+            ..ExtractOptions::default()
+        },
+        true,
+        false,
+        &cancel,
+        &|_| {},
+    )
+    .expect("extract_transparent on .tar.zst failed");
+
+    // Multiple root entries -> smart extract creates subfolder using outer stem `bundle`.
+    assert_eq!(target_dir, out_base.join("bundle"));
+    assert_eq!(
+        std::fs::read_to_string(target_dir.join("alpha.txt")).unwrap(),
+        "alpha content inside tar.zst"
+    );
+    assert_eq!(
+        std::fs::read_to_string(target_dir.join("sub/beta.txt")).unwrap(),
+        "beta nested content"
+    );
+
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn e2e_conflict_overwrite_older_and_mtime_restoration() {
+    use std::time::Duration;
+
+    let Some(engine) = load_native_engine() else {
+        return;
+    };
+
+    let work = make_temp_dir("overwrite_older_mtime");
+    let src_dir = work.join("src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+
+    // Known archive timestamp: 2020-06-15 12:00:00 UTC
+    const ARCHIVE_MTIME_SECS: u64 = 1_592_222_400;
+    const NEWER_MTIME_SECS: u64 = 1_735_689_600; // 2025-01-01 00:00:00 UTC
+    const OLDER_MTIME_SECS: u64 = 946_684_800; // 2000-01-01 00:00:00 UTC
+
+    let archive_content = "ARCHIVE_ORIGINAL_CONTENT_2020";
+    let src_file = src_dir.join("doc.txt");
+    {
+        let mut f = std::fs::File::create(&src_file).unwrap();
+        std::io::Write::write_all(&mut f, archive_content.as_bytes()).unwrap();
+        f.set_modified(UNIX_EPOCH + Duration::from_secs(ARCHIVE_MTIME_SECS))
+            .unwrap();
+    }
+
+    let items = collect_compress_items(std::slice::from_ref(&src_file)).unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].modified_unix_secs, ARCHIVE_MTIME_SECS as i64);
+
+    let arc_path = work.join("mtime.7z");
+    let cancel = CancelToken::new();
+    engine
+        .compress(
+            &arc_path,
+            &items,
+            &CompressOptions {
+                format: ArchiveFormat::SevenZip,
+                method: CompressionMethod::Lzma2,
+                level: Some(3),
+                threads: 2,
+                encrypt_headers: false,
+                solid: false,
+                ..CompressOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("compress mtime.7z failed");
+
+    let arc_src = ArchiveSource::Path(arc_path.to_string_lossy().into_owned());
+    let out_dir = work.join("out");
+    engine
+        .extract(
+            &arc_src,
+            None,
+            &ExtractOptions {
+                output_dir: out_dir.to_string_lossy().into_owned(),
+                conflict_policy: ConflictPolicy::Overwrite,
+                ..ExtractOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("initial extract failed");
+
+    let extracted_file = out_dir.join("doc.txt");
+    assert_eq!(
+        std::fs::read_to_string(&extracted_file).unwrap(),
+        archive_content
+    );
+    let restored_secs = std::fs::metadata(&extracted_file)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(
+        restored_secs.abs_diff(ARCHIVE_MTIME_SECS) <= 2,
+        "expected restored mtime near {ARCHIVE_MTIME_SECS}, got {restored_secs}"
+    );
+
+    // Overwrite disk file with sentinel content and a NEWER mtime -> OverwriteOlder MUST KEEP it.
+    let sentinel = "NEWER_DISK_SENTINEL_2025";
+    {
+        let mut f = std::fs::File::create(&extracted_file).unwrap();
+        std::io::Write::write_all(&mut f, sentinel.as_bytes()).unwrap();
+        f.set_modified(UNIX_EPOCH + Duration::from_secs(NEWER_MTIME_SECS))
+            .unwrap();
+    }
+    engine
+        .extract(
+            &arc_src,
+            None,
+            &ExtractOptions {
+                output_dir: out_dir.to_string_lossy().into_owned(),
+                conflict_policy: ConflictPolicy::OverwriteOlder,
+                ..ExtractOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("extract OverwriteOlder (newer disk file) failed");
+    assert_eq!(
+        std::fs::read_to_string(&extracted_file).unwrap(),
+        sentinel,
+        "OverwriteOlder must keep newer destination file"
+    );
+
+    // Set disk file mtime to an OLDER timestamp (year 2000) -> OverwriteOlder MUST OVERWRITE it.
+    {
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&extracted_file)
+            .unwrap();
+        f.set_modified(UNIX_EPOCH + Duration::from_secs(OLDER_MTIME_SECS))
+            .unwrap();
+    }
+    engine
+        .extract(
+            &arc_src,
+            None,
+            &ExtractOptions {
+                output_dir: out_dir.to_string_lossy().into_owned(),
+                conflict_policy: ConflictPolicy::OverwriteOlder,
+                ..ExtractOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("extract OverwriteOlder (older disk file) failed");
+    assert_eq!(
+        std::fs::read_to_string(&extracted_file).unwrap(),
+        archive_content,
+        "OverwriteOlder must overwrite older destination file"
+    );
+    let final_secs = std::fs::metadata(&extracted_file)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(
+        final_secs.abs_diff(ARCHIVE_MTIME_SECS) <= 2,
+        "expected overwritten mtime restored near {ARCHIVE_MTIME_SECS}, got {final_secs}"
+    );
+
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn e2e_extract_filter_junk_skips_macos_and_windows_metadata() {
+    let Some(engine) = load_native_engine() else {
+        return;
+    };
+
+    let work = make_temp_dir("filter_junk");
+    let src_dir = work.join("src");
+    std::fs::create_dir_all(src_dir.join("__MACOSX")).unwrap();
+    std::fs::create_dir_all(src_dir.join("clean")).unwrap();
+
+    std::fs::write(src_dir.join("__MACOSX/._secret"), b"resource-fork").unwrap();
+    std::fs::write(src_dir.join(".DS_Store"), b"finder-meta").unwrap();
+    std::fs::write(src_dir.join("Thumbs.db"), b"thumb-cache").unwrap();
+    std::fs::write(src_dir.join("desktop.ini"), b"[.ShellClassInfo]").unwrap();
+    std::fs::write(src_dir.join("clean/keep.txt"), "valuable user data").unwrap();
+
+    let items = collect_compress_items(&[
+        src_dir.join("__MACOSX"),
+        src_dir.join(".DS_Store"),
+        src_dir.join("Thumbs.db"),
+        src_dir.join("desktop.ini"),
+        src_dir.join("clean"),
+    ])
+    .unwrap();
+    let cancel = CancelToken::new();
+    let arc_path = work.join("with_junk.7z");
+    engine
+        .compress(
+            &arc_path,
+            &items,
+            &CompressOptions {
+                format: ArchiveFormat::SevenZip,
+                method: CompressionMethod::Lzma2,
+                level: Some(3),
+                threads: 2,
+                encrypt_headers: false,
+                solid: false,
+                ..CompressOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("compress with_junk.7z failed");
+
+    let arc_src = ArchiveSource::Path(arc_path.to_string_lossy().into_owned());
+    let listed = engine.list_entries(&arc_src, None).unwrap();
+    assert!(listed.iter().any(|e| e.path == ".DS_Store"));
+    assert!(listed.iter().any(|e| e.path == "Thumbs.db"));
+    assert!(listed.iter().any(|e| e.path == "desktop.ini"));
+    assert!(listed.iter().any(|e| e.path == "__MACOSX/._secret"));
+    assert!(listed.iter().any(|e| e.path == "clean/keep.txt"));
+
+    let out_dir = work.join("out");
+    engine
+        .extract(
+            &arc_src,
+            None,
+            &ExtractOptions {
+                output_dir: out_dir.to_string_lossy().into_owned(),
+                filter_junk: true,
+                ..ExtractOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("extract with filter_junk=true failed");
+
+    assert_eq!(
+        std::fs::read_to_string(out_dir.join("clean/keep.txt")).unwrap(),
+        "valuable user data"
+    );
+    assert!(!out_dir.join(".DS_Store").exists());
+    assert!(!out_dir.join("Thumbs.db").exists());
+    assert!(!out_dir.join("desktop.ini").exists());
+    assert!(!out_dir.join("__MACOSX/._secret").exists());
+    assert!(!out_dir.join("__MACOSX").exists());
+
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn e2e_batch_extract_deduplicates_volumes_and_isolates_errors() {
+    let Some(engine) = load_native_engine() else {
+        return;
+    };
+
+    let work = make_temp_dir("batch_e2e");
+    let src_dir = work.join("src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    let cancel = CancelToken::new();
+
+    // 1. Real multi-volume `.7z.001` / `.7z.002` / `.7z.003`
+    let mv_payload = generate_incompressible_bytes(110 * 1024, 0xBA7C_1001);
+    let mv_file = src_dir.join("mv_payload.bin");
+    std::fs::write(&mv_file, &mv_payload).unwrap();
+    let mv_items = collect_compress_items(std::slice::from_ref(&mv_file)).unwrap();
+    let mv_base = work.join("vol.7z");
+    engine
+        .compress(
+            &mv_base,
+            &mv_items,
+            &CompressOptions {
+                format: ArchiveFormat::SevenZip,
+                method: CompressionMethod::Store,
+                level: Some(0),
+                threads: 2,
+                volume_size_bytes: Some(40_960),
+                encrypt_headers: false,
+                solid: false,
+                ..CompressOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("compress multi-volume vol.7z failed");
+    let vol1 = work.join("vol.7z.001");
+    let vol2 = work.join("vol.7z.002");
+    let vol3 = work.join("vol.7z.003");
+    assert!(vol1.is_file() && vol2.is_file() && vol3.is_file());
+
+    // 2. Real broken `.7z`
+    let broken = work.join("broken.7z");
+    std::fs::write(&broken, b"definitely-corrupt-not-a-valid-7z-archive").unwrap();
+
+    // 3. Real double-layer `archive.tar.zst`
+    let tar_src_a = src_dir.join("one.txt");
+    let tar_src_b = src_dir.join("two.txt");
+    std::fs::write(&tar_src_a, "batch tar.zst file one").unwrap();
+    std::fs::write(&tar_src_b, "batch tar.zst file two").unwrap();
+    let tar_items = collect_compress_items(&[tar_src_a, tar_src_b]).unwrap();
+    let inner_tar = work.join("archive.tar");
+    engine
+        .compress(
+            &inner_tar,
+            &tar_items,
+            &CompressOptions {
+                format: ArchiveFormat::Tar,
+                method: CompressionMethod::Default,
+                level: None,
+                threads: 2,
+                encrypt_headers: false,
+                solid: false,
+                ..CompressOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("compress archive.tar failed");
+    let zst_items = collect_compress_items(std::slice::from_ref(&inner_tar)).unwrap();
+    let tar_zst = work.join("archive.tar.zst");
+    engine
+        .compress(
+            &tar_zst,
+            &zst_items,
+            &CompressOptions {
+                format: ArchiveFormat::Zstd,
+                method: CompressionMethod::Zstd,
+                level: Some(3),
+                threads: 2,
+                encrypt_headers: false,
+                solid: false,
+                ..CompressOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("compress archive.tar.zst failed");
+
+    let out_dir = work.join("batch_out");
+    std::fs::create_dir_all(&out_dir).unwrap();
+    let batch_opts = BatchExtractOptions {
+        base_output_dir: out_dir.clone(),
+        smart_extract: true,
+        transparent_nested: true,
+        filter_junk: false,
+        extract_options: ExtractOptions {
+            conflict_policy: ConflictPolicy::Overwrite,
+            threads: 2,
+            ..ExtractOptions::default()
+        },
+        probe_threads: 2,
+    };
+
+    let report = extract_batch(
+        &engine,
+        &[vol1.clone(), vol2, vol3, broken.clone(), tar_zst.clone()],
+        None,
+        None,
+        &batch_opts,
+        &cancel,
+        &|_, _, _, _| {},
+    );
+
+    assert_eq!(report.total, 3, "sibling volumes must deduplicate to 1: {report:?}");
+    assert_eq!(report.succeeded, 2, "report: {report:?}");
+    assert_eq!(report.failed, 1, "report: {report:?}");
+    assert_eq!(report.items.len(), 3);
+
+    // Item 0: vol.7z.001 (single top-level file -> flat extract into out_dir)
+    assert_eq!(report.items[0].archive_path, vol1);
+    assert!(report.items[0].error.is_none());
+    assert_eq!(
+        std::fs::read(out_dir.join("mv_payload.bin")).unwrap(),
+        mv_payload
+    );
+
+    // Item 1: broken.7z failed cleanly without stopping item 2
+    assert_eq!(report.items[1].archive_path, broken);
+    assert!(report.items[1].error.is_some());
+    assert!(report.items[1].output_dir.is_none());
+
+    // Item 2: archive.tar.zst (2 root files -> smart extract creates out_dir/archive/)
+    assert_eq!(report.items[2].archive_path, tar_zst);
+    assert!(report.items[2].error.is_none());
+    assert_eq!(
+        report.items[2].output_dir.as_deref(),
+        Some(out_dir.join("archive").as_path())
+    );
+    assert_eq!(
+        std::fs::read_to_string(out_dir.join("archive/one.txt")).unwrap(),
+        "batch tar.zst file one"
+    );
+    assert_eq!(
+        std::fs::read_to_string(out_dir.join("archive/two.txt")).unwrap(),
+        "batch tar.zst file two"
+    );
+
     let _ = std::fs::remove_dir_all(&work);
 }

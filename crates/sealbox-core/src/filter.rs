@@ -16,7 +16,7 @@ use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
-use crate::archive::CompressItem;
+use crate::archive::{ArchiveEntry, CompressItem};
 use crate::{Result, SealBoxError};
 
 fn default_true() -> bool {
@@ -672,6 +672,34 @@ fn is_os_junk_segment(segment: &str) -> bool {
 
 fn is_os_junk_path(norm_path: &str) -> bool {
     !norm_path.is_empty() && norm_path.split('/').any(is_os_junk_segment)
+}
+
+/// Returns `true` if `archive_path` refers to OS-generated metadata junk that should normally be
+/// ignored when inspecting or extracting archives.
+///
+/// Normalizes `\` separators to `/` and trims leading/trailing `/`, then checks for macOS
+/// `__MACOSX` directories, AppleDouble `._*` resource forks, `.DS_Store`, and Windows metadata
+/// (`Thumbs.db`, `ehthumbs.db`, `desktop.ini`, `$RECYCLE.BIN`), all case-insensitively.
+/// Normal dotfiles such as `.gitignore` or `.env` are **not** flagged as junk.
+pub fn is_junk_entry(archive_path: &str) -> bool {
+    let normalized = archive_path.replace('\\', "/");
+    let trimmed = normalized.trim_matches('/');
+    if trimmed.is_empty() {
+        return false;
+    }
+    trimmed
+        .split('/')
+        .filter(|seg| !seg.is_empty())
+        .any(is_os_junk_segment)
+}
+
+/// Returns a cloned list of archive entries with OS-generated junk entries removed.
+pub fn filter_entries(entries: &[ArchiveEntry]) -> Vec<ArchiveEntry> {
+    entries
+        .iter()
+        .filter(|entry| !is_junk_entry(&entry.path))
+        .cloned()
+        .collect()
 }
 
 fn is_vcs_path(norm_path: &str, case_insensitive: bool) -> bool {
@@ -1614,5 +1642,78 @@ trailing_space\
                     .expect("direct dangling symlink input should be skipped cleanly");
             assert!(direct_dangling.is_empty());
         }
+    }
+
+    fn make_archive_entry(index: u32, path: &str, is_dir: bool) -> ArchiveEntry {
+        ArchiveEntry {
+            index,
+            path: path.to_string(),
+            is_dir,
+            size: if is_dir { 0 } else { 64 },
+            packed_size: if is_dir { 0 } else { 32 },
+            modified_unix_secs: None,
+            crc32: None,
+            is_encrypted: false,
+            is_symlink: false,
+        }
+    }
+
+    #[test]
+    fn is_junk_entry_flags_os_metadata_and_keeps_normal_files() {
+        // macOS junk (nested, mixed case, backslashes, leading/trailing slashes)
+        assert!(is_junk_entry("__MACOSX/foo/._bar.txt"));
+        assert!(is_junk_entry("__macosx/foo/bar.txt"));
+        assert!(is_junk_entry("/__MACOSX/"));
+        assert!(is_junk_entry("pkg\\__MACOSX\\sub\\file.txt"));
+        assert!(is_junk_entry("._resource_fork"));
+        assert!(is_junk_entry("dir/._photo.jpg"));
+        assert!(is_junk_entry("dir/.DS_Store"));
+        assert!(is_junk_entry("dir\\.ds_store"));
+        assert!(is_junk_entry(".DS_Store"));
+
+        // Windows junk
+        assert!(is_junk_entry("Thumbs.db"));
+        assert!(is_junk_entry("images/thumbs.db"));
+        assert!(is_junk_entry("Desktop.ini"));
+        assert!(is_junk_entry("folder\\desktop.INI"));
+        assert!(is_junk_entry("ehthumbs.db"));
+        assert!(is_junk_entry("$RECYCLE.BIN/deleted.txt"));
+
+        // Normal files and normal dotfiles must NOT be flagged
+        assert!(!is_junk_entry("docs/my_file.txt"));
+        assert!(!is_junk_entry(".gitignore"));
+        assert!(!is_junk_entry("project/.gitignore"));
+        assert!(!is_junk_entry(".env"));
+        assert!(!is_junk_entry("src/my_thumbs_db.rs"));
+        assert!(!is_junk_entry(""));
+        assert!(!is_junk_entry("/"));
+        assert!(!is_junk_entry("///"));
+    }
+
+    #[test]
+    fn filter_entries_removes_only_junk_entries_preserving_order() {
+        let entries = vec![
+            make_archive_entry(0, "__MACOSX/", true),
+            make_archive_entry(1, "__MACOSX/project/._README.md", false),
+            make_archive_entry(2, "project/README.md", false),
+            make_archive_entry(3, "project/.DS_Store", false),
+            make_archive_entry(4, "project/.gitignore", false),
+            make_archive_entry(5, "project/Thumbs.db", false),
+            make_archive_entry(6, "project/Desktop.ini", false),
+            make_archive_entry(7, "project/src/main.rs", false),
+        ];
+
+        let kept = filter_entries(&entries);
+        let paths: Vec<&str> = kept.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                "project/README.md",
+                "project/.gitignore",
+                "project/src/main.rs"
+            ]
+        );
+        let indices: Vec<u32> = kept.iter().map(|e| e.index).collect();
+        assert_eq!(indices, vec![2, 4, 7]);
     }
 }

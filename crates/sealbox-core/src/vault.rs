@@ -8,8 +8,8 @@ use aes_gcm::{
     aead::{Aead, AeadCore, OsRng, Payload, rand_core::RngCore},
 };
 use argon2::{Algorithm, Argon2, Params, Version};
-use rusqlite::{Connection, OptionalExtension, params};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::{
     Result, SealBoxError,
@@ -82,12 +82,16 @@ struct LocalSyncRow {
     deleted: bool,
 }
 
+struct VaultState {
+    conn: Connection,
+    key: MasterKey,
+}
+
 /// Local encrypted password vault backed by bundled SQLite + Argon2id + AES-256-GCM.
 ///
 /// Zero external OpenSSL dependency: compiles cleanly across Windows, macOS, Linux, and Android NDK.
 pub struct SqlitePasswordVault {
-    conn: Mutex<Connection>,
-    key: MasterKey,
+    state: Mutex<VaultState>,
 }
 
 impl SqlitePasswordVault {
@@ -244,8 +248,7 @@ impl SqlitePasswordVault {
 
         match init_res {
             Ok(key) => Ok(Self {
-                conn: Mutex::new(conn),
-                key,
+                state: Mutex::new(VaultState { conn, key }),
             }),
             Err(err) => {
                 drop(conn);
@@ -259,18 +262,177 @@ impl SqlitePasswordVault {
 
     /// Returns the vault schema version stored in `vault_meta`.
     pub fn schema_version(&self) -> Result<u32> {
-        let conn = self.lock_conn()?;
-        Ok(read_schema_version(&conn)?.unwrap_or(0))
+        let state = self.lock_state()?;
+        Ok(read_schema_version(&state.conn)?.unwrap_or(0))
     }
 
-    /// Flushes and truncates the SQLite WAL into the main `.sbvault` file.
+    /// Atomically rotates the vault's master password, re-encrypting all stored entries
+    /// (both active records and soft-delete tombstones) with a fresh Argon2id salt and fresh
+    /// random AES-256-GCM nonces inside a single SQLite `BEGIN IMMEDIATE` transaction.
     ///
-    /// Call before copying the database file to external sync storage so all committed
-    /// transactions are self-contained inside the single `.sbvault` file.
+    /// - Rejects an empty `new_master` without modifying the database.
+    /// - Verifies `current_master` against `vault_meta` before opening a write transaction,
+    ///   returning [`SealBoxError::InvalidPassword`] on mismatch.
+    /// - Preserves every record's `id`, `uuid`, `label`, `tags_json`, counters, timestamps,
+    ///   and soft-delete tombstone (`deleted`) state unchanged.
+    /// - Swaps the in-memory master key only after `tx.commit()` succeeds; the previous
+    ///   key is zeroized on drop.
+    pub fn change_master_password(
+        &self,
+        current_master: &SecretPassword,
+        new_master: &SecretPassword,
+    ) -> Result<()> {
+        if new_master.is_empty() {
+            return Err(SealBoxError::Vault(
+                "new master password must not be empty".into(),
+            ));
+        }
+
+        let mut state = self.lock_state()?;
+        let VaultState { conn, key } = &mut *state;
+
+        // Verify current_master before starting a write transaction so invalid attempts
+        // never mutate the database or hold a SQLite write lock.
+        let pre_meta = read_vault_meta_crypto(conn)?;
+        let old_key = verify_master_password_against_meta(current_master, &pre_meta)?;
+
+        // Derive the replacement key and verifier outside the SQLite write transaction so
+        // Argon2id does not hold the database write lock.
+        let mut new_salt = [0u8; 16];
+        OsRng.fill_bytes(&mut new_salt);
+        let new_key = derive_master_key(new_master.expose().as_bytes(), &new_salt)?;
+        let (new_verifier_nonce, new_verifier_ct) =
+            encrypt_bytes(&new_key, VERIFIER_PLAINTEXT, b"vault_meta")?;
+
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| SealBoxError::Vault(format!("failed to begin rekey tx: {e}")))?;
+
+        // Guard against another process rotating vault_meta between pre-check and BEGIN IMMEDIATE.
+        let tx_meta = read_vault_meta_crypto(&tx)?;
+        if tx_meta.salt != pre_meta.salt
+            || tx_meta.verifier_nonce != pre_meta.verifier_nonce
+            || tx_meta.verifier_ct != pre_meta.verifier_ct
+        {
+            return Err(SealBoxError::Vault(
+                "vault metadata changed concurrently during master password rotation".into(),
+            ));
+        }
+
+        // Read every row (both active `deleted = 0` and soft-deleted tombstones `deleted = 1`).
+        let existing_rows: Vec<(i64, String, Vec<u8>, Vec<u8>)> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id, label, secret_nonce, secret_ct
+                     FROM passwords
+                     ORDER BY id ASC",
+                )
+                .map_err(|e| SealBoxError::Vault(e.to_string()))?;
+
+            let mapped = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Vec<u8>>(2)?,
+                        row.get::<_, Vec<u8>>(3)?,
+                    ))
+                })
+                .map_err(|e| SealBoxError::Vault(e.to_string()))?;
+
+            let mut rows = Vec::new();
+            for row in mapped {
+                rows.push(row.map_err(|e| SealBoxError::Vault(e.to_string()))?);
+            }
+            rows
+        };
+
+        {
+            let mut update_stmt = tx
+                .prepare(
+                    "UPDATE passwords
+                     SET secret_nonce = ?1,
+                         secret_ct = ?2
+                     WHERE id = ?3",
+                )
+                .map_err(|e| SealBoxError::Vault(e.to_string()))?;
+
+            for (id, label, old_nonce, old_ct) in existing_rows {
+                let plaintext: Zeroizing<Vec<u8>> =
+                    decrypt_bytes(&old_key, &old_nonce, &old_ct, label.as_bytes())?;
+                let (new_nonce, new_ct) =
+                    encrypt_bytes(&new_key, plaintext.as_slice(), label.as_bytes())?;
+                update_stmt
+                    .execute(params![new_nonce.as_slice(), new_ct.as_slice(), id])
+                    .map_err(|e| SealBoxError::Vault(e.to_string()))?;
+            }
+        }
+
+        for (meta_key, meta_val) in [
+            ("kdf_salt", new_salt.as_slice()),
+            ("verifier_nonce", new_verifier_nonce.as_slice()),
+            ("verifier_ct", new_verifier_ct.as_slice()),
+        ] {
+            tx.execute(
+                "INSERT INTO vault_meta (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![meta_key, meta_val],
+            )
+            .map_err(|e| {
+                SealBoxError::Vault(format!("failed to update vault_meta '{meta_key}': {e}"))
+            })?;
+        }
+
+        tx.commit()
+            .map_err(|e| SealBoxError::Vault(format!("failed to commit rekey tx: {e}")))?;
+
+        // Replace in-memory MasterKey ONLY after SQLite commit succeeds.
+        // The previous MasterKey is immediately dropped and zeroized via ZeroizeOnDrop.
+        *key = new_key;
+        Ok(())
+    }
+
+    /// Flushes and truncates the SQLite WAL into the main `.sbvault` file, failing if another
+    /// reader/writer prevented a full checkpoint (`busy != 0` or `checkpointed < log`).
     pub fn checkpoint(&self) -> Result<()> {
-        let conn = self.lock_conn()?;
-        conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+        let state = self.lock_state()?;
+        let (busy, log, checkpointed): (i64, i64, i64) = state
+            .conn
+            .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
             .map_err(|e| SealBoxError::Vault(format!("failed to checkpoint vault WAL: {e}")))?;
+        if busy != 0 || (log >= 0 && checkpointed < log) {
+            return Err(SealBoxError::Vault(format!(
+                "vault WAL checkpoint incomplete (busy={busy}, checkpointed={checkpointed}/{log})"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Exports a consistent, self-contained single-file snapshot of the vault to a fresh path
+    /// `dest` using SQLite `VACUUM INTO`, even while concurrent WAL readers hold snapshots open.
+    pub fn export_snapshot_to(&self, dest: &Path) -> Result<()> {
+        crate::security::reject_if_symlink_or_reparse(dest)?;
+        if std::fs::symlink_metadata(dest).is_ok() {
+            return Err(SealBoxError::Vault(format!(
+                "snapshot target already exists: {}",
+                dest.display()
+            )));
+        }
+        let dest_str = dest.to_str().ok_or_else(|| {
+            SealBoxError::Vault(format!(
+                "snapshot target path is not valid UTF-8: {}",
+                dest.display()
+            ))
+        })?;
+        let state = self.lock_state()?;
+        state
+            .conn
+            .execute("VACUUM INTO ?1", params![dest_str])
+            .map_err(|e| SealBoxError::Vault(format!("failed to export vault snapshot: {e}")))?;
+        #[cfg(unix)]
+        set_mode_0600_if_present(dest)?;
         Ok(())
     }
 
@@ -288,10 +450,7 @@ impl SqlitePasswordVault {
         let mut out = Vec::with_capacity(records.len());
         for rec in records {
             let secret = self.get_secret(rec.id)?;
-            out.push(ProbeCandidate {
-                record_id: rec.id,
-                secret,
-            });
+            out.push(ProbeCandidate::from_vault(rec.id, secret));
         }
         Ok(out)
     }
@@ -299,8 +458,8 @@ impl SqlitePasswordVault {
     /// Scans active (non-deleted) vault records and returns the first record whose decrypted
     /// secret matches `secret`, without logging or persisting plaintext.
     pub fn find_record_by_secret(&self, secret: &SecretPassword) -> Result<Option<PasswordRecord>> {
-        let conn = self.lock_conn()?;
-        find_record_by_secret_conn(&conn, &self.key, secret)
+        let state = self.lock_state()?;
+        find_record_by_secret_conn(&state.conn, &state.key, secret)
     }
 
     /// Saves a newly discovered archive password into the vault without creating duplicates or
@@ -317,12 +476,13 @@ impl SqlitePasswordVault {
         secret: &SecretPassword,
         tags: &[String],
     ) -> Result<(i64, bool)> {
-        let mut conn = self.lock_conn()?;
+        let mut state = self.lock_state()?;
+        let VaultState { conn, key } = &mut *state;
         let tx = conn
             .transaction()
             .map_err(|e| SealBoxError::Vault(format!("failed to begin save tx: {e}")))?;
 
-        if let Some(existing) = find_record_by_secret_conn(&tx, &self.key, secret)? {
+        if let Some(existing) = find_record_by_secret_conn(&tx, key, secret)? {
             return Ok((existing.id, false));
         }
 
@@ -331,11 +491,7 @@ impl SqlitePasswordVault {
         let uuid = generate_uuid_v4();
         let tags_json =
             serde_json::to_string(tags).map_err(|e| SealBoxError::Vault(e.to_string()))?;
-        let (nonce, ct) = encrypt_bytes(
-            &self.key,
-            secret.expose().as_bytes(),
-            chosen_label.as_bytes(),
-        )?;
+        let (nonce, ct) = encrypt_bytes(key, secret.expose().as_bytes(), chosen_label.as_bytes())?;
 
         tx.execute(
             "INSERT INTO passwords (
@@ -374,7 +530,8 @@ impl SqlitePasswordVault {
     /// Returns `Ok(true)` if an active entry was tombstoned, or `Ok(false)` if no active entry
     /// matched `id`.
     pub fn delete_password_by_id(&self, id: i64, now_unix: i64) -> Result<bool> {
-        let conn = self.lock_conn()?;
+        let state = self.lock_state()?;
+        let VaultState { conn, key } = &*state;
         let label: Option<String> = conn
             .query_row(
                 "SELECT label FROM passwords WHERE id = ?1 AND deleted = 0",
@@ -388,7 +545,7 @@ impl SqlitePasswordVault {
             return Ok(false);
         };
 
-        let (nonce, ct) = encrypt_bytes(&self.key, b"", label.as_bytes())?;
+        let (nonce, ct) = encrypt_bytes(key, b"", label.as_bytes())?;
         let updated = conn
             .execute(
                 "UPDATE passwords
@@ -412,7 +569,8 @@ impl SqlitePasswordVault {
 
     /// Exports all records (including soft-delete tombstones) for cross-device sync.
     pub fn export_sync_records(&self) -> Result<Vec<SyncableRecord>> {
-        let conn = self.lock_conn()?;
+        let state = self.lock_state()?;
+        let VaultState { conn, key } = &*state;
         let mut stmt = conn
             .prepare(
                 "SELECT uuid, label, secret_nonce, secret_ct, tags_json, manual_priority,
@@ -460,7 +618,7 @@ impl SqlitePasswordVault {
             let secret = if deleted {
                 SecretPassword::new("")
             } else {
-                decrypt_secret(&self.key, &nonce, &ct, label.as_bytes())?
+                decrypt_secret(key, &nonce, &ct, label.as_bytes())?
             };
             let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
 
@@ -494,7 +652,8 @@ impl SqlitePasswordVault {
             ));
         }
 
-        let conn = self.lock_conn()?;
+        let state = self.lock_state()?;
+        let VaultState { conn, key } = &*state;
         let existing: Option<LocalSyncRow> = conn
             .query_row(
                 "SELECT id, label, secret_nonce, secret_ct, tags_json, manual_priority,
@@ -522,13 +681,13 @@ impl SqlitePasswordVault {
             .map_err(|e| SealBoxError::Vault(e.to_string()))?;
 
         let Some(local) = existing else {
-            let resolved_label = resolve_unique_label(&conn, &rec.label, &rec.uuid)?;
+            let resolved_label = resolve_unique_label(conn, &rec.label, &rec.uuid)?;
             let plaintext: &[u8] = if rec.deleted {
                 b""
             } else {
                 rec.secret.expose().as_bytes()
             };
-            let (nonce, ct) = encrypt_bytes(&self.key, plaintext, resolved_label.as_bytes())?;
+            let (nonce, ct) = encrypt_bytes(key, plaintext, resolved_label.as_bytes())?;
             let tags_json = if rec.deleted {
                 "[]".to_string()
             } else {
@@ -581,9 +740,9 @@ impl SqlitePasswordVault {
                 let resolved_label = if rec.label == local.label {
                     local.label.clone()
                 } else {
-                    resolve_unique_label(&conn, &rec.label, &rec.uuid)?
+                    resolve_unique_label(conn, &rec.label, &rec.uuid)?
                 };
-                let (nonce, ct) = encrypt_bytes(&self.key, b"", resolved_label.as_bytes())?;
+                let (nonce, ct) = encrypt_bytes(key, b"", resolved_label.as_bytes())?;
                 conn.execute(
                     "UPDATE passwords
                      SET label = ?1,
@@ -621,10 +780,10 @@ impl SqlitePasswordVault {
             let resolved_label = if rec.label == local.label {
                 local.label.clone()
             } else {
-                resolve_unique_label(&conn, &rec.label, &rec.uuid)?
+                resolve_unique_label(conn, &rec.label, &rec.uuid)?
             };
             let (nonce, ct) = encrypt_bytes(
-                &self.key,
+                key,
                 rec.secret.expose().as_bytes(),
                 resolved_label.as_bytes(),
             )?;
@@ -702,9 +861,9 @@ impl SqlitePasswordVault {
             let resolved_label = if rec.label == local.label {
                 local.label.clone()
             } else {
-                resolve_unique_label(&conn, &rec.label, &rec.uuid)?
+                resolve_unique_label(conn, &rec.label, &rec.uuid)?
             };
-            let (nonce, ct) = encrypt_bytes(&self.key, b"", resolved_label.as_bytes())?;
+            let (nonce, ct) = encrypt_bytes(key, b"", resolved_label.as_bytes())?;
             conn.execute(
                 "UPDATE passwords
                  SET label = ?1,
@@ -723,8 +882,7 @@ impl SqlitePasswordVault {
             return Ok(MergeAction::TombstoneApplied);
         }
 
-        let local_secret =
-            decrypt_secret(&self.key, &local.nonce, &local.ct, local.label.as_bytes())?;
+        let local_secret = decrypt_secret(key, &local.nonce, &local.ct, local.label.as_bytes())?;
         let local_tags: Vec<String> = serde_json::from_str(&local.tags_json).unwrap_or_default();
 
         let merged_success = local.success_count.max(rec.success_count);
@@ -750,10 +908,10 @@ impl SqlitePasswordVault {
             let resolved_label = if rec.label == local.label {
                 local.label.clone()
             } else {
-                resolve_unique_label(&conn, &rec.label, &rec.uuid)?
+                resolve_unique_label(conn, &rec.label, &rec.uuid)?
             };
             let (nonce, ct) = encrypt_bytes(
-                &self.key,
+                key,
                 rec.secret.expose().as_bytes(),
                 resolved_label.as_bytes(),
             )?;
@@ -833,7 +991,8 @@ impl SqlitePasswordVault {
             }
         }
 
-        let mut conn = self.lock_conn()?;
+        let mut state = self.lock_state()?;
+        let VaultState { conn, key } = &mut *state;
         let tx = conn
             .transaction()
             .map_err(|e| SealBoxError::Vault(format!("failed to begin sync tx: {e}")))?;
@@ -954,7 +1113,7 @@ impl SqlitePasswordVault {
             }
 
             let local_secret =
-                decrypt_secret(&self.key, &local.nonce, &local.ct, local.label.as_bytes())?;
+                decrypt_secret(key, &local.nonce, &local.ct, local.label.as_bytes())?;
             let local_tags: Vec<String> =
                 serde_json::from_str(&local.tags_json).unwrap_or_default();
 
@@ -1033,7 +1192,7 @@ impl SqlitePasswordVault {
         for op in ops {
             match op {
                 CanonicalOp::UpdateTombstone { id, target, .. } => {
-                    let (nonce, ct) = encrypt_bytes(&self.key, b"", target.label.as_bytes())?;
+                    let (nonce, ct) = encrypt_bytes(key, b"", target.label.as_bytes())?;
                     tx.execute(
                         "UPDATE passwords
                          SET label = ?1,
@@ -1060,7 +1219,7 @@ impl SqlitePasswordVault {
                 }
                 CanonicalOp::UpdateFull { id, target, .. } => {
                     let (nonce, ct) = encrypt_bytes(
-                        &self.key,
+                        key,
                         target.secret.expose().as_bytes(),
                         target.label.as_bytes(),
                     )?;
@@ -1117,8 +1276,7 @@ impl SqlitePasswordVault {
                     } else {
                         target.secret.expose().as_bytes()
                     };
-                    let (nonce, ct) =
-                        encrypt_bytes(&self.key, plaintext, target.label.as_bytes())?;
+                    let (nonce, ct) = encrypt_bytes(key, plaintext, target.label.as_bytes())?;
                     let tags_json = if target.deleted {
                         "[]".to_string()
                     } else {
@@ -1168,16 +1326,17 @@ impl SqlitePasswordVault {
         Ok(actions)
     }
 
-    fn lock_conn(&self) -> Result<MutexGuard<'_, Connection>> {
-        self.conn
+    fn lock_state(&self) -> Result<MutexGuard<'_, VaultState>> {
+        self.state
             .lock()
-            .map_err(|_| SealBoxError::Vault("vault connection mutex poisoned".into()))
+            .map_err(|_| SealBoxError::Vault("vault state mutex poisoned".into()))
     }
 }
 
 impl PasswordVault for SqlitePasswordVault {
     fn list_records(&self) -> Result<Vec<PasswordRecord>> {
-        let conn = self.lock_conn()?;
+        let state = self.lock_state()?;
+        let conn = &state.conn;
         let mut stmt = conn
             .prepare(
                 "SELECT id, label, tags_json, manual_priority, success_count, failure_count, last_success_unix
@@ -1211,7 +1370,8 @@ impl PasswordVault for SqlitePasswordVault {
     }
 
     fn get_secret(&self, id: i64) -> Result<SecretPassword> {
-        let conn = self.lock_conn()?;
+        let state = self.lock_state()?;
+        let VaultState { conn, key } = &*state;
         let (label, nonce, ct): (String, Vec<u8>, Vec<u8>) = conn
             .query_row(
                 "SELECT label, secret_nonce, secret_ct FROM passwords WHERE id = ?1 AND deleted = 0",
@@ -1220,7 +1380,7 @@ impl PasswordVault for SqlitePasswordVault {
             )
             .map_err(|e| SealBoxError::Vault(format!("password id {id} not found: {e}")))?;
 
-        decrypt_secret(&self.key, &nonce, &ct, label.as_bytes())
+        decrypt_secret(key, &nonce, &ct, label.as_bytes())
     }
 
     fn upsert_password(
@@ -1230,12 +1390,13 @@ impl PasswordVault for SqlitePasswordVault {
         tags: &[String],
         manual_priority: i32,
     ) -> Result<i64> {
-        let conn = self.lock_conn()?;
+        let state = self.lock_state()?;
+        let VaultState { conn, key } = &*state;
         let now = now_unix_secs();
         let uuid = generate_uuid_v4();
         let tags_json =
             serde_json::to_string(tags).map_err(|e| SealBoxError::Vault(e.to_string()))?;
-        let (nonce, ct) = encrypt_bytes(&self.key, secret.expose().as_bytes(), label.as_bytes())?;
+        let (nonce, ct) = encrypt_bytes(key, secret.expose().as_bytes(), label.as_bytes())?;
 
         conn.execute(
             "INSERT INTO passwords (
@@ -1279,7 +1440,8 @@ impl PasswordVault for SqlitePasswordVault {
     }
 
     fn record_outcome(&self, id: i64, succeeded: bool, unix_ts: i64) -> Result<()> {
-        let conn = self.lock_conn()?;
+        let state = self.lock_state()?;
+        let conn = &state.conn;
         if succeeded {
             conn.execute(
                 "UPDATE passwords
@@ -1383,6 +1545,59 @@ fn enforce_vault_permissions(path: &Path) -> Result<()> {
         set_mode_0600_if_present(&sidecar)?;
     }
     Ok(())
+}
+
+struct VaultMetaCrypto {
+    salt: Vec<u8>,
+    verifier_nonce: Vec<u8>,
+    verifier_ct: Vec<u8>,
+}
+
+fn read_vault_meta_crypto(conn: &Connection) -> Result<VaultMetaCrypto> {
+    let salt: Vec<u8> = conn
+        .query_row(
+            "SELECT value FROM vault_meta WHERE key = 'kdf_salt'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| SealBoxError::Vault(format!("missing kdf_salt: {e}")))?;
+    let verifier_nonce: Vec<u8> = conn
+        .query_row(
+            "SELECT value FROM vault_meta WHERE key = 'verifier_nonce'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| SealBoxError::Vault(format!("missing verifier_nonce: {e}")))?;
+    let verifier_ct: Vec<u8> = conn
+        .query_row(
+            "SELECT value FROM vault_meta WHERE key = 'verifier_ct'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| SealBoxError::Vault(format!("missing verifier_ct: {e}")))?;
+    Ok(VaultMetaCrypto {
+        salt,
+        verifier_nonce,
+        verifier_ct,
+    })
+}
+
+fn verify_master_password_against_meta(
+    master_password: &SecretPassword,
+    meta: &VaultMetaCrypto,
+) -> Result<MasterKey> {
+    let derived = derive_master_key(master_password.expose().as_bytes(), &meta.salt)?;
+    let plain = decrypt_bytes(
+        &derived,
+        &meta.verifier_nonce,
+        &meta.verifier_ct,
+        b"vault_meta",
+    )
+    .map_err(|_| SealBoxError::InvalidPassword)?;
+    if plain.as_slice() != VERIFIER_PLAINTEXT {
+        return Err(SealBoxError::InvalidPassword);
+    }
+    Ok(derived)
 }
 
 fn read_schema_version(conn: &Connection) -> Result<Option<u32>> {
@@ -1686,7 +1901,12 @@ fn encrypt_bytes(key: &MasterKey, plaintext: &[u8], aad: &[u8]) -> Result<(Vec<u
     Ok((nonce.to_vec(), ct))
 }
 
-fn decrypt_bytes(key: &MasterKey, nonce_bytes: &[u8], ct: &[u8], aad: &[u8]) -> Result<Vec<u8>> {
+fn decrypt_bytes(
+    key: &MasterKey,
+    nonce_bytes: &[u8],
+    ct: &[u8],
+    aad: &[u8],
+) -> Result<Zeroizing<Vec<u8>>> {
     if nonce_bytes.len() != 12 {
         return Err(SealBoxError::Vault("invalid AES-GCM nonce length".into()));
     }
@@ -1695,6 +1915,7 @@ fn decrypt_bytes(key: &MasterKey, nonce_bytes: &[u8], ct: &[u8], aad: &[u8]) -> 
     let nonce = Nonce::from_slice(nonce_bytes);
     cipher
         .decrypt(nonce, Payload { msg: ct, aad })
+        .map(Zeroizing::new)
         .map_err(|_| SealBoxError::Vault("decryption failed or data tampered".into()))
 }
 
@@ -1704,8 +1925,8 @@ fn decrypt_secret(
     ct: &[u8],
     aad: &[u8],
 ) -> Result<SecretPassword> {
-    let plain = decrypt_bytes(key, nonce_bytes, ct, aad)?;
-    match String::from_utf8(plain) {
+    let mut plain = decrypt_bytes(key, nonce_bytes, ct, aad)?;
+    match String::from_utf8(std::mem::take(&mut *plain)) {
         Ok(text) => Ok(SecretPassword::new(text)),
         Err(err) => {
             let mut bytes = err.into_bytes();
@@ -1933,7 +2154,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0].record_id, id2);
+        assert_eq!(candidates[0].vault_record_id(), Some(id2));
         assert_eq!(candidates[0].secret.expose(), "secret-to-keep");
 
         assert!(vault.get_secret(id1).is_err());
@@ -2416,6 +2637,469 @@ mod tests {
         );
 
         drop(vault);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct RawPasswordRowSnapshot {
+        id: i64,
+        uuid: String,
+        label: String,
+        secret_nonce: Vec<u8>,
+        secret_ct: Vec<u8>,
+        tags_json: String,
+        manual_priority: i32,
+        success_count: i64,
+        failure_count: i64,
+        last_success_unix: Option<i64>,
+        created_unix: i64,
+        updated_unix: i64,
+        updated_at: i64,
+        deleted: i64,
+    }
+
+    fn snapshot_raw_rows(db_path: &Path) -> Vec<RawPasswordRowSnapshot> {
+        let conn = Connection::open(db_path).unwrap();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, uuid, label, secret_nonce, secret_ct, tags_json, manual_priority,
+                        success_count, failure_count, last_success_unix, created_unix,
+                        updated_unix, updated_at, deleted
+                 FROM passwords
+                 ORDER BY id ASC",
+            )
+            .unwrap();
+        stmt.query_map([], |row| {
+            Ok(RawPasswordRowSnapshot {
+                id: row.get(0)?,
+                uuid: row.get(1)?,
+                label: row.get(2)?,
+                secret_nonce: row.get(3)?,
+                secret_ct: row.get(4)?,
+                tags_json: row.get(5)?,
+                manual_priority: row.get(6)?,
+                success_count: row.get(7)?,
+                failure_count: row.get(8)?,
+                last_success_unix: row.get(9)?,
+                created_unix: row.get(10)?,
+                updated_unix: row.get(11)?,
+                updated_at: row.get(12)?,
+                deleted: row.get(13)?,
+            })
+        })
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+    }
+
+    fn snapshot_meta_crypto(db_path: &Path) -> (Option<u32>, Vec<u8>, Vec<u8>, Vec<u8>) {
+        let conn = Connection::open(db_path).unwrap();
+        let ver = read_schema_version(&conn).unwrap();
+        let meta = read_vault_meta_crypto(&conn).unwrap();
+        (ver, meta.salt, meta.verifier_nonce, meta.verifier_ct)
+    }
+
+    #[test]
+    fn change_master_password_rotates_active_and_tombstone_rows_and_live_handle() {
+        let dir = temp_vault_dir("rekey_full");
+        let db_path = dir.join("rekey.sbvault");
+        let old_master = SecretPassword::new("OldMaster#2026!");
+        let new_master = SecretPassword::new("NewMaster#2027$");
+        let third_master = SecretPassword::new("ThirdMaster#2028%");
+
+        let vault = SqlitePasswordVault::open(&db_path, &old_master).unwrap();
+        let id1 = vault
+            .upsert_password(
+                "alpha-pack",
+                &SecretPassword::new("secret-alpha-1"),
+                &["alpha".into(), "work".into()],
+                7,
+            )
+            .unwrap();
+        let id2 = vault
+            .upsert_password(
+                "beta-pack",
+                &SecretPassword::new("secret-beta-2"),
+                &["beta".into()],
+                -2,
+            )
+            .unwrap();
+        let id3 = vault
+            .upsert_password(
+                "tombstone-pack",
+                &SecretPassword::new("secret-to-wipe"),
+                &["old".into()],
+                3,
+            )
+            .unwrap();
+        vault.record_outcome(id1, true, 1_765_000_111).unwrap();
+        vault.record_outcome(id1, false, 1_765_000_222).unwrap();
+        vault.record_outcome(id2, true, 1_765_000_333).unwrap();
+        assert!(vault.delete_password_by_id(id3, 1_765_000_999).unwrap());
+
+        let meta_before = snapshot_meta_crypto(&db_path);
+        let rows_before = snapshot_raw_rows(&db_path);
+        assert_eq!(rows_before.len(), 3);
+        assert_eq!(rows_before[2].deleted, 1);
+
+        vault
+            .change_master_password(&old_master, &new_master)
+            .unwrap();
+
+        let meta_after = snapshot_meta_crypto(&db_path);
+        let rows_after = snapshot_raw_rows(&db_path);
+        assert_eq!(meta_after.0, meta_before.0);
+        assert_eq!(meta_after.1.len(), 16);
+        assert_ne!(meta_after.1, meta_before.1, "kdf_salt must be rotated");
+        assert_ne!(
+            meta_after.2, meta_before.2,
+            "verifier_nonce must be rotated"
+        );
+        assert_ne!(meta_after.3, meta_before.3, "verifier_ct must be rotated");
+
+        assert_eq!(rows_after.len(), rows_before.len());
+        let derived_new = derive_master_key(new_master.expose().as_bytes(), &meta_after.1).unwrap();
+        for (before, after) in rows_before.iter().zip(rows_after.iter()) {
+            assert_eq!(after.id, before.id);
+            assert_eq!(after.uuid, before.uuid);
+            assert_eq!(after.label, before.label);
+            assert_eq!(after.tags_json, before.tags_json);
+            assert_eq!(after.manual_priority, before.manual_priority);
+            assert_eq!(after.success_count, before.success_count);
+            assert_eq!(after.failure_count, before.failure_count);
+            assert_eq!(after.last_success_unix, before.last_success_unix);
+            assert_eq!(after.created_unix, before.created_unix);
+            assert_eq!(after.updated_unix, before.updated_unix);
+            assert_eq!(after.updated_at, before.updated_at);
+            assert_eq!(after.deleted, before.deleted);
+            assert_ne!(
+                after.secret_nonce, before.secret_nonce,
+                "row {} nonce must be refreshed",
+                after.label
+            );
+            assert_ne!(
+                after.secret_ct, before.secret_ct,
+                "row {} ciphertext must be re-encrypted",
+                after.label
+            );
+            let decrypted = decrypt_bytes(
+                &derived_new,
+                &after.secret_nonce,
+                &after.secret_ct,
+                after.label.as_bytes(),
+            )
+            .expect("every row (including tombstones) must decrypt under the new master key");
+            if after.deleted != 0 {
+                assert!(
+                    decrypted.is_empty(),
+                    "tombstone row must still hold empty plaintext after rekey"
+                );
+            }
+        }
+
+        // Already-open handle must seamlessly decrypt existing records and encrypt new ones with rotated key.
+        assert_eq!(vault.get_secret(id1).unwrap().expose(), "secret-alpha-1");
+        assert_eq!(vault.get_secret(id2).unwrap().expose(), "secret-beta-2");
+        assert!(vault.get_secret(id3).is_err());
+
+        let id4 = vault
+            .upsert_password(
+                "gamma-post-rekey",
+                &SecretPassword::new("secret-gamma-4"),
+                &["post-rekey".into()],
+                9,
+            )
+            .unwrap();
+        assert_eq!(vault.get_secret(id4).unwrap().expose(), "secret-gamma-4");
+        assert_eq!(
+            vault
+                .find_record_by_secret(&SecretPassword::new("secret-gamma-4"))
+                .unwrap()
+                .unwrap()
+                .id,
+            id4
+        );
+        drop(vault);
+
+        // Old master must now fail with InvalidPassword.
+        assert!(matches!(
+            SqlitePasswordVault::open(&db_path, &old_master),
+            Err(SealBoxError::InvalidPassword)
+        ));
+
+        // New master opens cleanly and sees every active + post-rekey + tombstone record intact.
+        let reopened = SqlitePasswordVault::open(&db_path, &new_master).unwrap();
+        let active = reopened.list_records().unwrap();
+        assert_eq!(active.len(), 3);
+        assert_eq!(reopened.get_secret(id1).unwrap().expose(), "secret-alpha-1");
+        assert_eq!(reopened.get_secret(id2).unwrap().expose(), "secret-beta-2");
+        assert_eq!(reopened.get_secret(id4).unwrap().expose(), "secret-gamma-4");
+
+        let exported = reopened.export_sync_records().unwrap();
+        assert_eq!(exported.len(), 4);
+        assert_eq!(exported[0].uuid, rows_before[0].uuid);
+        assert_eq!(exported[0].tags, vec!["alpha", "work"]);
+        assert_eq!(exported[0].success_count, 1);
+        assert_eq!(exported[0].failure_count, 1);
+        assert_eq!(exported[0].last_used_unix, Some(1_765_000_111));
+        assert_eq!(exported[1].uuid, rows_before[1].uuid);
+        assert_eq!(exported[2].uuid, rows_before[2].uuid);
+        assert!(exported[2].deleted);
+        assert_eq!(exported[2].updated_at, 1_765_000_999);
+        assert_eq!(exported[3].label, "gamma-post-rekey");
+        assert_eq!(exported[3].secret.expose(), "secret-gamma-4");
+
+        // Chained second rotation must also succeed cleanly.
+        reopened
+            .change_master_password(&new_master, &third_master)
+            .unwrap();
+        assert_eq!(reopened.get_secret(id4).unwrap().expose(), "secret-gamma-4");
+        drop(reopened);
+
+        assert!(matches!(
+            SqlitePasswordVault::open(&db_path, &new_master),
+            Err(SealBoxError::InvalidPassword)
+        ));
+        let third_open = SqlitePasswordVault::open(&db_path, &third_master).unwrap();
+        assert_eq!(
+            third_open.get_secret(id1).unwrap().expose(),
+            "secret-alpha-1"
+        );
+        assert_eq!(
+            third_open.get_secret(id4).unwrap().expose(),
+            "secret-gamma-4"
+        );
+        drop(third_open);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn change_master_password_rejects_wrong_current_master_without_mutating_state() {
+        let dir = temp_vault_dir("rekey_wrong_current");
+        let db_path = dir.join("wrong_current.sbvault");
+        let old_master = SecretPassword::new("RealCurrent#2026");
+        let wrong_master = SecretPassword::new("WRONG_SECRET_SENTINEL_111");
+        let new_master = SecretPassword::new("NEW_SECRET_SENTINEL_222");
+
+        let vault = SqlitePasswordVault::open(&db_path, &old_master).unwrap();
+        let id = vault
+            .upsert_password(
+                "entry-one",
+                &SecretPassword::new("ENTRY_SECRET_SENTINEL_333"),
+                &["tag".into()],
+                4,
+            )
+            .unwrap();
+
+        let meta_before = snapshot_meta_crypto(&db_path);
+        let rows_before = snapshot_raw_rows(&db_path);
+
+        let err = vault
+            .change_master_password(&wrong_master, &new_master)
+            .unwrap_err();
+        assert!(matches!(err, SealBoxError::InvalidPassword));
+        let err_msg = format!("{err} / {err:?}");
+        assert!(!err_msg.contains("WRONG_SECRET_SENTINEL_111"));
+        assert!(!err_msg.contains("NEW_SECRET_SENTINEL_222"));
+        assert!(!err_msg.contains("ENTRY_SECRET_SENTINEL_333"));
+
+        assert_eq!(snapshot_meta_crypto(&db_path), meta_before);
+        assert_eq!(snapshot_raw_rows(&db_path), rows_before);
+
+        // Live in-memory key remains valid and unaffected.
+        assert_eq!(
+            vault.get_secret(id).unwrap().expose(),
+            "ENTRY_SECRET_SENTINEL_333"
+        );
+        let id2 = vault
+            .upsert_password("entry-two", &SecretPassword::new("still-old-key"), &[], 0)
+            .unwrap();
+        assert_eq!(vault.get_secret(id2).unwrap().expose(), "still-old-key");
+        drop(vault);
+
+        assert!(matches!(
+            SqlitePasswordVault::open(&db_path, &new_master),
+            Err(SealBoxError::InvalidPassword)
+        ));
+        let reopened = SqlitePasswordVault::open(&db_path, &old_master).unwrap();
+        assert_eq!(
+            reopened.get_secret(id).unwrap().expose(),
+            "ENTRY_SECRET_SENTINEL_333"
+        );
+        assert_eq!(reopened.get_secret(id2).unwrap().expose(), "still-old-key");
+        drop(reopened);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn change_master_password_rejects_empty_new_master_without_mutating_state() {
+        let dir = temp_vault_dir("rekey_empty_new");
+        let db_path = dir.join("empty_new.sbvault");
+        let old_master = SecretPassword::new("CURRENT_SENTINEL_444");
+
+        let vault = SqlitePasswordVault::open(&db_path, &old_master).unwrap();
+        let id = vault
+            .upsert_password("entry-a", &SecretPassword::new("secret-a"), &[], 1)
+            .unwrap();
+
+        let meta_before = snapshot_meta_crypto(&db_path);
+        let rows_before = snapshot_raw_rows(&db_path);
+
+        let err = vault
+            .change_master_password(&old_master, &SecretPassword::new(""))
+            .unwrap_err();
+        assert!(matches!(err, SealBoxError::Vault(_)));
+        let rendered = err.to_string();
+        assert!(rendered.contains("empty"));
+        assert!(!rendered.contains("CURRENT_SENTINEL_444"));
+
+        assert_eq!(snapshot_meta_crypto(&db_path), meta_before);
+        assert_eq!(snapshot_raw_rows(&db_path), rows_before);
+        assert_eq!(vault.get_secret(id).unwrap().expose(), "secret-a");
+        drop(vault);
+
+        let reopened = SqlitePasswordVault::open(&db_path, &old_master).unwrap();
+        assert_eq!(reopened.get_secret(id).unwrap().expose(), "secret-a");
+        drop(reopened);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn change_master_password_rolls_back_atomically_on_corrupted_row() {
+        let dir = temp_vault_dir("rekey_rollback");
+        let db_path = dir.join("rollback.sbvault");
+        let old_master = SecretPassword::new("AtomicOld#2026");
+        let new_master = SecretPassword::new("AtomicNew#2027");
+
+        let vault = SqlitePasswordVault::open(&db_path, &old_master).unwrap();
+        let id1 = vault
+            .upsert_password("good-row", &SecretPassword::new("good-secret-1"), &[], 1)
+            .unwrap();
+        let id2 = vault
+            .upsert_password("corrupt-row", &SecretPassword::new("bad-secret-2"), &[], 2)
+            .unwrap();
+
+        let meta_before = snapshot_meta_crypto(&db_path);
+        let row1_before = snapshot_raw_rows(&db_path).remove(0);
+
+        // Tamper with row 2's ciphertext directly so re-encryption fails after row 1 is updated.
+        {
+            let raw = Connection::open(&db_path).unwrap();
+            let mut ct: Vec<u8> = raw
+                .query_row(
+                    "SELECT secret_ct FROM passwords WHERE id = ?1",
+                    params![id2],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            ct[0] ^= 0xFF;
+            raw.execute(
+                "UPDATE passwords SET secret_ct = ?1 WHERE id = ?2",
+                params![ct.as_slice(), id2],
+            )
+            .unwrap();
+        }
+
+        let err = vault
+            .change_master_password(&old_master, &new_master)
+            .unwrap_err();
+        assert!(matches!(err, SealBoxError::Vault(_)));
+        let rendered = err.to_string();
+        assert!(!rendered.contains("good-secret-1"));
+        assert!(!rendered.contains("AtomicOld#2026"));
+        assert!(!rendered.contains("AtomicNew#2027"));
+
+        // Transaction rollback must restore row 1 ciphertext and vault_meta completely.
+        assert_eq!(snapshot_meta_crypto(&db_path), meta_before);
+        let row1_after = snapshot_raw_rows(&db_path).remove(0);
+        assert_eq!(row1_after, row1_before);
+
+        // In-memory MasterKey must NOT have been replaced.
+        assert_eq!(vault.get_secret(id1).unwrap().expose(), "good-secret-1");
+        drop(vault);
+
+        assert!(matches!(
+            SqlitePasswordVault::open(&db_path, &new_master),
+            Err(SealBoxError::InvalidPassword)
+        ));
+        let reopened = SqlitePasswordVault::open(&db_path, &old_master).unwrap();
+        assert_eq!(reopened.get_secret(id1).unwrap().expose(), "good-secret-1");
+        drop(reopened);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn change_master_password_handles_empty_vault_and_concurrent_arc_readers() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+
+        let dir = temp_vault_dir("rekey_concurrent");
+        let db_path = dir.join("concurrent.sbvault");
+        let m1 = SecretPassword::new("MasterOne#1");
+        let m2 = SecretPassword::new("MasterTwo#2");
+        let m3 = SecretPassword::new("MasterThree#3");
+
+        // 1) Empty vault rotation works cleanly.
+        let vault = Arc::new(SqlitePasswordVault::open(&db_path, &m1).unwrap());
+        vault.change_master_password(&m1, &m2).unwrap();
+
+        let id = vault
+            .upsert_password(
+                "shared-entry",
+                &SecretPassword::new("concurrent-secret"),
+                &["sync".into()],
+                5,
+            )
+            .unwrap();
+
+        // 2) Concurrent readers on Arc<SqlitePasswordVault> must never observe a mismatched
+        //    database ciphertext vs in-memory MasterKey during live rotation.
+        let done = Arc::new(AtomicBool::new(false));
+        let mut handles = Vec::new();
+        for _ in 0..3 {
+            let v = Arc::clone(&vault);
+            let flag = Arc::clone(&done);
+            handles.push(std::thread::spawn(move || {
+                let mut reads = 0usize;
+                while !flag.load(Ordering::Acquire) || reads < 5 {
+                    let s = v
+                        .get_secret(id)
+                        .expect("concurrent get_secret must never fail during rekey");
+                    assert_eq!(s.expose(), "concurrent-secret");
+                    assert_eq!(v.list_records().unwrap().len(), 1);
+                    reads += 1;
+                }
+            }));
+        }
+
+        vault.change_master_password(&m2, &m3).unwrap();
+        done.store(true, Ordering::Release);
+        for h in handles {
+            h.join().unwrap();
+        }
+        drop(vault);
+
+        assert!(matches!(
+            SqlitePasswordVault::open(&db_path, &m1),
+            Err(SealBoxError::InvalidPassword)
+        ));
+        assert!(matches!(
+            SqlitePasswordVault::open(&db_path, &m2),
+            Err(SealBoxError::InvalidPassword)
+        ));
+        let reopened = SqlitePasswordVault::open(&db_path, &m3).unwrap();
+        assert_eq!(
+            reopened.get_secret(id).unwrap().expose(),
+            "concurrent-secret"
+        );
+        drop(reopened);
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

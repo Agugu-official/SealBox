@@ -43,7 +43,7 @@ use crate::{
     Result, SealBoxError,
     archive::{
         ArchiveEntry, ArchiveFormat, ArchiveSummary, CancelToken, CompressItem, CompressOptions,
-        ConflictPolicy, ExtractOptions, ProgressEvent, UpdateOperation,
+        ConflictPolicy, ExtractOptions, OpenOptions, ProgressEvent, UpdateOperation,
     },
     engine::{ArchiveEngine, ArchiveSource},
 };
@@ -239,55 +239,23 @@ impl SevenZipEngine {
 
     /// Searches standard runtime and workspace locations for the native 7-Zip shared library.
     pub fn load_auto() -> Result<Self> {
-        let mut candidates: Vec<PathBuf> = Vec::new();
+        let env_lib = std::env::var_os("SEALBOX_7Z_LIB")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
+        let exe_path = std::env::current_exe().ok();
+        let exe_dir = exe_path.as_deref().and_then(Path::parent);
+        let cwd = std::env::current_dir().ok();
 
-        if let Ok(env_path) = std::env::var("SEALBOX_7Z_LIB") {
-            if !env_path.is_empty() {
-                candidates.push(PathBuf::from(env_path));
-            }
-        }
-
-        let lib_names: &[&str] = if cfg!(target_os = "windows") {
-            &["7z.dll"]
-        } else if cfg!(target_os = "macos") {
-            &["7z.dylib", "lib7z.dylib", "7z.so"]
-        } else {
-            &["lib7z.so", "7z.so"]
-        };
-
-        if let Ok(exe) = std::env::current_exe() {
-            if let Some(dir) = exe.parent() {
-                for name in lib_names {
-                    candidates.push(dir.join(name));
-                }
-            }
-        }
-
-        if let Ok(cwd) = std::env::current_dir() {
-            if let Some(subdir) = workspace_native_subdir() {
-                for name in lib_names {
-                    candidates.push(cwd.join(subdir).join(name));
-                }
-            }
-            for name in lib_names {
-                candidates.push(cwd.join(name));
-            }
-        }
-
-        #[cfg(target_os = "macos")]
-        {
-            candidates.push(PathBuf::from("/opt/homebrew/lib/7zip/7z.so"));
-            candidates.push(PathBuf::from("/opt/homebrew/lib/7zip/7z.dylib"));
-            candidates.push(PathBuf::from("/usr/local/lib/7zip/7z.so"));
-            candidates.push(PathBuf::from("/usr/local/lib/7zip/7z.dylib"));
-            candidates.push(PathBuf::from("/usr/lib/7zip/7z.so"));
-        }
-
-        #[cfg(all(unix, not(target_os = "macos")))]
-        {
-            candidates.push(PathBuf::from("/usr/lib/7zip/7z.so"));
-            candidates.push(PathBuf::from("/usr/local/lib/7zip/7z.so"));
-        }
+        let candidates = collect_auto_candidates(
+            env_lib.as_deref(),
+            exe_dir,
+            cwd.as_deref(),
+            workspace_native_subdir(),
+            default_lib_names(),
+            platform_system_lib_candidates(),
+            cfg!(debug_assertions),
+            |dir| dir.parent().is_some() && dir.join("Cargo.toml").is_file(),
+        );
 
         for candidate in &candidates {
             if candidate.is_file() {
@@ -344,6 +312,15 @@ impl SevenZipEngine {
     }
 
     fn open_raw(&self, source: &ArchiveSource, password: Option<&str>) -> Result<RawArchiveHandle> {
+        self.open_raw_ex(source, password, None)
+    }
+
+    fn open_raw_ex(
+        &self,
+        source: &ArchiveSource,
+        password: Option<&str>,
+        code_page: Option<u32>,
+    ) -> Result<RawArchiveHandle> {
         let c_pwd = match password {
             Some(p) if !p.is_empty() => {
                 Some(ZeroizingCString::new(p).map_err(|_| SealBoxError::InvalidPassword)?)
@@ -351,6 +328,13 @@ impl SevenZipEngine {
             _ => None,
         };
         let pwd_ptr = c_pwd.as_ref().map_or(ptr::null(), |s| s.as_ptr());
+        let mut missing_buf = [0 as c_char; 512];
+        let open_opts = ffi::SbOpenOptions {
+            password_utf8: pwd_ptr,
+            code_page: code_page.unwrap_or(0),
+            missing_volume_buf: missing_buf.as_mut_ptr(),
+            missing_volume_buf_len: missing_buf.len(),
+        };
         let mut raw_arc: *mut ffi::SbArchive = ptr::null_mut();
 
         let (code, ctx_name) = match source {
@@ -358,10 +342,10 @@ impl SevenZipEngine {
                 let c_path = CString::new(p.as_str())
                     .map_err(|_| SealBoxError::NotFound(p.clone()))?;
                 let rc = unsafe {
-                    ffi::sb_archive_open_path(
+                    ffi::sb_archive_open_path_ex(
                         self.inner.0.as_ptr(),
                         c_path.as_ptr(),
-                        pwd_ptr,
+                        &open_opts,
                         &mut raw_arc,
                     )
                 };
@@ -372,11 +356,11 @@ impl SevenZipEngine {
                 let c_name = CString::new(display_name.as_str())
                     .map_err(|_| SealBoxError::NotFound(display_name.clone()))?;
                 let rc = unsafe {
-                    ffi::sb_archive_open_fd(
+                    ffi::sb_archive_open_fd_ex(
                         self.inner.0.as_ptr(),
                         *fd,
                         c_name.as_ptr(),
-                        pwd_ptr,
+                        &open_opts,
                         &mut raw_arc,
                     )
                 };
@@ -384,12 +368,119 @@ impl SevenZipEngine {
             }
         };
 
+        if ffi::SbStatus::from_code(code) == ffi::SbStatus::MissingVolume {
+            missing_buf[missing_buf.len() - 1] = 0;
+            let missing_name = unsafe { CStr::from_ptr(missing_buf.as_ptr()) }
+                .to_string_lossy()
+                .into_owned();
+            let detail = if missing_name.is_empty() {
+                ctx_name.to_string()
+            } else {
+                missing_name
+            };
+            return Err(SealBoxError::MissingVolume(detail));
+        }
+
         map_status(code, ctx_name)?;
         let nn = NonNull::new(raw_arc).ok_or_else(|| SealBoxError::Engine {
             code: -1,
             message: "sb_archive_open returned null handle".into(),
         })?;
         Ok(RawArchiveHandle(nn))
+    }
+
+    fn extract_with_code_page(
+        &self,
+        source: &ArchiveSource,
+        password: Option<&str>,
+        code_page: Option<u32>,
+        options: &ExtractOptions,
+        cancel: &CancelToken,
+        on_progress: &(dyn Fn(ProgressEvent) + Send + Sync),
+    ) -> Result<()> {
+        if cancel.is_cancelled() {
+            return Err(SealBoxError::Cancelled);
+        }
+
+        let arc = self.open_raw_ex(source, password, code_page)?;
+        let c_out = CString::new(options.output_dir.as_str())
+            .map_err(|_| SealBoxError::UnsafePath(options.output_dir.clone()))?;
+
+        let zero_byte_cap = options.max_total_uncompressed_bytes == Some(0);
+        if options.preserve_paths || zero_byte_cap {
+            let entries = list_entries_from_raw(&arc)?;
+            let selected_filter: Option<HashSet<u32>> = if options.selected_indices.is_empty() {
+                None
+            } else {
+                Some(options.selected_indices.iter().copied().collect())
+            };
+            let checked_entries: Vec<ArchiveEntry> = match selected_filter.as_ref() {
+                Some(set) => entries
+                    .into_iter()
+                    .filter(|e| set.contains(&e.index))
+                    .collect(),
+                None => entries,
+            };
+
+            if options.preserve_paths {
+                for collision in crate::security::detect_path_collisions(&checked_entries) {
+                    if collision.kind == crate::security::PathCollisionKind::FileDirConflict {
+                        return Err(SealBoxError::UnsafePath(format!(
+                            "file-directory path collision between '{}' and '{}'",
+                            collision.first_path, collision.second_path
+                        )));
+                    }
+                }
+            }
+
+            if zero_byte_cap && checked_entries.iter().any(|e| !e.is_dir && e.size > 0) {
+                return Err(SealBoxError::LimitExceeded(
+                    "extracted bytes exceeded max_total_uncompressed_bytes (0)".into(),
+                ));
+            }
+        }
+
+        let max_output_bytes = options.max_total_uncompressed_bytes.unwrap_or(0);
+        let ctx = ProgressCallbackCtx::new(cancel, on_progress, zero_byte_cap);
+
+        let (sel_ptr, sel_len) = if options.selected_indices.is_empty() {
+            (ptr::null(), 0u32)
+        } else {
+            let count = u32::try_from(options.selected_indices.len()).map_err(|_| {
+                SealBoxError::Engine {
+                    code: ffi::SbStatus::InvalidArg as i32,
+                    message: "selected_indices length exceeds u32::MAX".into(),
+                }
+            })?;
+            (options.selected_indices.as_ptr(), count)
+        };
+
+        let conflict_policy = map_conflict_policy(options.conflict_policy);
+        let extract_flags = map_extract_flags(options.preserve_paths, options.filter_junk);
+        let ffi_opts = ffi::SbExtractOptions {
+            selected_indices: sel_ptr,
+            selected_count: sel_len,
+            threads: options.threads,
+            max_output_bytes,
+            conflict_policy,
+            extract_flags,
+        };
+
+        let code = unsafe {
+            ffi::sb_archive_extract_ex(
+                arc.0.as_ptr(),
+                c_out.as_ptr(),
+                &ffi_opts,
+                Some(on_c_progress),
+                (&ctx as *const ProgressCallbackCtx<'_>) as *mut c_void,
+            )
+        };
+        if ctx.zero_cap_exceeded.load(Ordering::Acquire) {
+            return Err(SealBoxError::LimitExceeded(
+                "extracted bytes exceeded max_total_uncompressed_bytes (0)".into(),
+            ));
+        }
+        map_status(code, &options.output_dir)
     }
 }
 
@@ -400,12 +491,31 @@ impl ArchiveEngine for SevenZipEngine {
         Ok(summary)
     }
 
+    fn inspect_with_options(
+        &self,
+        source: &ArchiveSource,
+        open_opts: &OpenOptions<'_>,
+    ) -> Result<ArchiveSummary> {
+        let arc = self.open_raw_ex(source, open_opts.password, open_opts.code_page)?;
+        let (summary, _) = summary_from_raw(&arc)?;
+        Ok(summary)
+    }
+
     fn list_entries(
         &self,
         source: &ArchiveSource,
         password: Option<&str>,
     ) -> Result<Vec<ArchiveEntry>> {
         let arc = self.open_raw(source, password)?;
+        list_entries_from_raw(&arc)
+    }
+
+    fn list_entries_with_options(
+        &self,
+        source: &ArchiveSource,
+        open_opts: &OpenOptions<'_>,
+    ) -> Result<Vec<ArchiveEntry>> {
+        let arc = self.open_raw_ex(source, open_opts.password, open_opts.code_page)?;
         list_entries_from_raw(&arc)
     }
 
@@ -462,86 +572,25 @@ impl ArchiveEngine for SevenZipEngine {
         cancel: &CancelToken,
         on_progress: &(dyn Fn(ProgressEvent) + Send + Sync),
     ) -> Result<()> {
-        if cancel.is_cancelled() {
-            return Err(SealBoxError::Cancelled);
-        }
+        self.extract_with_code_page(source, password, None, options, cancel, on_progress)
+    }
 
-        let arc = self.open_raw(source, password)?;
-        let c_out = CString::new(options.output_dir.as_str())
-            .map_err(|_| SealBoxError::UnsafePath(options.output_dir.clone()))?;
-
-        let zero_byte_cap = options.max_total_uncompressed_bytes == Some(0);
-        if options.preserve_paths || zero_byte_cap {
-            let entries = list_entries_from_raw(&arc)?;
-            let selected_filter: Option<HashSet<u32>> = if options.selected_indices.is_empty() {
-                None
-            } else {
-                Some(options.selected_indices.iter().copied().collect())
-            };
-            let checked_entries: Vec<ArchiveEntry> = match selected_filter.as_ref() {
-                Some(set) => entries
-                    .into_iter()
-                    .filter(|e| set.contains(&e.index))
-                    .collect(),
-                None => entries,
-            };
-
-            if options.preserve_paths {
-                for collision in crate::security::detect_path_collisions(&checked_entries) {
-                    if collision.kind == crate::security::PathCollisionKind::FileDirConflict {
-                        return Err(SealBoxError::UnsafePath(format!(
-                            "file-directory path collision between '{}' and '{}'",
-                            collision.first_path, collision.second_path
-                        )));
-                    }
-                }
-            }
-
-            if zero_byte_cap && checked_entries.iter().any(|e| !e.is_dir && e.size > 0) {
-                return Err(SealBoxError::LimitExceeded(
-                    "extracted bytes exceeded max_total_uncompressed_bytes (0)".into(),
-                ));
-            }
-        }
-
-        let max_output_bytes = options.max_total_uncompressed_bytes.unwrap_or(0);
-        let ctx = ProgressCallbackCtx::new(cancel, on_progress, zero_byte_cap);
-
-        let (sel_ptr, sel_len) = if options.selected_indices.is_empty() {
-            (ptr::null(), 0u32)
-        } else {
-            let count = u32::try_from(options.selected_indices.len()).map_err(|_| {
-                SealBoxError::Engine {
-                    code: ffi::SbStatus::InvalidArg as i32,
-                    message: "selected_indices length exceeds u32::MAX".into(),
-                }
-            })?;
-            (options.selected_indices.as_ptr(), count)
-        };
-
-        let conflict_policy = map_conflict_policy(options.conflict_policy);
-        let extract_flags = map_extract_flags(options.preserve_paths);
-
-        let code = unsafe {
-            ffi::sb_archive_extract(
-                arc.0.as_ptr(),
-                c_out.as_ptr(),
-                sel_ptr,
-                sel_len,
-                options.threads,
-                max_output_bytes,
-                conflict_policy,
-                extract_flags,
-                Some(on_c_progress),
-                (&ctx as *const ProgressCallbackCtx<'_>) as *mut c_void,
-            )
-        };
-        if ctx.zero_cap_exceeded.load(Ordering::Acquire) {
-            return Err(SealBoxError::LimitExceeded(
-                "extracted bytes exceeded max_total_uncompressed_bytes (0)".into(),
-            ));
-        }
-        map_status(code, &options.output_dir)
+    fn extract_with_options(
+        &self,
+        source: &ArchiveSource,
+        open_opts: &OpenOptions<'_>,
+        options: &ExtractOptions,
+        cancel: &CancelToken,
+        on_progress: &(dyn Fn(ProgressEvent) + Send + Sync),
+    ) -> Result<()> {
+        self.extract_with_code_page(
+            source,
+            open_opts.password,
+            open_opts.code_page,
+            options,
+            cancel,
+            on_progress,
+        )
     }
 
     fn compress(
@@ -1184,6 +1233,115 @@ impl OwnedCompressOptions {
     }
 }
 
+const EXE_ANCESTOR_WORKSPACE_DEPTH: usize = 4;
+
+fn default_lib_names() -> &'static [&'static str] {
+    if cfg!(target_os = "windows") {
+        &["7z.dll"]
+    } else if cfg!(target_os = "macos") {
+        &["7z.dylib", "lib7z.dylib", "7z.so"]
+    } else {
+        &["lib7z.so", "7z.so"]
+    }
+}
+
+fn platform_system_lib_candidates() -> &'static [&'static str] {
+    #[cfg(target_os = "macos")]
+    {
+        &[
+            "/opt/homebrew/lib/7zip/7z.so",
+            "/opt/homebrew/lib/7zip/7z.dylib",
+            "/usr/local/lib/7zip/7z.so",
+            "/usr/local/lib/7zip/7z.dylib",
+            "/usr/lib/7zip/7z.so",
+        ]
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        &["/usr/lib/7zip/7z.so", "/usr/local/lib/7zip/7z.so"]
+    }
+    #[cfg(not(unix))]
+    {
+        &[]
+    }
+}
+
+/// Builds the ordered, deduplicated search list used by [`SevenZipEngine::load_auto`]:
+/// 1. Explicit `SEALBOX_7Z_LIB` override
+/// 2. `<exe_dir>/<lib>` (production / portable / staged layout)
+/// 3. `<ancestor>/<workspace_subdir>/<lib>` walking up to 4 parent ancestors of `exe_dir`,
+///    probing only non-root directories satisfying `is_workspace_root` (e.g. containing `Cargo.toml`)
+/// 4. Platform system library paths (ahead of all `cwd` candidates to prevent CWD DLL hijacking)
+/// 5. `<cwd>/<workspace_subdir>/<lib>` only when `cwd` is a non-root directory satisfying
+///    `is_workspace_root`
+/// 6. Bare `<cwd>/<lib>` only when `allow_cwd_bare` is `true` (disabled in Release builds)
+#[allow(clippy::too_many_arguments)]
+fn collect_auto_candidates<F>(
+    env_lib: Option<&Path>,
+    exe_dir: Option<&Path>,
+    cwd: Option<&Path>,
+    workspace_subdir: Option<&str>,
+    lib_names: &[&str],
+    system_paths: &[&str],
+    allow_cwd_bare: bool,
+    is_workspace_root: F,
+) -> Vec<PathBuf>
+where
+    F: Fn(&Path) -> bool,
+{
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
+    let mut push_unique = |path: PathBuf| {
+        if !path.as_os_str().is_empty() && seen.insert(path.clone()) {
+            candidates.push(path);
+        }
+    };
+
+    if let Some(env_path) = env_lib.filter(|p| !p.as_os_str().is_empty()) {
+        push_unique(env_path.to_path_buf());
+    }
+
+    if let Some(dir) = exe_dir.filter(|p| !p.as_os_str().is_empty()) {
+        for name in lib_names {
+            push_unique(dir.join(name));
+        }
+
+        if let Some(subdir) = workspace_subdir.filter(|s| !s.is_empty()) {
+            for ancestor in dir.ancestors().skip(1).take(EXE_ANCESTOR_WORKSPACE_DEPTH) {
+                if ancestor.parent().is_none() || !is_workspace_root(ancestor) {
+                    continue;
+                }
+                for name in lib_names {
+                    push_unique(ancestor.join(subdir).join(name));
+                }
+            }
+        }
+    }
+
+    for sys_path in system_paths {
+        if !sys_path.is_empty() {
+            push_unique(PathBuf::from(sys_path));
+        }
+    }
+
+    if let Some(dir) = cwd.filter(|p| !p.as_os_str().is_empty()) {
+        if let Some(subdir) = workspace_subdir.filter(|s| !s.is_empty()) {
+            if dir.parent().is_some() && is_workspace_root(dir) {
+                for name in lib_names {
+                    push_unique(dir.join(subdir).join(name));
+                }
+            }
+        }
+        if allow_cwd_bare {
+            for name in lib_names {
+                push_unique(dir.join(name));
+            }
+        }
+    }
+
+    candidates
+}
+
 fn workspace_native_subdir() -> Option<&'static str> {
     if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
         Some("build/native/win-x64")
@@ -1207,15 +1365,19 @@ fn map_conflict_policy(policy: ConflictPolicy) -> u32 {
         ConflictPolicy::Overwrite | ConflictPolicy::Ask => ffi::SbConflictPolicy::Overwrite as u32,
         ConflictPolicy::Skip => ffi::SbConflictPolicy::Skip as u32,
         ConflictPolicy::AutoRename => ffi::SbConflictPolicy::AutoRename as u32,
+        ConflictPolicy::OverwriteOlder => ffi::SbConflictPolicy::OverwriteOlder as u32,
     }
 }
 
-fn map_extract_flags(preserve_paths: bool) -> u32 {
+fn map_extract_flags(preserve_paths: bool, filter_junk: bool) -> u32 {
+    let mut flags = 0u32;
     if preserve_paths {
-        ffi::SB_EXTRACT_PRESERVE_PATHS
-    } else {
-        0
+        flags |= ffi::SB_EXTRACT_PRESERVE_PATHS;
     }
+    if filter_junk {
+        flags |= ffi::SB_EXTRACT_FILTER_JUNK;
+    }
+    flags
 }
 
 fn map_status(code: c_int, context: &str) -> Result<()> {
@@ -1231,6 +1393,7 @@ fn map_status(code: c_int, context: &str) -> Result<()> {
         ffi::SbStatus::UnsafePath => Err(SealBoxError::UnsafePath(context.to_string())),
         ffi::SbStatus::LimitExceeded => Err(SealBoxError::LimitExceeded(context.to_string())),
         ffi::SbStatus::CorruptArchive => Err(SealBoxError::CorruptArchive(context.to_string())),
+        ffi::SbStatus::MissingVolume => Err(SealBoxError::MissingVolume(context.to_string())),
         other => Err(SealBoxError::Engine {
             code,
             message: format!("{other:?} ({context})"),
@@ -1261,8 +1424,23 @@ mod tests {
             map_conflict_policy(ConflictPolicy::AutoRename),
             ffi::SbConflictPolicy::AutoRename as u32
         );
-        assert_eq!(map_extract_flags(true), ffi::SB_EXTRACT_PRESERVE_PATHS);
-        assert_eq!(map_extract_flags(false), 0);
+        assert_eq!(
+            map_conflict_policy(ConflictPolicy::OverwriteOlder),
+            ffi::SbConflictPolicy::OverwriteOlder as u32
+        );
+        assert_eq!(
+            map_extract_flags(true, false),
+            ffi::SB_EXTRACT_PRESERVE_PATHS
+        );
+        assert_eq!(map_extract_flags(false, false), 0);
+        assert_eq!(
+            map_extract_flags(false, true),
+            ffi::SB_EXTRACT_FILTER_JUNK
+        );
+        assert_eq!(
+            map_extract_flags(true, true),
+            ffi::SB_EXTRACT_PRESERVE_PATHS | ffi::SB_EXTRACT_FILTER_JUNK
+        );
     }
 
     #[test]
@@ -1495,5 +1673,226 @@ mod tests {
         fn assert_send_sync<T: Send + Sync>() {}
         assert_send_sync::<SevenZipSession>();
         assert_send_sync::<NestedArchiveTemp>();
+    }
+
+    #[test]
+    fn auto_candidates_prioritize_env_exe_workspace_system_then_cwd() {
+        let env_lib = Path::new("/override/custom-7z.dll");
+        let repo = Path::new("/workspace/SealBox");
+        let exe_dir = repo.join("target").join("release");
+        let cwd_workspace = Path::new("/workspace/OtherSealBox");
+        let subdir = "build/native/win-x64";
+
+        let is_ws = |p: &Path| p == repo || p == cwd_workspace;
+
+        // Debug-like mode (`allow_cwd_bare = true`): system paths still outrank all cwd paths.
+        let candidates = collect_auto_candidates(
+            Some(env_lib),
+            Some(&exe_dir),
+            Some(cwd_workspace),
+            Some(subdir),
+            &["7z.dll"],
+            &["/usr/lib/7zip/7z.so"],
+            true,
+            is_ws,
+        );
+
+        let idx_env = candidates
+            .iter()
+            .position(|p| p == env_lib)
+            .expect("env override must be present");
+        let idx_exe = candidates
+            .iter()
+            .position(|p| p == &exe_dir.join("7z.dll"))
+            .expect("exe_dir/7z.dll must be present");
+        let idx_repo = candidates
+            .iter()
+            .position(|p| p == &repo.join(subdir).join("7z.dll"))
+            .expect("ancestor repo native dll must be present");
+        let idx_sys = candidates
+            .iter()
+            .position(|p| p == Path::new("/usr/lib/7zip/7z.so"))
+            .expect("system path must be present");
+        let idx_cwd_sub = candidates
+            .iter()
+            .position(|p| p == &cwd_workspace.join(subdir).join("7z.dll"))
+            .expect("cwd workspace subdir dll must be present when cwd is a workspace root");
+        let idx_cwd_direct = candidates
+            .iter()
+            .position(|p| p == &cwd_workspace.join("7z.dll"))
+            .expect("cwd direct dll must be present when allow_cwd_bare is true");
+
+        assert_eq!(idx_env, 0);
+        assert_eq!(idx_exe, 1);
+        assert!(idx_exe < idx_repo);
+        assert!(idx_repo < idx_sys, "system paths must follow workspace ancestors");
+        assert!(
+            idx_sys < idx_cwd_sub,
+            "system paths must strictly outrank all cwd candidates"
+        );
+        assert!(idx_cwd_sub < idx_cwd_direct);
+
+        // Release-like mode (`allow_cwd_bare = false`): bare `<cwd>/<lib>` must be omitted.
+        let release_candidates = collect_auto_candidates(
+            Some(env_lib),
+            Some(&exe_dir),
+            Some(cwd_workspace),
+            Some(subdir),
+            &["7z.dll"],
+            &["/usr/lib/7zip/7z.so"],
+            false,
+            is_ws,
+        );
+        assert!(
+            !release_candidates.contains(&cwd_workspace.join("7z.dll")),
+            "bare cwd library must be omitted when allow_cwd_bare is false"
+        );
+
+        // Non-workspace cwd (e.g. Downloads): neither `<cwd>/<subdir>/<lib>` nor bare `<cwd>/<lib>` in Release.
+        let downloads_cwd = Path::new("/users/alice/Downloads");
+        let downloads_candidates = collect_auto_candidates(
+            None,
+            Some(&exe_dir),
+            Some(downloads_cwd),
+            Some(subdir),
+            &["7z.dll"],
+            &["/usr/lib/7zip/7z.so"],
+            false,
+            is_ws,
+        );
+        assert!(
+            !downloads_candidates.contains(&downloads_cwd.join(subdir).join("7z.dll")),
+            "non-workspace cwd must not probe workspace_subdir"
+        );
+        assert!(
+            !downloads_candidates.contains(&downloads_cwd.join("7z.dll")),
+            "Release mode must never probe bare cwd"
+        );
+    }
+
+    #[test]
+    fn auto_candidates_find_workspace_dll_and_skip_roots_without_cargo_toml() {
+        let repo = Path::new(r"E:\Apps\Workbench\Projects\SealBox");
+        let release_exe_dir = repo.join("target").join("release");
+        let unrelated_cwd = Path::new(r"D:\Downloads");
+        let subdir = "build/native/win-x64";
+
+        let candidates = collect_auto_candidates(
+            None,
+            Some(&release_exe_dir),
+            Some(unrelated_cwd),
+            Some(subdir),
+            &["7z.dll"],
+            &[],
+            false,
+            |p| p == repo,
+        );
+
+        assert_eq!(candidates[0], release_exe_dir.join("7z.dll"));
+        let expected_repo_dll = repo.join(subdir).join("7z.dll");
+        assert!(
+            candidates.contains(&expected_repo_dll),
+            "target/release exe must discover <repo>/build/native/win-x64/7z.dll"
+        );
+        assert!(
+            !candidates.contains(&unrelated_cwd.join(subdir).join("7z.dll")),
+            "unrelated non-workspace Explorer cwd must not be probed"
+        );
+        assert!(
+            !candidates.contains(&unrelated_cwd.join("7z.dll")),
+            "bare unrelated cwd must not be probed when allow_cwd_bare is false"
+        );
+
+        // Even if `is_workspace_root` returned true everywhere, filesystem/drive roots MUST be skipped.
+        #[cfg(windows)]
+        let shallow_exe_dir = Path::new(r"C:\SealBox");
+        #[cfg(not(windows))]
+        let shallow_exe_dir = Path::new("/SealBox");
+        #[cfg(windows)]
+        let root_path = Path::new(r"C:\");
+        #[cfg(not(windows))]
+        let root_path = Path::new("/");
+
+        let root_candidates = collect_auto_candidates(
+            None,
+            Some(shallow_exe_dir),
+            Some(root_path),
+            Some(subdir),
+            &["7z.dll"],
+            &[],
+            false,
+            |_| true,
+        );
+        assert!(
+            !root_candidates.contains(&root_path.join(subdir).join("7z.dll")),
+            "filesystem/drive root must never be probed for workspace_subdir"
+        );
+
+        // Deep cross-target deps dir (4 ancestors up reaches repo), while 5+ ancestors are not walked.
+        let deep_exe_dir = repo
+            .join("target")
+            .join("x86_64-pc-windows-msvc")
+            .join("release")
+            .join("deps");
+        let deep_candidates = collect_auto_candidates(
+            None,
+            Some(&deep_exe_dir),
+            Some(unrelated_cwd),
+            Some(subdir),
+            &["7z.dll"],
+            &[],
+            false,
+            |_| true,
+        );
+        assert!(deep_candidates.contains(&expected_repo_dll));
+        let too_high_ancestor = repo.parent().unwrap().join(subdir).join("7z.dll");
+        assert!(
+            !deep_candidates.contains(&too_high_ancestor),
+            "ancestor walk must stay bounded to 4 levels"
+        );
+    }
+
+    #[test]
+    fn auto_candidates_deduplicate_identical_paths_and_ignore_empty_env() {
+        let repo = Path::new("/workspace/SealBox");
+        let exe_dir = repo.join("target").join("debug");
+        let subdir = "build/native/win-x64";
+        let exe_dll = exe_dir.join("7z.dll");
+
+        // Empty env var is ignored, and cwd == repo overlaps the ancestor workspace candidate.
+        let candidates_empty_env = collect_auto_candidates(
+            Some(Path::new("")),
+            Some(&exe_dir),
+            Some(repo),
+            Some(subdir),
+            &["7z.dll"],
+            &[],
+            true,
+            |p| p == repo,
+        );
+        assert_eq!(candidates_empty_env[0], exe_dll);
+        let unique_count: HashSet<&PathBuf> = candidates_empty_env.iter().collect();
+        assert_eq!(
+            unique_count.len(),
+            candidates_empty_env.len(),
+            "candidate list must not contain duplicates"
+        );
+
+        // Explicit env matching exe_dir/7z.dll stays at index 0 and appears only once.
+        let candidates_dup_env = collect_auto_candidates(
+            Some(&exe_dll),
+            Some(&exe_dir),
+            Some(&exe_dir),
+            Some(subdir),
+            &["7z.dll"],
+            &[],
+            true,
+            |p| p == repo,
+        );
+        assert_eq!(candidates_dup_env[0], exe_dll);
+        assert_eq!(
+            candidates_dup_env.iter().filter(|p| *p == &exe_dll).count(),
+            1
+        );
     }
 }

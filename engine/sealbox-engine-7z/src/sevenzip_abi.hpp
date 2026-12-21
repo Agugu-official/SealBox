@@ -257,6 +257,20 @@ namespace op_result {
     constexpr int32_t kWrongPassword = 9;
 }
 
+namespace error_flags {
+    constexpr uint32_t kIsNotArc = 1u << 0;
+    constexpr uint32_t kHeadersError = 1u << 1;
+    constexpr uint32_t kEncryptedHeadersError = 1u << 2;
+    constexpr uint32_t kUnavailableStart = 1u << 3;
+    constexpr uint32_t kUnconfirmedStart = 1u << 4;
+    constexpr uint32_t kUnexpectedEnd = 1u << 5;
+    constexpr uint32_t kDataAfterEnd = 1u << 6;
+    constexpr uint32_t kUnsupportedMethod = 1u << 7;
+    constexpr uint32_t kUnsupportedFeature = 1u << 8;
+    constexpr uint32_t kDataError = 1u << 9;
+    constexpr uint32_t kCrcError = 1u << 10;
+}
+
 struct IProgress : public IUnknown {
     STDMETHOD(SetTotal)(uint64_t total) = 0;
     STDMETHOD(SetCompleted)(const uint64_t* completeValue) = 0;

@@ -10,9 +10,10 @@ use sealbox_core::{
     Result, SealBoxError,
     archive::{
         ArchiveEntry, ArchiveFormat, CancelToken, CompressOptions, CompressionMethod,
-        ConflictPolicy, ExtractOptions, UpdateOperation, collect_compress_items,
-        is_multi_volume_archive,
+        ConflictPolicy, ExtractOptions, OpenOptions, UpdateOperation, collect_compress_items,
+        is_multi_volume_archive, parse_code_page,
     },
+    batch::{BatchExtractOptions, extract_batch},
     classifier::partition_for_high_speed,
     encoding::{
         CodepageId, rank_encoding_candidates, recover_mojibake_sample_bytes,
@@ -24,13 +25,17 @@ use sealbox_core::{
         HashAlgorithm, ManifestVerifyStatus, compute_file_hashes, format_manifest, verify_manifest,
     },
     keyfile::{DEFAULT_KEYFILE_BYTES, derive_2fa_password, generate_keyfile},
+    nested::extract_transparent,
     par2::{
         Par2CreateOptions, Par2FileStatus, Par2VolumeScheme, create_par2_set, repair_par2_set,
         verify_par2_set,
     },
     password::{PasswordVault, RankingContext, SecretPassword},
     preview::{PreviewContent, PreviewLimits, preview_archive_entry},
-    prober::{ProbeCandidate, pick_fastest_probe_entry, probe_passwords_parallel},
+    prober::{
+        CandidateSource, ProbeCandidate, append_ephemeral_hints, pick_fastest_probe_entry,
+        probe_passwords_parallel,
+    },
     recovery::{RecoveryConfig, RecoveryStrategy, RuleTransform, run_password_recovery},
     repair::{diagnose_7z_header, repair_zip},
     security::{
@@ -76,6 +81,9 @@ enum Commands {
     Test(Box<TestArgs>),
     /// Extract an archive (optionally using Smart Extract, vault probing, 2FA keyfile, or Zip-Bomb guard).
     Extract(Box<ExtractArgs>),
+    /// Batch-extract multiple archives with multi-volume deduplication, vault probing, and fault isolation.
+    #[command(name = "batch-extract")]
+    BatchExtract(Box<BatchExtractArgs>),
     /// Compress files or directories into a new archive (with filters, high-speed mode, presets, 2FA & SFX).
     Compress(Box<CompressArgs>),
     /// Incrementally update an existing archive (add, rename, or delete entries).
@@ -115,6 +123,9 @@ enum OverwriteMode {
     Skip,
     /// Automatically rename extracted files when the destination already exists.
     Rename,
+    /// Overwrite existing destination files only when the archive entry is newer.
+    #[value(name = "overwrite-older")]
+    OverwriteOlder,
 }
 
 impl From<OverwriteMode> for ConflictPolicy {
@@ -123,6 +134,7 @@ impl From<OverwriteMode> for ConflictPolicy {
             OverwriteMode::Overwrite => ConflictPolicy::Overwrite,
             OverwriteMode::Skip => ConflictPolicy::Skip,
             OverwriteMode::Rename => ConflictPolicy::AutoRename,
+            OverwriteMode::OverwriteOlder => ConflictPolicy::OverwriteOlder,
         }
     }
 }
@@ -139,6 +151,9 @@ struct InspectArgs {
     /// Optional 2FA keyfile combined with `--password` (or keyfile-only).
     #[arg(long)]
     keyfile: Option<PathBuf>,
+    /// Legacy filename code page override (e.g. `gbk`, `shift-jis`, `big5`, `utf8`, `936`, `932`).
+    #[arg(long = "code-page", alias = "codepage")]
+    code_page: Option<String>,
 }
 
 #[derive(Args)]
@@ -155,8 +170,8 @@ struct ListArgs {
     keyfile: Option<PathBuf>,
     #[arg(long, default_value_t = 50)]
     limit: usize,
-    /// Filename codepage override (auto, utf8, gbk, big5, shift-jis, euc-kr, cp866, win1251, win1252).
-    #[arg(long, default_value = "auto")]
+    /// Filename codepage override (auto, utf8, gbk, big5, shift-jis, euc-kr, cp866, win1251, win1252, 936, 932, ...).
+    #[arg(long, alias = "code-page", default_value = "auto")]
     codepage: String,
     /// Detect and rank likely filename codepages across archive entries.
     #[arg(long, default_value_t = false)]
@@ -228,8 +243,8 @@ struct ExtractArgs {
     /// Worker threads for decompression / probing (0 = auto).
     #[arg(short = 't', long, default_value_t = 0)]
     threads: u32,
-    /// Conflict resolution policy when destination files already exist (`overwrite`, `skip`, or `rename`).
-    #[arg(long, value_enum, default_value = "overwrite")]
+    /// Conflict resolution policy when destination files already exist (`overwrite`, `skip`, `rename`, or `overwrite-older`).
+    #[arg(long, alias = "conflict", value_enum, default_value = "overwrite")]
     overwrite: OverwriteMode,
     /// Enable Smart Extract (avoids top-level scatter by creating an archive subfolder when needed).
     #[arg(long, default_value_t = false)]
@@ -237,6 +252,15 @@ struct ExtractArgs {
     /// When `--smart` is enabled, strip a single redundant top-level directory matching the archive stem.
     #[arg(long, default_value_t = false)]
     strip_single_dir: bool,
+    /// Skip OS metadata junk entries (`.DS_Store`, `__MACOSX/`, `Thumbs.db`, `desktop.ini`, etc.).
+    #[arg(long, default_value_t = false)]
+    filter_junk: bool,
+    /// Transparently unwrap double-layer `.tar.*` archives (`.tar.gz`, `.tar.zst`, `.tar.xz`, etc.) in one step.
+    #[arg(long = "nested", alias = "transparent-nested", default_value_t = false)]
+    nested: bool,
+    /// Legacy filename code page override (e.g. `gbk`, `shift-jis`, `big5`, `utf8`, `936`, `932`).
+    #[arg(long = "code-page", alias = "codepage")]
+    code_page: Option<String>,
     /// Optional 2FA keyfile combined with `--password` (or keyfile-only).
     #[arg(long)]
     keyfile: Option<PathBuf>,
@@ -246,6 +270,54 @@ struct ExtractArgs {
     /// Delete source archive ONLY after extraction succeeds completely (refused on multi-volume archives).
     #[arg(long, default_value_t = false)]
     delete_source: bool,
+}
+
+#[derive(Args)]
+struct BatchExtractArgs {
+    /// One or more archive paths to extract (multi-volume siblings are automatically deduplicated).
+    #[arg(required = true)]
+    archives: Vec<PathBuf>,
+    /// Base destination directory for extracted files.
+    #[arg(short, long)]
+    output: PathBuf,
+    /// Enable Smart Extract (avoids top-level scatter by creating an archive subfolder when needed).
+    #[arg(long, default_value_t = false)]
+    smart: bool,
+    /// Transparently unwrap double-layer `.tar.*` archives (`.tar.gz`, `.tar.zst`, etc.) in one step.
+    #[arg(long = "nested", alias = "transparent-nested", default_value_t = false)]
+    nested: bool,
+    /// Skip OS metadata junk entries (`.DS_Store`, `__MACOSX/`, `Thumbs.db`, `desktop.ini`, etc.).
+    #[arg(long, default_value_t = false)]
+    filter_junk: bool,
+    /// Conflict resolution policy (`overwrite`, `skip`, `rename`, or `overwrite-older`).
+    #[arg(long = "conflict", alias = "overwrite", value_enum, default_value = "overwrite")]
+    conflict: OverwriteMode,
+    /// Optional shared archive password (also reads `SEALBOX_PASSWORD` env var).
+    #[arg(short, long)]
+    password: Option<String>,
+    /// Read archive password as a single line from stdin.
+    #[arg(
+        long,
+        default_value_t = false,
+        conflicts_with_all = ["password", "master_password_stdin"]
+    )]
+    password_stdin: bool,
+    /// Path to encrypted `.sbvault` file for smart per-archive password probing.
+    #[arg(long)]
+    vault: Option<PathBuf>,
+    /// Master password for unlocking `--vault` (also reads `SEALBOX_MASTER_PASSWORD` env var).
+    #[arg(long)]
+    master_password: Option<String>,
+    /// Read vault master password as a single line from stdin.
+    #[arg(
+        long,
+        default_value_t = false,
+        conflicts_with_all = ["master_password", "password_stdin"]
+    )]
+    master_password_stdin: bool,
+    /// Worker threads for decompression / probing (0 = auto).
+    #[arg(short = 't', long, default_value_t = 0)]
+    threads: u32,
 }
 
 #[derive(Args)]
@@ -693,6 +765,21 @@ fn parse_codepage(raw: &str) -> Result<CodepageId> {
     })
 }
 
+fn parse_optional_native_code_page(raw: Option<&str>) -> Result<Option<u32>> {
+    let Some(spec) = raw else {
+        return Ok(None);
+    };
+    let trimmed = spec.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("auto") || trimmed == "0" {
+        return Ok(None);
+    }
+    parse_code_page(trimmed).map(Some).ok_or_else(|| {
+        SealBoxError::UnsupportedFormat(format!(
+            "unknown code page '{spec}' (expected: auto, utf8, gbk, big5, shift-jis, euc-kr, or numeric Windows code page like 936/932)"
+        ))
+    })
+}
+
 fn parse_zip_encryption(raw: &str) -> Result<String> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "aes256" | "aes-256" => Ok("AES256".to_string()),
@@ -984,13 +1071,14 @@ fn resolve_read_password(
                 now_unix,
             };
             let mut candidates = db.ranked_probe_candidates(&ctx)?;
+            append_ephemeral_hints(&mut candidates, archive_name);
 
             if let Some(kf_path) = keyfile {
                 let mut derived_candidates = Vec::with_capacity(candidates.len());
                 for cand in candidates {
                     let derived = derive_2fa_password(Some(&cand.secret), kf_path)?;
                     derived_candidates.push(ProbeCandidate {
-                        record_id: cand.record_id,
+                        source: cand.source,
                         secret: derived.derived_password,
                     });
                 }
@@ -1020,15 +1108,26 @@ fn resolve_read_password(
                 cancel,
             )?;
 
-            if let (Some(rec_id), Some(secret)) =
-                (outcome.matched_record_id, outcome.matched_secret)
+            if let (Some(matched_source), Some(secret)) =
+                (outcome.matched_source, outcome.matched_secret)
             {
-                let _ = db.record_outcome(rec_id, true, now_unix);
-                println!(
-                    "Matched password from vault (record #{rec_id}, {} attempts in {:?})",
-                    outcome.attempts,
-                    start.elapsed()
-                );
+                match matched_source {
+                    CandidateSource::Vault(rec_id) => {
+                        let _ = db.record_outcome(rec_id, true, now_unix);
+                        println!(
+                            "Matched password from vault (record #{rec_id}, {} attempts in {:?})",
+                            outcome.attempts,
+                            start.elapsed()
+                        );
+                    }
+                    CandidateSource::EphemeralHint => {
+                        println!(
+                            "Matched password from filename hint ({} attempts in {:?})",
+                            outcome.attempts,
+                            start.elapsed()
+                        );
+                    }
+                }
                 Ok(Some(secret))
             } else {
                 Err(SealBoxError::InvalidPassword)
@@ -1158,6 +1257,20 @@ fn move_dir_contents_with_policy(
                             let renamed_dst = allocate_unique_rename_path(&dst_path)?;
                             fs::rename(&src_path, &renamed_dst)?;
                         }
+                        ConflictPolicy::OverwriteOlder => {
+                            let should_overwrite = match (src_meta.modified(), dst_meta.modified()) {
+                                (Ok(src_t), Ok(dst_t)) => src_t > dst_t,
+                                _ => false,
+                            };
+                            if should_overwrite {
+                                if dst_meta.is_dir() {
+                                    fs::remove_dir_all(&dst_path)?;
+                                } else {
+                                    fs::remove_file(&dst_path)?;
+                                }
+                                fs::rename(&src_path, &dst_path)?;
+                            }
+                        }
                     }
                 }
             }
@@ -1249,6 +1362,7 @@ fn run(cli: Cli) -> Result<()> {
         Commands::List(args) => cmd_list(lib_ref, *args),
         Commands::Test(args) => cmd_test(lib_ref, *args),
         Commands::Extract(args) => cmd_extract(lib_ref, *args),
+        Commands::BatchExtract(args) => cmd_batch_extract(lib_ref, *args),
         Commands::Compress(args) => cmd_compress(lib_ref, *args),
         Commands::Update(args) => cmd_update(lib_ref, *args),
         Commands::Convert(args) => cmd_convert(lib_ref, *args),
@@ -1281,12 +1395,17 @@ fn cmd_info(lib_override: Option<&Path>) -> Result<()> {
 }
 
 fn cmd_inspect(lib_override: Option<&Path>, args: InspectArgs) -> Result<()> {
+    let code_page = parse_optional_native_code_page(args.code_page.as_deref())?;
     let engine = load_engine(lib_override)?;
     let effective_pwd =
         resolve_explicit_password(args.password, args.password_stdin, args.keyfile.as_deref())?;
     let pwd_ref = effective_pwd.as_ref().map(SecretPassword::expose);
     let src = ArchiveSource::Path(args.archive);
-    let sum = engine.inspect(&src, pwd_ref)?;
+    let open_opts = OpenOptions {
+        password: pwd_ref,
+        code_page,
+    };
+    let sum = engine.inspect_with_options(&src, &open_opts)?;
 
     println!("Format: {:?}", sum.format);
     println!("Entries: {}", sum.entry_count);
@@ -1324,13 +1443,22 @@ fn cmd_inspect(lib_override: Option<&Path>, args: InspectArgs) -> Result<()> {
 }
 
 fn cmd_list(lib_override: Option<&Path>, args: ListArgs) -> Result<()> {
-    let cp_id = parse_codepage(&args.codepage)?;
+    let native_cp = parse_optional_native_code_page(Some(&args.codepage))?;
+    let cp_id = if native_cp.is_some() {
+        CodepageId::Auto
+    } else {
+        parse_codepage(&args.codepage)?
+    };
     let engine = load_engine(lib_override)?;
     let effective_pwd =
         resolve_explicit_password(args.password, args.password_stdin, args.keyfile.as_deref())?;
     let pwd_ref = effective_pwd.as_ref().map(SecretPassword::expose);
     let src = ArchiveSource::Path(args.archive);
-    let entries = engine.list_entries(&src, pwd_ref)?;
+    let open_opts = OpenOptions {
+        password: pwd_ref,
+        code_page: native_cp,
+    };
+    let entries = engine.list_entries_with_options(&src, &open_opts)?;
 
     if args.detect_codepage {
         let sample_bufs: Vec<Vec<u8>> = entries
@@ -1360,7 +1488,11 @@ fn cmd_list(lib_override: Option<&Path>, args: ListArgs) -> Result<()> {
     for e in entries.iter().take(args.limit) {
         let kind = if e.is_dir { "D" } else { "F" };
         let enc = if e.is_encrypted { "*" } else { " " };
-        let display_path = sanitize_for_terminal(&remap_mojibake_entry_name(&e.path, cp_id));
+        let display_path = if native_cp.is_some() {
+            sanitize_for_terminal(&e.path)
+        } else {
+            sanitize_for_terminal(&remap_mojibake_entry_name(&e.path, cp_id))
+        };
         println!("[{kind}{enc}] {:>10}  {display_path}", e.size);
     }
     if entries.len() > args.limit {
@@ -1412,6 +1544,7 @@ fn cmd_extract(lib_override: Option<&Path>, args: ExtractArgs) -> Result<()> {
         )));
     }
 
+    let code_page = parse_optional_native_code_page(args.code_page.as_deref())?;
     let engine = load_engine(lib_override)?;
     let src = ArchiveSource::Path(args.archive.clone());
     let cancel = CancelToken::new();
@@ -1431,10 +1564,14 @@ fn cmd_extract(lib_override: Option<&Path>, args: ExtractArgs) -> Result<()> {
         &cancel,
     )?;
     let pwd_ref = effective_pwd.as_ref().map(SecretPassword::expose);
+    let open_opts = OpenOptions {
+        password: pwd_ref,
+        code_page,
+    };
 
     // Pre-flight Zip-Bomb cap check (or risk warning when --max-bytes is omitted).
     let bomb_tracker = if let Some(cap) = args.max_bytes {
-        let sum = engine.inspect(&src, pwd_ref)?;
+        let sum = engine.inspect_with_options(&src, &open_opts)?;
         if sum.total_uncompressed_size > cap {
             return Err(SealBoxError::LimitExceeded(format!(
                 "archive uncompressed size ({} bytes) exceeds --max-bytes limit ({cap} bytes)",
@@ -1448,7 +1585,7 @@ fn cmd_extract(lib_override: Option<&Path>, args: ExtractArgs) -> Result<()> {
             estimated_uncompressed,
             ratio,
         }) = engine
-            .inspect(&src, pwd_ref)
+            .inspect_with_options(&src, &open_opts)
             .map(|sum| assess_archive_bomb_risk(&sum, &ZipBombPolicy::default()))
         {
             eprintln!(
@@ -1460,129 +1597,170 @@ fn cmd_extract(lib_override: Option<&Path>, args: ExtractArgs) -> Result<()> {
     };
 
     let base_output = PathBuf::from(&args.output);
-    let smart_plan = if args.smart {
-        let entries = engine.list_entries(&src, pwd_ref)?;
-        if let Some(cap) = args.max_bytes {
-            let entry_sum: u64 = entries
-                .iter()
-                .fold(0u64, |acc, e| acc.saturating_add(e.size));
-            if entry_sum > cap {
+    let start = Instant::now();
+
+    let final_output_dir = if args.nested {
+        fs::create_dir_all(&base_output)?;
+        let extract_opts = ExtractOptions {
+            output_dir: base_output.to_string_lossy().into_owned(),
+            conflict_policy,
+            threads: args.threads,
+            max_total_uncompressed_bytes: bomb_tracker.as_ref().map(ZipBombTracker::max_bytes),
+            filter_junk: args.filter_junk,
+            ..ExtractOptions::default()
+        };
+        let target_dir = extract_transparent(
+            &engine,
+            &src,
+            pwd_ref,
+            &extract_opts,
+            args.smart,
+            args.filter_junk,
+            &cancel,
+            &|ev| {
+                if let Some(ref tracker) = bomb_tracker {
+                    let _ = tracker.record_total_bytes(ev.completed_bytes, &cancel);
+                }
+            },
+        )?;
+        if let Some(ref tracker) = bomb_tracker {
+            let observed = tracker.extracted_bytes();
+            if observed > tracker.max_bytes() {
                 return Err(SealBoxError::LimitExceeded(format!(
-                    "archive entry sizes ({entry_sum} bytes) exceed --max-bytes limit ({cap} bytes)"
+                    "extracted bytes ({observed}) exceeded --max-bytes limit ({})",
+                    tracker.max_bytes()
                 )));
             }
         }
-        let policy = SmartExtractPolicy {
-            strip_single_redundant_dir: args.strip_single_dir,
-            ..SmartExtractPolicy::default()
-        };
-        Some(plan_smart_extract(
-            Path::new(&args.archive),
-            &entries,
-            &base_output,
-            &policy,
-        )?)
+        target_dir
     } else {
-        None
-    };
-
-    let start = Instant::now();
-    let final_output_dir = match smart_plan {
-        Some(ref plan) => match &plan.mode {
-            SmartExtractMode::ExtractFlat => {
-                println!(
-                    "Smart Extract: flat -> {}",
-                    sanitize_for_terminal(&plan.effective_output_dir.display().to_string())
-                );
-                fs::create_dir_all(&plan.effective_output_dir)?;
-                extract_with_guard(
-                    &engine,
-                    &src,
-                    pwd_ref,
-                    &plan.effective_output_dir,
-                    args.threads,
-                    conflict_policy,
-                    &cancel,
-                    bomb_tracker.as_ref(),
-                )?;
-                plan.effective_output_dir.clone()
-            }
-            SmartExtractMode::CreateArchiveSubdir(subdir) => {
-                println!(
-                    "Smart Extract: create subfolder '{}' -> {}",
-                    sanitize_for_terminal(subdir),
-                    sanitize_for_terminal(&plan.effective_output_dir.display().to_string())
-                );
-                fs::create_dir_all(&plan.effective_output_dir)?;
-                extract_with_guard(
-                    &engine,
-                    &src,
-                    pwd_ref,
-                    &plan.effective_output_dir,
-                    args.threads,
-                    conflict_policy,
-                    &cancel,
-                    bomb_tracker.as_ref(),
-                )?;
-                plan.effective_output_dir.clone()
-            }
-            SmartExtractMode::ExtractAndStripTopDir { top_dir } => {
-                println!(
-                    "Smart Extract: strip redundant top dir '{}' -> {}",
-                    sanitize_for_terminal(top_dir),
-                    sanitize_for_terminal(&plan.effective_output_dir.display().to_string())
-                );
-                fs::create_dir_all(&plan.effective_output_dir)?;
-                let staging = SecureTempDir::new_in_with_prefix(
-                    &plan.effective_output_dir,
-                    "smart-strip",
-                )?;
-                extract_with_guard(
-                    &engine,
-                    &src,
-                    pwd_ref,
-                    staging.path(),
-                    args.threads,
-                    conflict_policy,
-                    &cancel,
-                    bomb_tracker.as_ref(),
-                )?;
-                let inner_dir = staging.path().join(top_dir);
-                match fs::symlink_metadata(&inner_dir) {
-                    Ok(meta) if is_symlink_or_reparse(&meta) => {
-                        return Err(SealBoxError::UnsafePath(inner_dir.display().to_string()));
-                    }
-                    Ok(meta) if meta.is_dir() => {
-                        move_dir_contents_with_policy(
-                            &inner_dir,
-                            &plan.effective_output_dir,
-                            conflict_policy,
-                        )?;
-                    }
-                    _ => {
-                        move_dir_contents_with_policy(
-                            staging.path(),
-                            &plan.effective_output_dir,
-                            conflict_policy,
-                        )?;
-                    }
+        let smart_plan = if args.smart {
+            let entries = engine.list_entries_with_options(&src, &open_opts)?;
+            if let Some(cap) = args.max_bytes {
+                let entry_sum: u64 = entries
+                    .iter()
+                    .fold(0u64, |acc, e| acc.saturating_add(e.size));
+                if entry_sum > cap {
+                    return Err(SealBoxError::LimitExceeded(format!(
+                        "archive entry sizes ({entry_sum} bytes) exceed --max-bytes limit ({cap} bytes)"
+                    )));
                 }
-                staging.close()?;
-                plan.effective_output_dir.clone()
             }
-        },
-        None => {
-            extract_with_guard(
-                &engine,
-                &src,
-                pwd_ref,
+            let policy = SmartExtractPolicy {
+                strip_single_redundant_dir: args.strip_single_dir,
+                ..SmartExtractPolicy::default()
+            };
+            Some(plan_smart_extract(
+                Path::new(&args.archive),
+                &entries,
                 &base_output,
-                args.threads,
-                conflict_policy,
-                &cancel,
-                bomb_tracker.as_ref(),
-            )?;
-            base_output
+                &policy,
+            )?)
+        } else {
+            None
+        };
+
+        match smart_plan {
+            Some(ref plan) => match &plan.mode {
+                SmartExtractMode::ExtractFlat => {
+                    println!(
+                        "Smart Extract: flat -> {}",
+                        sanitize_for_terminal(&plan.effective_output_dir.display().to_string())
+                    );
+                    fs::create_dir_all(&plan.effective_output_dir)?;
+                    extract_with_guard(
+                        &engine,
+                        &src,
+                        &open_opts,
+                        &plan.effective_output_dir,
+                        args.threads,
+                        conflict_policy,
+                        args.filter_junk,
+                        &cancel,
+                        bomb_tracker.as_ref(),
+                    )?;
+                    plan.effective_output_dir.clone()
+                }
+                SmartExtractMode::CreateArchiveSubdir(subdir) => {
+                    println!(
+                        "Smart Extract: create subfolder '{}' -> {}",
+                        sanitize_for_terminal(subdir),
+                        sanitize_for_terminal(&plan.effective_output_dir.display().to_string())
+                    );
+                    fs::create_dir_all(&plan.effective_output_dir)?;
+                    extract_with_guard(
+                        &engine,
+                        &src,
+                        &open_opts,
+                        &plan.effective_output_dir,
+                        args.threads,
+                        conflict_policy,
+                        args.filter_junk,
+                        &cancel,
+                        bomb_tracker.as_ref(),
+                    )?;
+                    plan.effective_output_dir.clone()
+                }
+                SmartExtractMode::ExtractAndStripTopDir { top_dir } => {
+                    println!(
+                        "Smart Extract: strip redundant top dir '{}' -> {}",
+                        sanitize_for_terminal(top_dir),
+                        sanitize_for_terminal(&plan.effective_output_dir.display().to_string())
+                    );
+                    fs::create_dir_all(&plan.effective_output_dir)?;
+                    let staging = SecureTempDir::new_in_with_prefix(
+                        &plan.effective_output_dir,
+                        "smart-strip",
+                    )?;
+                    extract_with_guard(
+                        &engine,
+                        &src,
+                        &open_opts,
+                        staging.path(),
+                        args.threads,
+                        conflict_policy,
+                        args.filter_junk,
+                        &cancel,
+                        bomb_tracker.as_ref(),
+                    )?;
+                    let inner_dir = staging.path().join(top_dir);
+                    match fs::symlink_metadata(&inner_dir) {
+                        Ok(meta) if is_symlink_or_reparse(&meta) => {
+                            return Err(SealBoxError::UnsafePath(inner_dir.display().to_string()));
+                        }
+                        Ok(meta) if meta.is_dir() => {
+                            move_dir_contents_with_policy(
+                                &inner_dir,
+                                &plan.effective_output_dir,
+                                conflict_policy,
+                            )?;
+                        }
+                        _ => {
+                            move_dir_contents_with_policy(
+                                staging.path(),
+                                &plan.effective_output_dir,
+                                conflict_policy,
+                            )?;
+                        }
+                    }
+                    staging.close()?;
+                    plan.effective_output_dir.clone()
+                }
+            },
+            None => {
+                extract_with_guard(
+                    &engine,
+                    &src,
+                    &open_opts,
+                    &base_output,
+                    args.threads,
+                    conflict_policy,
+                    args.filter_junk,
+                    &cancel,
+                    bomb_tracker.as_ref(),
+                )?;
+                base_output
+            }
         }
     };
 
@@ -1607,10 +1785,11 @@ fn cmd_extract(lib_override: Option<&Path>, args: ExtractArgs) -> Result<()> {
 fn extract_with_guard(
     engine: &dyn ArchiveEngine,
     src: &ArchiveSource,
-    password: Option<&str>,
+    open_opts: &OpenOptions<'_>,
     target_dir: &Path,
     threads: u32,
     conflict_policy: ConflictPolicy,
+    filter_junk: bool,
     cancel: &CancelToken,
     bomb_tracker: Option<&ZipBombTracker>,
 ) -> Result<()> {
@@ -1619,10 +1798,11 @@ fn extract_with_guard(
         conflict_policy,
         threads,
         max_total_uncompressed_bytes: bomb_tracker.map(ZipBombTracker::max_bytes),
+        filter_junk,
         ..ExtractOptions::default()
     };
 
-    let res = engine.extract(src, password, &opts, cancel, &|ev| {
+    let res = engine.extract_with_options(src, open_opts, &opts, cancel, &|ev| {
         if let Some(tracker) = bomb_tracker {
             let _ = tracker.record_total_bytes(ev.completed_bytes, cancel);
         }
@@ -1639,6 +1819,118 @@ fn extract_with_guard(
     }
 
     res
+}
+
+fn cmd_batch_extract(lib_override: Option<&Path>, args: BatchExtractArgs) -> Result<()> {
+    let engine = load_engine(lib_override)?;
+    let explicit_pwd =
+        resolve_secret_input(args.password, args.password_stdin, ENV_PASSWORD, "password")?;
+
+    let vault_db = match args.vault {
+        Some(vault_path) => {
+            let master_secret = resolve_secret_input(
+                args.master_password,
+                args.master_password_stdin,
+                ENV_MASTER_PASSWORD,
+                "master password",
+            )?
+            .ok_or_else(|| {
+                SealBoxError::Vault(
+                    "--master-password, --master-password-stdin, or SEALBOX_MASTER_PASSWORD is required when using --vault"
+                        .into(),
+                )
+            })?;
+            Some(SqlitePasswordVault::open(&vault_path, &master_secret)?)
+        }
+        None => {
+            if args.master_password.is_some() || args.master_password_stdin {
+                return Err(SealBoxError::Vault(
+                    "--vault <PATH> is required when using --master-password or --master-password-stdin"
+                        .into(),
+                ));
+            }
+            None
+        }
+    };
+
+    fs::create_dir_all(&args.output)?;
+    let probe_threads = if args.threads == 0 {
+        std::thread::available_parallelism()
+            .map(|n| n.get().min(8))
+            .unwrap_or(4)
+    } else {
+        args.threads as usize
+    };
+
+    let batch_opts = BatchExtractOptions {
+        base_output_dir: args.output,
+        smart_extract: args.smart,
+        transparent_nested: args.nested,
+        filter_junk: args.filter_junk,
+        extract_options: ExtractOptions {
+            conflict_policy: ConflictPolicy::from(args.conflict),
+            threads: args.threads,
+            filter_junk: args.filter_junk,
+            ..ExtractOptions::default()
+        },
+        probe_threads,
+    };
+
+    let cancel = CancelToken::new();
+    let start = Instant::now();
+    let report = extract_batch(
+        &engine,
+        &args.archives,
+        explicit_pwd.as_ref().map(SecretPassword::expose),
+        vault_db.as_ref(),
+        &batch_opts,
+        &cancel,
+        &|_, _, _, _| {},
+    );
+
+    for item in &report.items {
+        let src_label = sanitize_for_terminal(&item.archive_path.display().to_string());
+        match (&item.output_dir, &item.error) {
+            (Some(out), None) => {
+                let pwd_tag = item
+                    .matched_password_id
+                    .map(|id| format!(" [vault #{id}]"))
+                    .unwrap_or_default();
+                println!(
+                    "OK      {src_label} -> {} ({} ms){pwd_tag}",
+                    sanitize_for_terminal(&out.display().to_string()),
+                    item.elapsed_ms
+                );
+            }
+            (_, Some(err)) => {
+                println!(
+                    "FAILED  {src_label} ({} ms): {}",
+                    item.elapsed_ms,
+                    sanitize_for_terminal(err)
+                );
+            }
+            (None, None) => {
+                println!("FAILED  {src_label} ({} ms): no output produced", item.elapsed_ms);
+            }
+        }
+    }
+
+    println!(
+        "Batch extract finished in {:?}: total={}, succeeded={}, failed={}",
+        start.elapsed(),
+        report.total,
+        report.succeeded,
+        report.failed
+    );
+
+    if report.failed > 0 {
+        return Err(SealBoxError::CorruptArchive(format!(
+            "{} of {} archive extraction(s) failed",
+            report.failed, report.total
+        )));
+    }
+
+    Ok(())
 }
 
 fn cmd_compress(lib_override: Option<&Path>, args: CompressArgs) -> Result<()> {
@@ -3303,6 +3595,11 @@ mod tests {
             ("overwrite", OverwriteMode::Overwrite, ConflictPolicy::Overwrite),
             ("skip", OverwriteMode::Skip, ConflictPolicy::Skip),
             ("rename", OverwriteMode::Rename, ConflictPolicy::AutoRename),
+            (
+                "overwrite-older",
+                OverwriteMode::OverwriteOlder,
+                ConflictPolicy::OverwriteOlder,
+            ),
         ] {
             let cli = Cli::try_parse_from([
                 "sealbox",
@@ -3766,5 +4063,76 @@ mod tests {
         assert!(!is_multi_volume_archive(&zip_path));
         fs::write(&z01_path, b"z01").unwrap();
         assert!(is_multi_volume_archive(&zip_path));
+    }
+
+    #[test]
+    fn cli_parses_code_page_filter_junk_nested_and_batch_extract() {
+        let insp = Cli::try_parse_from(["sealbox", "inspect", "legacy.zip", "--code-page", "gbk"])
+            .unwrap();
+        match insp.command {
+            Commands::Inspect(args) => assert_eq!(args.code_page.as_deref(), Some("gbk")),
+            _ => panic!("expected Inspect"),
+        }
+
+        let lst = Cli::try_parse_from(["sealbox", "list", "legacy.zip", "--code-page", "932"])
+            .unwrap();
+        match lst.command {
+            Commands::List(args) => assert_eq!(args.codepage, "932"),
+            _ => panic!("expected List"),
+        }
+
+        let ext = Cli::try_parse_from([
+            "sealbox",
+            "extract",
+            "pkg.tar.zst",
+            "-o",
+            "out",
+            "--code-page",
+            "shift-jis",
+            "--filter-junk",
+            "--nested",
+            "--overwrite",
+            "overwrite-older",
+        ])
+        .unwrap();
+        match ext.command {
+            Commands::Extract(args) => {
+                assert_eq!(args.code_page.as_deref(), Some("shift-jis"));
+                assert!(args.filter_junk);
+                assert!(args.nested);
+                assert_eq!(args.overwrite, OverwriteMode::OverwriteOlder);
+            }
+            _ => panic!("expected Extract"),
+        }
+
+        let batch = Cli::try_parse_from([
+            "sealbox",
+            "batch-extract",
+            "a.7z.001",
+            "a.7z.002",
+            "b.tar.zst",
+            "--output",
+            "out_batch",
+            "--smart",
+            "--nested",
+            "--filter-junk",
+            "--conflict",
+            "overwrite-older",
+            "--threads",
+            "4",
+        ])
+        .unwrap();
+        match batch.command {
+            Commands::BatchExtract(args) => {
+                assert_eq!(args.archives.len(), 3);
+                assert_eq!(args.output, PathBuf::from("out_batch"));
+                assert!(args.smart);
+                assert!(args.nested);
+                assert!(args.filter_junk);
+                assert_eq!(args.conflict, OverwriteMode::OverwriteOlder);
+                assert_eq!(args.threads, 4);
+            }
+            _ => panic!("expected BatchExtract"),
+        }
     }
 }

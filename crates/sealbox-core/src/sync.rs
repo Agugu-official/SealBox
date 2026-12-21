@@ -550,10 +550,12 @@ pub fn sync_vault_with_transport(
                 stats.inserted += 1;
             }
         }
-        local.checkpoint()?;
+        let _ = local.checkpoint();
+        let upload_snapshot = staging_dir.path().join("merged_upload.sbvault");
+        local.export_snapshot_to(&upload_snapshot)?;
         drop(local);
 
-        transport.push_merged_copy(local_path)?;
+        transport.push_merged_copy(&upload_snapshot)?;
         return Ok(stats);
     }
 
@@ -564,11 +566,13 @@ pub fn sync_vault_with_transport(
 
     let stats = merge_vaults(&local, &remote)?;
 
-    local.checkpoint()?;
+    let _ = local.checkpoint();
+    let upload_snapshot = staging_dir.path().join("merged_upload.sbvault");
+    local.export_snapshot_to(&upload_snapshot)?;
     drop(remote);
     drop(local);
 
-    transport.push_merged_copy(local_path)?;
+    transport.push_merged_copy(&upload_snapshot)?;
     Ok(stats)
 }
 
@@ -1730,6 +1734,109 @@ mod tests {
         let _ = fs::remove_dir(&dest_link);
         #[cfg(unix)]
         let _ = fs::remove_file(&dest_link);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checkpoint_detects_busy_wal_while_export_snapshot_remains_complete() {
+        let dir = temp_sync_dir("wal_busy");
+        let vault_path = dir.join("local.sbvault");
+        let snap_path = dir.join("snapshot.sbvault");
+        let master = SecretPassword::new("WalMaster#2026");
+
+        let vault = SqlitePasswordVault::open(&vault_path, &master).unwrap();
+        vault
+            .upsert_password("rec-a", &SecretPassword::new("pw-a"), &[], 0)
+            .unwrap();
+
+        // Hold an active WAL read snapshot on a separate connection (simulating desktop holding
+        // `existing_vault` / concurrent reader open while committing new writes).
+        let reader = rusqlite::Connection::open(&vault_path).unwrap();
+        reader.execute_batch("BEGIN DEFERRED;").unwrap();
+        let seen_before: i64 = reader
+            .query_row("SELECT count(*) FROM passwords", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(seen_before, 1);
+
+        vault
+            .upsert_password("rec-b", &SecretPassword::new("pw-b"), &[], 0)
+            .unwrap();
+
+        // Raw WAL truncation must report busy/incomplete instead of silently succeeding.
+        let cp_err = vault
+            .checkpoint()
+            .expect_err("checkpoint must fail while WAL reader holds older snapshot");
+        assert!(matches!(cp_err, SealBoxError::Vault(_)));
+
+        // `VACUUM INTO` snapshot must still succeed and contain both committed rows.
+        vault.export_snapshot_to(&snap_path).unwrap();
+        let snap = SqlitePasswordVault::open(&snap_path, &master).unwrap();
+        let labels: Vec<String> = snap
+            .list_records()
+            .unwrap()
+            .into_iter()
+            .map(|r| r.label)
+            .collect();
+        assert_eq!(labels.len(), 2);
+        assert!(labels.contains(&"rec-a".to_string()));
+        assert!(labels.contains(&"rec-b".to_string()));
+
+        // Existing target must be rejected cleanly.
+        assert!(matches!(
+            vault.export_snapshot_to(&snap_path),
+            Err(SealBoxError::Vault(_))
+        ));
+
+        drop(snap);
+        let _ = reader.execute_batch("COMMIT;");
+        drop(reader);
+        drop(vault);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn sync_vault_with_transport_succeeds_with_complete_data_while_reader_open() {
+        let dir = temp_sync_dir("wal_sync_live");
+        let dev_a_path = dir.join("dev_a.sbvault");
+        let dev_b_path = dir.join("dev_b.sbvault");
+        let cloud_dir = dir.join("cloud");
+        let master = SecretPassword::new("WalSyncMaster#2026");
+
+        let dev_a = SqlitePasswordVault::open(&dev_a_path, &master).unwrap();
+        dev_a
+            .upsert_password("initial", &SecretPassword::new("pw-1"), &[], 0)
+            .unwrap();
+
+        // Keep an active read transaction open across the entire sync operation.
+        let reader = rusqlite::Connection::open(&dev_a_path).unwrap();
+        reader.execute_batch("BEGIN DEFERRED;").unwrap();
+        let _: i64 = reader
+            .query_row("SELECT count(*) FROM passwords", [], |row| row.get(0))
+            .unwrap();
+
+        dev_a
+            .upsert_password("after-reader", &SecretPassword::new("pw-2"), &[], 0)
+            .unwrap();
+
+        let transport = LocalFolderSyncTransport::new(&cloud_dir, "vault.sbvault");
+        sync_vault_with_transport(&dev_a_path, &master, &transport).unwrap();
+        sync_vault_with_transport(&dev_b_path, &master, &transport).unwrap();
+
+        let dev_b = SqlitePasswordVault::open(&dev_b_path, &master).unwrap();
+        let labels: Vec<String> = dev_b
+            .list_records()
+            .unwrap()
+            .into_iter()
+            .map(|r| r.label)
+            .collect();
+        assert_eq!(labels.len(), 2);
+        assert!(labels.contains(&"initial".to_string()));
+        assert!(labels.contains(&"after-reader".to_string()));
+
+        drop(dev_b);
+        let _ = reader.execute_batch("COMMIT;");
+        drop(reader);
+        drop(dev_a);
         let _ = fs::remove_dir_all(&dir);
     }
 }

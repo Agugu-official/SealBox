@@ -33,6 +33,7 @@ pub enum SbStatus {
     LimitExceeded = 9,
     CorruptArchive = 10,
     UnsafePath = 11,
+    MissingVolume = 12,
     InternalError = 99,
 }
 
@@ -51,9 +52,19 @@ impl SbStatus {
             9 => Self::LimitExceeded,
             10 => Self::CorruptArchive,
             11 => Self::UnsafePath,
+            12 => Self::MissingVolume,
             _ => Self::InternalError,
         }
     }
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct SbOpenOptions {
+    pub password_utf8: *const c_char,
+    pub code_page: u32,
+    pub missing_volume_buf: *mut c_char,
+    pub missing_volume_buf_len: usize,
 }
 
 #[repr(C)]
@@ -139,9 +150,22 @@ pub enum SbConflictPolicy {
     Overwrite = 0,
     Skip = 1,
     AutoRename = 2,
+    OverwriteOlder = 3,
 }
 
 pub const SB_EXTRACT_PRESERVE_PATHS: u32 = 1;
+pub const SB_EXTRACT_FILTER_JUNK: u32 = 2;
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy)]
+pub struct SbExtractOptions {
+    pub selected_indices: *const u32,
+    pub selected_count: u32,
+    pub threads: u32,
+    pub max_output_bytes: u64,
+    pub conflict_policy: u32,
+    pub extract_flags: u32,
+}
 
 pub type SbProgressFn = Option<
     unsafe extern "C" fn(
@@ -171,10 +195,25 @@ unsafe extern "C" {
 
     pub fn sb_engine_format_count(engine: *const SbEngine) -> u32;
 
+    pub fn sb_archive_open_path_ex(
+        engine: *mut SbEngine,
+        archive_path_utf8: *const c_char,
+        options: *const SbOpenOptions,
+        out_archive: *mut *mut SbArchive,
+    ) -> c_int;
+
     pub fn sb_archive_open_path(
         engine: *mut SbEngine,
         archive_path_utf8: *const c_char,
         password_utf8: *const c_char,
+        out_archive: *mut *mut SbArchive,
+    ) -> c_int;
+
+    pub fn sb_archive_open_fd_ex(
+        engine: *mut SbEngine,
+        fd: c_int,
+        display_name_utf8: *const c_char,
+        options: *const SbOpenOptions,
         out_archive: *mut *mut SbArchive,
     ) -> c_int;
 
@@ -228,6 +267,14 @@ unsafe extern "C" {
         target_entry_index: i64,
     ) -> c_int;
 
+    pub fn sb_archive_extract_ex(
+        archive: *mut SbArchive,
+        output_dir_utf8: *const c_char,
+        options: *const SbExtractOptions,
+        progress_cb: SbProgressFn,
+        user_data: *mut c_void,
+    ) -> c_int;
+
     pub fn sb_archive_extract(
         archive: *mut SbArchive,
         output_dir_utf8: *const c_char,
@@ -271,10 +318,13 @@ mod tests {
     #[test]
     fn abi_v3_constants_match_header() {
         assert_eq!(SEALBOX_7Z_ABI_VERSION, 3);
+        assert_eq!(SbStatus::from_code(12), SbStatus::MissingVolume);
         assert_eq!(SbConflictPolicy::Overwrite as u32, 0);
         assert_eq!(SbConflictPolicy::Skip as u32, 1);
         assert_eq!(SbConflictPolicy::AutoRename as u32, 2);
+        assert_eq!(SbConflictPolicy::OverwriteOlder as u32, 3);
         assert_eq!(SB_EXTRACT_PRESERVE_PATHS, 1);
+        assert_eq!(SB_EXTRACT_FILTER_JUNK, 2);
     }
 
     #[cfg(feature = "native-engine")]

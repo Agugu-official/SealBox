@@ -5,7 +5,7 @@ use crate::{
     Result, SealBoxError,
     archive::{
         ArchiveEntry, ArchiveFormat, ArchiveSummary, CancelToken, CompressItem, CompressOptions,
-        ConflictPolicy, ExtractOptions, ProgressEvent, UpdateOperation,
+        ConflictPolicy, ExtractOptions, OpenOptions, ProgressEvent, UpdateOperation,
     },
     security::{SecureTempDir, is_symlink_or_reparse, sanitize_archive_path},
 };
@@ -205,12 +205,30 @@ pub trait ArchiveEngine: Send + Sync {
     /// Inspect high-level archive metadata without extracting files.
     fn inspect(&self, source: &ArchiveSource, password: Option<&str>) -> Result<ArchiveSummary>;
 
+    /// Inspect high-level archive metadata using extended [`OpenOptions`] (e.g. legacy code page).
+    fn inspect_with_options(
+        &self,
+        source: &ArchiveSource,
+        open_opts: &OpenOptions<'_>,
+    ) -> Result<ArchiveSummary> {
+        self.inspect(source, open_opts.password)
+    }
+
     /// List archive entries for constructing the in-memory virtual tree.
     fn list_entries(
         &self,
         source: &ArchiveSource,
         password: Option<&str>,
     ) -> Result<Vec<ArchiveEntry>>;
+
+    /// List archive entries using extended [`OpenOptions`] (e.g. legacy code page).
+    fn list_entries_with_options(
+        &self,
+        source: &ArchiveSource,
+        open_opts: &OpenOptions<'_>,
+    ) -> Result<Vec<ArchiveEntry>> {
+        self.list_entries(source, open_opts.password)
+    }
 
     /// Fast in-memory password test (header-only or single smallest entry, zero disk writes).
     fn test_password(
@@ -230,6 +248,18 @@ pub trait ArchiveEngine: Send + Sync {
         cancel: &CancelToken,
         on_progress: &(dyn Fn(ProgressEvent) + Send + Sync),
     ) -> Result<()>;
+
+    /// Extract archive entries to disk using extended [`OpenOptions`] (e.g. legacy code page).
+    fn extract_with_options(
+        &self,
+        source: &ArchiveSource,
+        open_opts: &OpenOptions<'_>,
+        options: &ExtractOptions,
+        cancel: &CancelToken,
+        on_progress: &(dyn Fn(ProgressEvent) + Send + Sync),
+    ) -> Result<()> {
+        self.extract(source, open_opts.password, options, cancel, on_progress)
+    }
 
     /// Create a new archive on disk with progress reporting and cooperative cancellation.
     fn compress(
@@ -352,6 +382,7 @@ pub trait ArchiveEngine: Send + Sync {
             preserve_paths: false,
             threads: 0,
             max_total_uncompressed_bytes: Some(max_bytes),
+            filter_junk: false,
         };
 
         self.extract(source, password, &options, cancel, &noop_progress)?;
