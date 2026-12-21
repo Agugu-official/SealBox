@@ -13,14 +13,16 @@ use sealbox_core::{
         CandidateSource, ProbeCandidate, append_ephemeral_hints, pick_fastest_probe_entry,
         probe_passwords_parallel,
     },
-    security::{read_regular_file_to_string_bounded, sanitize_for_terminal},
+    security::{
+        is_symlink_or_reparse, read_regular_file_to_string_bounded, sanitize_for_terminal,
+    },
     sync::{LocalFolderSyncTransport, sync_vault_with_transport},
     vault::SqlitePasswordVault,
     vault_import::{VaultImportFormat, import_passwords_from_file},
 };
 
 use crate::cli::{VaultAction, VaultArgs};
-use crate::helpers::{is_symlink_or_reparse, now_unix_secs};
+use crate::helpers::now_unix_secs;
 
 pub(crate) const ENV_PASSWORD: &str = "SEALBOX_PASSWORD";
 pub(crate) const ENV_MASTER_PASSWORD: &str = "SEALBOX_MASTER_PASSWORD";

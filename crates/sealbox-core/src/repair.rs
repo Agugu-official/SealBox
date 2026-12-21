@@ -9,12 +9,11 @@ use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use argon2::password_hash::rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 
 use crate::encoding::decode_filename;
 use crate::security::{
-    is_symlink_or_reparse, open_exclusive_new_file_no_follow, open_regular_file_read_no_follow,
+    fill_os_random, is_symlink_or_reparse, open_exclusive_new_file_no_follow, open_regular_file_read_no_follow,
     sanitize_archive_path, sanitize_for_terminal,
 };
 use crate::{Result, SealBoxError};
@@ -571,7 +570,7 @@ pub fn diagnose_7z_header(path: &Path) -> Result<SevenZipDiagnostic> {
         ));
     }
 
-    let computed_start_crc = crc32_ieee(&header[12..32]);
+    let computed_start_crc = crc32fast::hash(&header[12..32]);
     if computed_start_crc != start_header_crc {
         notes.push(format!(
             "StartHeader CRC mismatch (header 0x{start_header_crc:08x}, computed 0x{computed_start_crc:08x}); header fields may be corrupted"
@@ -701,7 +700,7 @@ fn reject_unsafe_output_target(target: &Path) -> Result<()> {
 
 fn build_temp_sibling_path(target: &Path) -> PathBuf {
     let mut nonce = [0u8; 16];
-    OsRng.fill_bytes(&mut nonce);
+    fill_os_random(&mut nonce);
     let mut name = target
         .file_name()
         .map(|n| n.to_os_string())
@@ -1548,52 +1547,15 @@ fn compute_file_range_crc32(
     buf: &mut [u8],
 ) -> io::Result<u32> {
     file.seek(SeekFrom::Start(offset))?;
-    let mut crc = 0u32;
+    let mut hasher = crc32fast::Hasher::new();
     let mut remaining = len;
     while remaining > 0 {
         let to_read = usize::try_from(remaining.min(buf.len() as u64)).unwrap_or(buf.len());
         file.read_exact(&mut buf[..to_read])?;
-        crc = crc32_update(crc, &buf[..to_read]);
+        hasher.update(&buf[..to_read]);
         remaining -= to_read as u64;
     }
-    Ok(crc)
-}
-
-// ---------------------------------------------------------------------------
-// Pure-Rust IEEE 802.3 CRC-32 (PKZIP & 7z standard polynomial 0xEDB88320)
-// ---------------------------------------------------------------------------
-
-const CRC32_TABLE: [u32; 256] = {
-    let mut table = [0u32; 256];
-    let mut i = 0;
-    while i < 256 {
-        let mut crc = i as u32;
-        let mut j = 0;
-        while j < 8 {
-            if (crc & 1) != 0 {
-                crc = (crc >> 1) ^ 0xEDB8_8320;
-            } else {
-                crc >>= 1;
-            }
-            j += 1;
-        }
-        table[i] = crc;
-        i += 1;
-    }
-    table
-};
-
-fn crc32_update(crc: u32, bytes: &[u8]) -> u32 {
-    let mut c = !crc;
-    for &b in bytes {
-        let idx = ((c ^ u32::from(b)) & 0xFF) as usize;
-        c = (c >> 8) ^ CRC32_TABLE[idx];
-    }
-    !c
-}
-
-fn crc32_ieee(bytes: &[u8]) -> u32 {
-    crc32_update(0, bytes)
+    Ok(hasher.finalize())
 }
 
 #[cfg(test)]
@@ -1640,7 +1602,7 @@ mod tests {
 
         for &(name, data) in entries {
             let lfh_offset = out.len() as u32;
-            let crc = crc32_ieee(data);
+            let crc = crc32fast::hash(data);
             let size = data.len() as u32;
             let name_bytes = name.as_bytes();
             let flags: u16 = if name.is_ascii() { 0 } else { FLAG_UTF8 };
@@ -1790,7 +1752,7 @@ mod tests {
 
             let data_start = lfh_offset + LFH_FIXED_LEN + lfh_name_len + lfh_extra_len;
             let payload = bytes[data_start..data_start + lfh_comp].to_vec();
-            assert_eq!(crc32_ieee(&payload), cd_crc);
+            assert_eq!(crc32fast::hash(&payload), cd_crc);
             parsed.push((name, payload, cd_crc));
         }
 
@@ -1801,13 +1763,13 @@ mod tests {
     fn build_synthetic_7z(packed_payload: &[u8], end_header: &[u8]) -> Vec<u8> {
         let next_header_offset = packed_payload.len() as u64;
         let next_header_size = end_header.len() as u64;
-        let next_header_crc = crc32_ieee(end_header);
+        let next_header_crc = crc32fast::hash(end_header);
 
         let mut start_header = [0u8; 20];
         start_header[0..8].copy_from_slice(&next_header_offset.to_le_bytes());
         start_header[8..16].copy_from_slice(&next_header_size.to_le_bytes());
         start_header[16..20].copy_from_slice(&next_header_crc.to_le_bytes());
-        let start_header_crc = crc32_ieee(&start_header);
+        let start_header_crc = crc32fast::hash(&start_header);
 
         let mut out = Vec::with_capacity(32 + packed_payload.len() + end_header.len());
         out.extend_from_slice(&SEVENZ_SIGNATURE);
@@ -1822,8 +1784,8 @@ mod tests {
 
     #[test]
     fn crc32_matches_standard_ieee_vector() {
-        assert_eq!(crc32_ieee(b""), 0x0000_0000);
-        assert_eq!(crc32_ieee(b"123456789"), 0xCBF4_3926);
+        assert_eq!(crc32fast::hash(b""), 0x0000_0000);
+        assert_eq!(crc32fast::hash(b"123456789"), 0xCBF4_3926);
     }
 
     #[test]
@@ -1924,7 +1886,7 @@ mod tests {
         let mut payload_1 = b"prefix-".to_vec();
         payload_1.extend_from_slice(&DATA_DESC_SIG_BYTES);
         payload_1.extend_from_slice(b"-suffix-data");
-        let crc_1 = crc32_ieee(&payload_1);
+        let crc_1 = crc32fast::hash(&payload_1);
         let len_1 = payload_1.len() as u32;
 
         damaged.extend_from_slice(&LFH_SIG_BYTES);
@@ -1947,7 +1909,7 @@ mod tests {
 
         // Entry 2: bit 3 + signature-less 12-byte Data Descriptor right before Entry 3.
         let payload_2 = b"signature-less descriptor payload";
-        let crc_2 = crc32_ieee(payload_2);
+        let crc_2 = crc32fast::hash(payload_2);
         let len_2 = payload_2.len() as u32;
 
         damaged.extend_from_slice(&LFH_SIG_BYTES);
@@ -1969,7 +1931,7 @@ mod tests {
 
         // Entry 3: bit 3 Store with NO Data Descriptor at all, bounded by Entry 4.
         let payload_3 = b"no descriptor but bounded by next LFH";
-        let crc_3 = crc32_ieee(payload_3);
+        let crc_3 = crc32fast::hash(payload_3);
 
         damaged.extend_from_slice(&LFH_SIG_BYTES);
         damaged.extend_from_slice(&20u16.to_le_bytes());
@@ -1987,7 +1949,7 @@ mod tests {
 
         // Entry 4: normal Stored entry (no CD/EOCD after it).
         let payload_4 = b"final normal entry";
-        let crc_4 = crc32_ieee(payload_4);
+        let crc_4 = crc32fast::hash(payload_4);
         let len_4 = payload_4.len() as u32;
 
         damaged.extend_from_slice(&LFH_SIG_BYTES);

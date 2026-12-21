@@ -15,4 +15,4 @@ foss = ["sealbox-core/foss"]
 
 [dependencies]
 sealbox-core = { workspace = true }
-uniffi = { workspace = true }
+uniffi = { workspace = true, default-features = false, features = ["macro-scaffolding"] }

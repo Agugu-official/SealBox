@@ -10,7 +10,7 @@ use sealbox_core::{
     hash::HashAlgorithm,
     par2::Par2VolumeScheme,
     recovery::RuleTransform,
-    security::sanitize_archive_path,
+    security::{is_symlink_or_reparse, sanitize_archive_path},
     sevenzip::SevenZipEngine,
     task::ShellDialect,
 };
@@ -233,18 +233,6 @@ pub(crate) fn parse_shell_dialect(raw: &str) -> Result<ShellDialect> {
             "unknown shell dialect '{raw}' (expected: powershell or bash)"
         ))),
     }
-}
-
-#[cfg(windows)]
-pub(crate) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-    meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
-}
-
-#[cfg(not(windows))]
-pub(crate) fn is_symlink_or_reparse(meta: &fs::Metadata) -> bool {
-    meta.file_type().is_symlink()
 }
 
 /// Allocates a non-colliding sibling path (`stem_1.ext`, `stem_2.ext`, ...) for

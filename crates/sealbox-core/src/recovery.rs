@@ -10,7 +10,6 @@ use std::sync::{
 };
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use argon2::password_hash::rand_core::{OsRng, RngCore};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use zeroize::{Zeroize, Zeroizing};
@@ -20,7 +19,7 @@ use crate::{
     archive::CancelToken,
     engine::{ArchiveEngine, ArchiveSource},
     password::SecretPassword,
-    security::is_symlink_or_reparse,
+    security::{fill_os_random, is_symlink_or_reparse},
 };
 
 #[cfg(unix)]
@@ -852,7 +851,7 @@ fn current_unix_secs() -> i64 {
 fn random_hex_nonce() -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut bytes = [0u8; 16];
-    OsRng.fill_bytes(&mut bytes);
+    fill_os_random(&mut bytes);
     let mut out = String::with_capacity(32);
     for b in bytes {
         out.push(HEX[(b >> 4) as usize] as char);

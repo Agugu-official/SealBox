@@ -16,7 +16,7 @@ use sealbox_core::{
     },
     security::{
         SecureTempDir, ZipBombAssessment, ZipBombPolicy, ZipBombTracker, assess_archive_bomb_risk,
-        sanitize_for_terminal,
+        is_symlink_or_reparse, sanitize_for_terminal,
     },
     smart_extract::{SmartExtractMode, SmartExtractPolicy, plan_smart_extract},
     vault::SqlitePasswordVault,
@@ -24,8 +24,7 @@ use sealbox_core::{
 
 use crate::cli::{BatchExtractArgs, ExtractArgs};
 use crate::helpers::{
-    is_symlink_or_reparse, load_engine, move_dir_contents_with_policy,
-    parse_optional_native_code_page,
+    load_engine, move_dir_contents_with_policy, parse_optional_native_code_page,
 };
 use crate::vault::{
     ENV_MASTER_PASSWORD, ENV_PASSWORD, resolve_explicit_password, resolve_read_password,

@@ -49,7 +49,7 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg", "pn
 
 # CLI, FFI & Desktop UI
 clap = { version = "4.6.10", features = ["derive"] }
-uniffi = "0.33.0"
+uniffi = { version = "0.33.0", default-features = false }
 slint = { version = "1.19.1", default-features = false }
 slint-build = "1.19.1"
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
@@ -78,6 +78,10 @@ opt-level = 3
 opt-level = 3
 
 [profile.release.package.crc32fast]
+opt-level = 3
+
+# Keep Argon2id KDF fast in debug builds so vault tests and dev runs stay snappy.
+[profile.dev.package.argon2]
 opt-level = 3
 
 # Ultra-compact profile for size-constrained mobile/portable targets (overrides all packages to opt-level "z")

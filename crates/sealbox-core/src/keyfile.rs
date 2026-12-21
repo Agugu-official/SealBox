@@ -26,12 +26,11 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
 
-use argon2::password_hash::rand_core::{OsRng, RngCore};
 use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
-use crate::{Result, SealBoxError, password::SecretPassword};
+use crate::{Result, SealBoxError, password::SecretPassword, security::fill_os_random};
 
 /// Versioned identifier for the SealBox 2FA keyfile derivation scheme.
 pub const KEYFILE_SCHEME_V1: &str = "sealbox-2fa-hkdf-sha256-v1";
@@ -359,13 +358,12 @@ pub fn generate_keyfile(dest_path: &Path, size_bytes: usize) -> Result<String> {
 
     let mut buf = vec![0u8; size_bytes.min(KEYFILE_STREAM_CHUNK_BYTES)];
     let mut hasher = Sha256::new();
-    let mut rng = OsRng;
     let mut remaining = size_bytes;
 
     let write_result: io::Result<()> = (|| {
         while remaining > 0 {
             let to_write = remaining.min(buf.len());
-            rng.fill_bytes(&mut buf[..to_write]);
+            fill_os_random(&mut buf[..to_write]);
             let chunk = &buf[..to_write];
             hasher.update(chunk);
             file.write_all(chunk)?;

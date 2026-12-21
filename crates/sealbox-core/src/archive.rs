@@ -172,7 +172,7 @@ pub fn collect_compress_items(inputs: &[std::path::PathBuf]) -> crate::Result<Ve
     use std::time::UNIX_EPOCH;
 
     fn is_skipped_entry(meta: &std::fs::Metadata) -> bool {
-        if meta.file_type().is_symlink() || crate::security::is_symlink_or_reparse(meta) {
+        if crate::fs_meta::is_symlink_or_reparse(meta) {
             return true;
         }
         !meta.is_dir() && !meta.is_file()

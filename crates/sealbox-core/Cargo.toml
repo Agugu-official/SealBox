@@ -23,7 +23,6 @@ zeroize = { workspace = true }
 argon2 = { workspace = true }
 aes-gcm = { workspace = true }
 hkdf = { workspace = true }
-hmac = { workspace = true }
 rusqlite = { workspace = true }
 crc32fast = { workspace = true }
 blake2 = { workspace = true }
@@ -32,3 +31,6 @@ sha2 = { workspace = true }
 sha1 = { workspace = true }
 md-5 = { workspace = true }
 image = { workspace = true }
+
+[dev-dependencies]
+hmac = { workspace = true }

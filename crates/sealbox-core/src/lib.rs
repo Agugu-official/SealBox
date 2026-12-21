@@ -12,6 +12,7 @@ pub mod encoding;
 pub mod engine;
 pub mod error;
 pub mod filter;
+mod fs_meta;
 pub mod grep;
 pub mod hash;
 pub mod keyfile;
@@ -34,7 +35,6 @@ pub mod task;
 pub mod tree;
 pub mod vault;
 pub mod vault_import;
-pub mod view_state;
 
 pub use error::{Result, SealBoxError};
 pub use zeroize::Zeroizing;
