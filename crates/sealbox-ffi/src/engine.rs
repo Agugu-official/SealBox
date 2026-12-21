@@ -39,7 +39,7 @@ const PROGRESS_THROTTLE_INTERVAL: Duration = Duration::from_millis(100);
 /// Minimum progress delta (in per-mille, 10 = 1%) that bypasses the time throttle.
 const PROGRESS_THROTTLE_MIN_PER_MILLE_DELTA: u32 = 10;
 
-fn build_fd_source(fd: i32, display_name: String) -> Result<ArchiveSource, FfiError> {
+pub(crate) fn build_fd_source(fd: i32, display_name: String) -> Result<ArchiveSource, FfiError> {
     #[cfg(unix)]
     {
         if fd < 0 {

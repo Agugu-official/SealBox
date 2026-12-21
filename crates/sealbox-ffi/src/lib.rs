@@ -754,4 +754,275 @@ mod tests {
         types::wipe_bytes(&mut buf);
         assert_eq!(buf, vec![0u8; 4]);
     }
+
+    #[test]
+    fn ffi_engine_foss_native_7z_handles_7z_and_strips_unrar() {
+        use sealbox_core::{
+            archive::{CompressItem, CompressOptions, CompressionMethod},
+            engine::ArchiveEngine,
+            sevenzip::SevenZipEngine,
+        };
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let foss_dll = root.join("build").join("native").join("win-x64-foss").join("7z.dll");
+        if !foss_dll.is_file() {
+            println!(
+                "Skipping FOSS native 7z.dll FFI E2E: {} not found",
+                foss_dll.display()
+            );
+            return;
+        }
+
+        let foss_engine = FfiArchiveEngine::load(foss_dll.to_string_lossy().into())
+            .expect("load FOSS 7z.dll");
+        assert!(foss_engine.format_count() > 0);
+
+        let full_dll = root.join("build").join("native").join("win-x64").join("7z.dll");
+        if full_dll.is_file() {
+            let full_engine = FfiArchiveEngine::load(full_dll.to_string_lossy().into())
+                .expect("load full 7z.dll");
+            #[cfg(not(feature = "foss"))]
+            assert!(
+                foss_engine.format_count() < full_engine.format_count(),
+                "expected FOSS 7z.dll format_count ({}) < full 7z.dll format_count ({})",
+                foss_engine.format_count(),
+                full_engine.format_count()
+            );
+            #[cfg(feature = "foss")]
+            assert_eq!(
+                foss_engine.format_count(),
+                full_engine.format_count(),
+                "FOSS adapter build must mask UnRAR handlers even when loading full 7z.dll"
+            );
+        }
+
+        let dir = TestDir::new("foss-native-e2e");
+        let src_file = dir.path().join("foss.txt");
+        let payload = b"SealBox FOSS 7z.dll E2E payload";
+        fs::write(&src_file, payload).unwrap();
+
+        let archive_path = dir.path().join("foss_secret.7z");
+        let core_foss = SevenZipEngine::load(&foss_dll).expect("load core FOSS 7z engine");
+        let item = CompressItem {
+            source_path: src_file,
+            archive_path: "clean/foss.txt".into(),
+            size: payload.len() as u64,
+            modified_unix_secs: 1_700_000_000,
+            is_dir: false,
+        };
+        let opts = CompressOptions {
+            method: CompressionMethod::Lzma2,
+            password: Some(SecretPassword::new("foss-pass-42")),
+            encrypt_headers: true,
+            ..CompressOptions::default()
+        };
+        core_foss
+            .compress(
+                &archive_path,
+                &[item],
+                &opts,
+                &sealbox_core::archive::CancelToken::new(),
+                &|_| {},
+            )
+            .expect("compress encrypted 7z with FOSS 7z.dll");
+
+        let vault_path = dir.path().join("foss_vault.sbvault");
+        let vault = FfiPasswordVault::open(vault_path.to_string_lossy().into(), "foss-master".into())
+            .unwrap();
+        let right_id = vault
+            .upsert_password("foss".into(), "foss-pass-42".into(), vec![], 5)
+            .unwrap();
+
+        let cancel = FfiCancelToken::new();
+        let probe = foss_engine
+            .probe_path_with_vault(
+                archive_path.to_string_lossy().into(),
+                Arc::clone(&vault),
+                2,
+                1_700_000_200,
+                Arc::clone(&cancel),
+            )
+            .unwrap();
+        assert!(probe.matched);
+        assert_eq!(probe.matched_record_id, Some(right_id));
+
+        let session = foss_engine
+            .open_path_with_vault_record(
+                archive_path.to_string_lossy().into(),
+                Arc::clone(&vault),
+                right_id,
+            )
+            .unwrap();
+        assert_eq!(session.total_entries(), 1);
+        let page = session.list_dir_page("clean".into(), 0, 10);
+        let entry_idx = page[0].entry_index.expect("entry index");
+        let preview = session
+            .preview_entry(
+                entry_idx,
+                FfiCodepage::Auto,
+                false,
+                default_preview_limits(),
+                Arc::clone(&cancel),
+            )
+            .unwrap();
+        assert!(matches!(
+            preview,
+            FfiPreviewContent::Text { ref text } if text.content == "SealBox FOSS 7z.dll E2E payload"
+        ));
+
+        let out_dir = dir.path().join("out");
+        fs::create_dir_all(&out_dir).unwrap();
+        foss_engine
+            .extract_path_with_vault_record(
+                archive_path.to_string_lossy().into(),
+                Arc::clone(&vault),
+                right_id,
+                FfiExtractOptions {
+                    output_dir: out_dir.to_string_lossy().into(),
+                    selected_indices: vec![],
+                    conflict_policy: FfiConflictPolicy::Overwrite,
+                    preserve_paths: true,
+                    threads: 0,
+                    max_total_uncompressed_bytes: None,
+                    filter_junk: false,
+                },
+                Arc::clone(&cancel),
+                None,
+            )
+            .unwrap();
+        assert_eq!(fs::read(out_dir.join("clean").join("foss.txt")).unwrap(), payload);
+
+        foss_engine
+            .test_archive_path(
+                archive_path.to_string_lossy().into(),
+                Some("foss-pass-42".into()),
+                0,
+                cancel,
+                None,
+            )
+            .unwrap();
+
+        // Synthetic RAR5 signature must be rejected cleanly by UnRAR-stripped FOSS 7z.dll.
+        let fake_rar = dir.path().join("sample.rar");
+        fs::write(
+            &fake_rar,
+            b"Rar!\x1a\x07\x01\x00\x00\x00\x00\x00\x00\x00\x00\x00",
+        )
+        .unwrap();
+        let rar_err = foss_engine
+            .open_path(fake_rar.to_string_lossy().into(), None)
+            .expect_err("FOSS 7z.dll must reject RAR5");
+        assert!(
+            matches!(rar_err, FfiError::UnsupportedFormat { .. }),
+            "expected UnsupportedFormat from FOSS 7z.dll on RAR5, got {rar_err:?}"
+        );
+    }
+
+    #[test]
+    fn fd_source_validation_and_platform_guards() {
+        #[cfg(unix)]
+        {
+            use std::os::unix::io::AsRawFd;
+
+            assert!(matches!(
+                engine::build_fd_source(-1, "archive.7z".into()),
+                Err(FfiError::Io { .. })
+            ));
+            assert!(matches!(
+                engine::build_fd_source(3, "   ".into()),
+                Err(FfiError::Io { .. })
+            ));
+
+            let dir = TestDir::new("unix-fd");
+            let file_path = dir.path().join("dummy.7z");
+            fs::write(&file_path, b"placeholder").unwrap();
+            let file = fs::File::open(&file_path).unwrap();
+            let raw_fd = file.as_raw_fd();
+            let src = engine::build_fd_source(raw_fd, "dummy.7z".into())
+                .expect("valid POSIX fd should construct FileDescriptor source");
+            assert_eq!(src.label(), "dummy.7z");
+
+            if let Ok(ffi_engine) = FfiArchiveEngine::load_auto() {
+                let vault_path = dir.path().join("v.sbvault");
+                let vault =
+                    FfiPasswordVault::open(vault_path.to_string_lossy().into(), "pw".into())
+                        .unwrap();
+                let probe_err = ffi_engine
+                    .probe_fd_with_vault(
+                        raw_fd,
+                        "dummy.7z".into(),
+                        vault,
+                        2,
+                        1_700_000_000,
+                        FfiCancelToken::new(),
+                    )
+                    .expect_err("fd parallel probe must require C ABI v4 pread()");
+                assert!(matches!(probe_err, FfiError::UnsupportedFormat { .. }));
+            }
+        }
+
+        #[cfg(not(unix))]
+        {
+            assert!(matches!(
+                engine::build_fd_source(3, "archive.7z".into()),
+                Err(FfiError::UnsupportedFormat { .. })
+            ));
+
+            let dll_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("build")
+                .join("native")
+                .join("win-x64")
+                .join("7z.dll");
+            if dll_path.is_file() {
+                let ffi_engine = FfiArchiveEngine::load(dll_path.to_string_lossy().into()).unwrap();
+                let dir = TestDir::new("non-unix-fd");
+                let vault_path = dir.path().join("v.sbvault");
+                let vault =
+                    FfiPasswordVault::open(vault_path.to_string_lossy().into(), "pw".into())
+                        .unwrap();
+                let cancel = FfiCancelToken::new();
+
+                assert!(matches!(
+                    ffi_engine.open_fd(3, "a.7z".into(), None),
+                    Err(FfiError::UnsupportedFormat { .. })
+                ));
+                assert!(matches!(
+                    ffi_engine.extract_fd(
+                        3,
+                        "a.7z".into(),
+                        None,
+                        FfiExtractOptions {
+                            output_dir: dir.path().to_string_lossy().into(),
+                            selected_indices: vec![],
+                            conflict_policy: FfiConflictPolicy::Overwrite,
+                            preserve_paths: true,
+                            threads: 0,
+                            max_total_uncompressed_bytes: None,
+                            filter_junk: false,
+                        },
+                        Arc::clone(&cancel),
+                        None,
+                    ),
+                    Err(FfiError::UnsupportedFormat { .. })
+                ));
+                assert!(matches!(
+                    ffi_engine.test_archive_fd(3, "a.7z".into(), None, 0, Arc::clone(&cancel), None),
+                    Err(FfiError::UnsupportedFormat { .. })
+                ));
+                assert!(matches!(
+                    ffi_engine.probe_fd_with_vault(
+                        3,
+                        "a.7z".into(),
+                        vault,
+                        2,
+                        1_700_000_000,
+                        cancel,
+                    ),
+                    Err(FfiError::UnsupportedFormat { .. })
+                ));
+            }
+        }
+    }
 }
