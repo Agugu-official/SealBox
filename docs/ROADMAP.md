@@ -16,7 +16,7 @@
    - **包内预览与看图**：采用**裁剪版纯 Rust 图像解码**（JPG/PNG/WEBP/GIF/BMP，体积增量约 1 MB）+ 文本/代码/Hex 纯内存预览，保证桌面三端与 Android 行为完全一致；冷门格式按需安全临时提取交由系统默认程序打开。
    - **密码本解锁与同步**：主密码 + OS 原生凭据托管无感解锁（Windows Credential Manager / macOS Keychain / Linux Secret Service / Android Biometric Keystore）+ 自有同步目录 / WebDAV 端到端加密自动合并同步（零自建服务器）。
    - **安全防护**：坚持纯离线结构防护（Zip-Slip 路径防御、符号链接/硬链接逃逸拦截、Zip Bomb 膨胀比与字节配额拦截、RAII 安全临时文件清理），落盘查杀交由系统实时防护。
-   - **Windows 右键菜单**：保持 `platform/windows-shell/` 极轻 C++ `IExplorerCommand` DLL（`< 100 KB`），仅提供高频解压/压缩/打开动作（不做右键菜单内文件列表预览），依托 `< 250 ms` 极速冷启动主窗口浏览内容，确保绝不拖慢或拖垮 `explorer.exe`。
+   - **Windows 右键菜单（Win10+ 零签名优先，L2-A）**：保持 `platform/windows-shell/` 极轻 C++ COM DLL（`sealbox_shell.dll`，`< 100 KB`，不加载 Rust/Slint，不做菜单内文件列表预览），首发采用**纯 `HKCU` 经典 `IContextMenu`**（对齐 7-Zip 动态文案与无限制多选、零签名/免管理员门槛、源码预留 `IExplorerCommand` 接口供未来签名/Store 渠道无痛扩展），依托 `< 250 ms` 极速冷启动轻量任务浮窗与主窗口处理业务，绝不拖慢或拖垮 `explorer.exe`。
 
 ---
 
@@ -70,7 +70,18 @@
 ---
 
 ### 阶段 4：桌面系统深度集成与分发（`platform/`）
-- [ ] **Windows（`platform/windows-shell/`）**：独立轻量 C++ `IExplorerCommand` DLL（`< 100 KB`），支持 Windows 11 原生现代右键菜单与 Windows 10 经典菜单（智能解压、解压到当前目录、解压到同名目录、按预设压缩、打开）；文件关联与便携版 ZIP / MSIX / 安装包。
+- [ ] **Windows 前置准备（`crates/sealbox-desktop` & 构建资产）**：
+  - **右键动作协议与轻量任务浮窗**：扩展 `sealbox-desktop.exe` CLI 参数协议（支持 `--` 分隔符与 `--list-file <rsp>` 多选清单，修复 `-` 开头文件名过滤缺陷；支持 `--smart-extract` / `--extract-here` / `--extract-to-folder` / `--extract-dialog` / `--compress-dialog` / `--quick-compress-7z` / `--quick-compress-zip` / `--test`），右键触发时仅弹紧凑进度条，遇加密包（协调后台密码本异步解锁）或覆盖冲突再升格弹窗，完成后静默退出、不拉起重型主工作台。
+  - **引擎旁置、Win32 资产与便携/Debug 隔离**：保证 `sealbox-desktop.exe` 任意 `cwd` 下均可可靠定位旁置 `7z.dll`；在 `build.rs` 嵌入 `.ico` 应用图标与 `VERSIONINFO` 资源；支持 `portable.flag` 便携标记及 Debug 构建独立配置/密码本目录，避免污染日常 `%APPDATA%\SealBox`。
+- [ ] **Windows 右键菜单与文件关联（`platform/windows-shell/`，L2-A 零签名优先）**：
+  - **7-Zip 风格简洁动态菜单**：独立 `< 100 KB` 原生 C++ COM DLL（`sealbox_shell.dll`，纯 `HKCU` 注册、免管理员、零签名门槛，预留 `IExplorerCommand` 抽离边界供未来签名/Store 渠道按需升级）。
+    - 选中归档：`用 SealBox 打开`、`智能解压（推荐）`、`解压到当前文件夹`、`解压到 "<归档名>\"`、`解压到...`、`校验完整性`。
+    - 选中普通文件/文件夹/多选：`添加到压缩包...`、`压缩为 "<名称>.7z"`、`压缩为 "<名称>.zip"`（可选哈希校验入口）。
+  - **Debug / Release / 便携版零冲突防串味规范**：
+    - 注册时统一把薄 DLL 复制到独立版本化 staging 目录（如 `%LOCALAPPDATA%\SealBox\shell\v1\sealbox_shell.dll`，严禁直指 `build/` 或 `target/` 产物防 `explorer.exe` 锁文件），以**单一固定 CLSID** 写入 `HKCU\Software\Classes\CLSID`（绝不混写 `HKLM`）。
+    - DLL 与目标 exe 解耦，触发时仅读取唯一指针 `HKCU\Software\SealBox\Shell`（`TargetExe` / `BuildFlavor` / `MenuStyle`）；切换 Debug / Release / 便携版仅原子覆写该指针，**永不产生重复菜单、无需重启 `explorer.exe`**。
+    - 严禁启动自动注册；Debug 构建默认禁止覆盖 `release`/`installed` 指针（须显式强制开关）且菜单根标题自动带 `SealBox [DEV]` 标识；桌面端设置与 CLI 提供 `status` 指向自检与一键彻底反注册（`TargetExe` 失效时给友好清理提示）。
+  - **现代文件关联、CI 与分发矩阵**：按 Win10/11 `UserChoice` 合规方式注册 `HKCU\Software\Classes\SealBox.Archive.<ext>`（`ProgID` + `OpenWithProgids` + `RegisteredApplications`）；补齐 Windows `sealbox-desktop` 与 `platform/windows-shell` 的 CI 编译校验；提供统一便携 ZIP 组装脚本并明确 `full`/`foss` × 便携/安装包分发矩阵。
 - [ ] **macOS（`platform/macos/`）**：Finder 右键快捷操作、Dock 拖放、Keychain 托管、Universal `.dmg`（arm64 + x64）签名公证与 Homebrew Cask。
 - [ ] **Linux（`platform/linux/`）**：Dolphin / Nautilus / Thunar 右键动作、Secret Service 托管、AppImage + Flatpak 分发。
 
