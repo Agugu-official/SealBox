@@ -9,6 +9,10 @@ description = "UniFFI bridge exposing sealbox-core to native Kotlin (Android) an
 [lib]
 crate-type = ["cdylib", "staticlib", "rlib"]
 
+[features]
+default = []
+foss = ["sealbox-core/foss"]
+
 [dependencies]
 sealbox-core = { workspace = true }
 uniffi = { workspace = true }
