@@ -299,6 +299,14 @@ int posix_ftruncate_retry(int fd, off_t len) noexcept {
     return rc;
 }
 
+int posix_fchmod_retry(int fd, mode_t mode) noexcept {
+    int rc = 0;
+    do {
+        rc = ::fchmod(fd, mode);
+    } while (rc < 0 && errno == EINTR);
+    return rc;
+}
+
 bool to_off_t_u64(uint64_t val, off_t& out) noexcept {
     constexpr uint64_t kMaxOff = static_cast<uint64_t>((std::numeric_limits<off_t>::max)());
     if (val > kMaxOff) {
@@ -1700,7 +1708,7 @@ public:
           origin_security_tag_(std::move(origin_security_tag)),
           security_tag_written_(security_tag_written),
           acct_(std::move(acct)) {}
-    ~FileOutStream() {
+    void Close() noexcept {
         if (handle_ != INVALID_HANDLE_VALUE) {
             ::CloseHandle(handle_);
             handle_ = INVALID_HANDLE_VALUE;
@@ -1709,7 +1717,12 @@ public:
         // extraction result (kOK, kCRCError, kDataError, or mid-stream E_ABORT).
         if (!origin_security_tag_.empty() && !final_file_path_.empty() && !security_tag_written_) {
             (void)write_win32_motw_tag(final_file_path_, origin_security_tag_);
+            security_tag_written_ = true;
         }
+    }
+
+    ~FileOutStream() {
+        Close();
     }
 
     const std::wstring& final_file_path() const noexcept { return final_file_path_; }
@@ -1869,6 +1882,8 @@ public:
         uint32_t conflict_policy,
         bool entry_has_mtime,
         int64_t entry_mtime_unix_secs,
+        bool /*entry_has_posix_mode*/,
+        uint32_t /*entry_posix_mode*/,
         const std::string& origin_security_tag,
         std::shared_ptr<ExtractWriteAccounting> acct,
         ComPtr<FileOutStream>& out_stream
@@ -2136,21 +2151,59 @@ public:
         int fd,
         std::shared_ptr<ExtractWriteAccounting> acct = {},
         std::string origin_security_tag = {},
-        bool security_tag_written = false
+        bool security_tag_written = false,
+        bool has_posix_mode = false,
+        uint32_t posix_mode = 0
     )
         : fd_(fd),
 #ifdef __APPLE__
           origin_security_tag_(std::move(origin_security_tag)),
           security_tag_written_(security_tag_written),
 #endif
+          has_posix_mode_(has_posix_mode),
+          posix_mode_(posix_mode),
           acct_(std::move(acct)) {
 #ifndef __APPLE__
         (void)origin_security_tag;
         (void)security_tag_written;
 #endif
     }
-    ~FileOutStream() {
+
+    void commit_posix_mode() noexcept {
+        posix_mode_committed_ = true;
+    }
+
+    void Close() noexcept {
         if (fd_ >= 0) {
+            if (has_posix_mode_ && posix_mode_committed_) {
+                const uint32_t sanitized_perm = posix_mode_ & 0777u;
+                if ((sanitized_perm & 0111u) != 0u) {
+                    struct stat st{};
+                    if (::fstat(fd_, &st) == 0 && S_ISREG(st.st_mode)) {
+                        // Preserve umask-filtered rw/r bits while stripping special bits
+                        // (S_ISUID/S_ISGID/S_ISVTX) and world-write (S_IWOTH), ensuring
+                        // owner read/write remain sane, and grant +x only where read is
+                        // granted by the process umask. Apply via handle-level fchmod
+                        // before closing fd_ to eliminate path-based TOCTOU symlink races.
+                        const uint32_t cur_mode = static_cast<uint32_t>(st.st_mode);
+                        const uint32_t base_mode = (cur_mode & 0664u) | 0600u;
+                        uint32_t exec_bits = 0u;
+                        if ((sanitized_perm & 0100u) != 0u) {
+                            exec_bits |= 0100u;
+                        }
+                        if ((sanitized_perm & 0010u) != 0u && (base_mode & 0040u) != 0u) {
+                            exec_bits |= 0010u;
+                        }
+                        if ((sanitized_perm & 0001u) != 0u && (base_mode & 0004u) != 0u) {
+                            exec_bits |= 0001u;
+                        }
+                        if (exec_bits != 0u) {
+                            const mode_t new_mode = static_cast<mode_t>((base_mode | exec_bits) & 0775u);
+                            (void)posix_fchmod_retry(fd_, new_mode);
+                        }
+                    }
+                }
+            }
 #ifdef __APPLE__
             if (!security_tag_written_ && !origin_security_tag_.empty()) {
                 (void)::fsetxattr(
@@ -2161,11 +2214,16 @@ public:
                     0,
                     0
                 );
+                security_tag_written_ = true;
             }
 #endif
             ::close(fd_);
             fd_ = -1;
         }
+    }
+
+    ~FileOutStream() {
+        Close();
     }
 
     void apply_mtime(const FILETIME& ft) noexcept {
@@ -2278,6 +2336,8 @@ public:
         uint32_t conflict_policy,
         bool entry_has_mtime,
         int64_t entry_mtime_unix_secs,
+        bool entry_has_posix_mode,
+        uint32_t entry_posix_mode,
         const std::string& origin_security_tag,
         std::shared_ptr<ExtractWriteAccounting> acct,
         ComPtr<FileOutStream>& out_stream
@@ -2498,7 +2558,9 @@ public:
                 fd,
                 std::move(acct),
                 origin_security_tag,
-                quarantine_written
+                quarantine_written,
+                entry_has_posix_mode,
+                entry_posix_mode
             ));
             return SafePathResult::Ok;
         } catch (...) {
@@ -2663,6 +2725,9 @@ private:
     std::string origin_security_tag_;
     bool security_tag_written_ = false;
 #endif
+    bool has_posix_mode_ = false;
+    uint32_t posix_mode_ = 0;
+    bool posix_mode_committed_ = false;
 #endif
     std::shared_ptr<ExtractWriteAccounting> acct_;
     uint64_t current_pos_ = 0;
@@ -3789,27 +3854,48 @@ public:
                     return S_OK;
                 }
             }
+            bool entry_has_posix_mode = false;
+            uint32_t entry_posix_mode = 0;
             {
                 bool is_posix_symlink = false;
                 bool is_win32_reparse = false;
+                bool posix_prop_present = false;
                 {
                     PropVariantGuard posix_p;
-                    if (archive_->GetProperty(index, kpid::kPosixAttrib, &posix_p.prop) == S_OK) {
+                    if (archive_->GetProperty(index, kpid::kPosixAttrib, &posix_p.prop) == S_OK
+                        && (posix_p.prop.vt == VT_UI4 || posix_p.prop.vt == VT_I4
+                            || posix_p.prop.vt == VT_UI8 || posix_p.prop.vt == VT_I8)) {
+                        posix_prop_present = true;
                         const uint32_t mode = static_cast<uint32_t>(prop_to_u64(posix_p.prop, 0));
-                        if ((mode & 0xF000u) == 0xA000u) {
+                        const uint32_t file_type = mode & 0xF000u;
+                        if (file_type == 0xA000u) {
                             is_posix_symlink = true;
+                        } else if (!is_dir && mode != 0u && (file_type == 0u || file_type == 0x8000u)) {
+                            entry_has_posix_mode = true;
+                            entry_posix_mode = mode;
                         }
                     }
                 }
                 {
                     PropVariantGuard attr_p;
-                    if (archive_->GetProperty(index, kpid::kAttrib, &attr_p.prop) == S_OK) {
+                    if (archive_->GetProperty(index, kpid::kAttrib, &attr_p.prop) == S_OK
+                        && (attr_p.prop.vt == VT_UI4 || attr_p.prop.vt == VT_I4
+                            || attr_p.prop.vt == VT_UI8 || attr_p.prop.vt == VT_I8)) {
                         const uint32_t attrib = static_cast<uint32_t>(prop_to_u64(attr_p.prop, 0));
-                        if (((attrib & 0x80000000u) != 0) && (((attrib >> 16) & 0xF000u) == 0xA000u)) {
+                        const uint32_t hi = (attrib >> 16) & 0xFFFFu;
+                        if (((attrib & 0x80000000u) != 0u) && ((hi & 0xF000u) == 0xA000u)) {
                             is_posix_symlink = true;
                         }
-                        if ((attrib & 0x0400u) != 0) {
+                        if ((attrib & 0x0400u) != 0u) {
                             is_win32_reparse = true;
+                        }
+                        // Fallback for formats (e.g. Unix-created 7z/RAR4 or ZIP with non-Unix HostOS)
+                        // that leave kpidPosixAttrib empty and encode POSIX S_IFREG mode in upper 16 bits
+                        // of kpidAttrib.
+                        if (!posix_prop_present && !is_dir && !is_posix_symlink && !is_win32_reparse
+                            && ((hi & 0xF000u) == 0x8000u)) {
+                            entry_has_posix_mode = true;
+                            entry_posix_mode = hi;
                         }
                     }
                 }
@@ -3891,6 +3977,8 @@ public:
                 conflict_policy_,
                 entry_has_mtime,
                 entry_mtime_unix_secs,
+                entry_has_posix_mode,
+                entry_posix_mode,
                 origin_security_tag_,
                 acct_,
                 current_out_
@@ -3941,15 +4029,23 @@ public:
                 }
                 return S_OK;
             }
-            // Restore archive mtime on the open handle/fd before closing so subsequent
-            // `SB_CONFLICT_OVERWRITE_OLDER` checks observe accurate timestamps without TOCTOU.
-            if (current_out_ && opRes == op_result::kOK && current_entry_has_mtime_) {
-                current_out_->apply_mtime(current_entry_mtime_ft_);
+            // Restore archive mtime and (on POSIX) sanitized executable bits on the open
+            // handle/fd before closing when extraction succeeded, avoiding path-based TOCTOU.
+            if (current_out_) {
+                if (opRes == op_result::kOK) {
+                    if (current_entry_has_mtime_) {
+                        current_out_->apply_mtime(current_entry_mtime_ft_);
+                    }
+#ifndef _WIN32
+                    current_out_->commit_posix_mode();
+#endif
+                }
+                current_out_->Close();
             }
             current_entry_has_mtime_ = false;
             current_entry_mtime_ft_ = FILETIME{};
-            // `FileOutStream` propagates MotW / macOS quarantine unconditionally upon creation
-            // and destructor teardown regardless of `opRes` (even on `kCRCError` or mid-stream abort).
+            // `FileOutStream::Close()` / destructor propagates MotW / macOS quarantine
+            // unconditionally regardless of `opRes` (even on `kCRCError` or mid-stream abort).
             current_out_.reset();
             if (opRes != op_result::kOK) {
                 int32_t expected = op_result::kOK;
