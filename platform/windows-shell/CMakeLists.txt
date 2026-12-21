@@ -8,6 +8,8 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 if (MSVC)
     # Compile with /MT so libvcruntime + libcpmt are statically linked (zero MSVCP140/VCRUNTIME140 deps).
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    # Avoid pulling MSVC STL's ~14 KB AVX/SSE vector_algorithms lookup tables into <100 KB COM shell DLLs.
+    add_compile_definitions(_USE_STD_VECTOR_ALGORITHMS=0)
 endif()
 
 enable_testing()
