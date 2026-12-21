@@ -23,7 +23,7 @@
 - **C ABI 与原生引擎红线**：改动 `sealbox_7z.h` 必须同步锁步 `engine/sealbox-engine-7z/src/sealbox_7z.cpp` 与 `crates/sealbox-7z-sys/src/lib.rs`；**严禁 C++ 异常跨 FFI 边界**（一律转为 `SbStatus`）；`crates/sealbox-7z-sys/build.rs` 必须保持 CMake `Release` profile 以对齐 Rust 的 MSVC `/MD` CRT；热路径严禁 `std::iostream` 或整包读入内存（桌面走 Win32 `HANDLE`/POSIX 流，Android 走 `sb_archive_open_fd`）。
 - **状态与安全红线**：重状态（如 `VirtualTree`）留驻 `sealbox-core`，UI 仅分页展示；所有解压落盘路径必须经 `security::sanitize_archive_path` 防 Zip-Slip；密码一律封装在 `SecretPassword`（`ZeroizeOnDrop`），**严禁将 `expose()` 写入日志、错误字符串、panic 或普通持久化 `String`**。
 - **体积、依赖与合规边界**：坚守纯原生轻量化，严禁引入重运行时或 OpenSSL 膨胀；涉及 UnRAR/RAR5 的代码必须隔离在 `SEALBOX_ENABLE_UNRAR` 边界内，不得破坏 `full`/`foss` 分轨。
-- **检索隔离与未启动占位**：全仓排查引用与符号优先用 `git grep`（避免误扫 `vendor/7zip/`、`build/`、`target/` 等未追踪大目录，不用会穿透忽略目录的 `rg -uu`）；`platform/{windows-shell,macos,linux}/`（Stage 4）与 `android/`（Stage 5）当前仅为架构占位（无源码与 CI），勿当作已初始化工程探索，也勿将平台专属代码塞入 `crates/`。
+- **检索隔离与平台边界**：全仓排查引用与符号优先用 `git grep`（避免误扫 `vendor/7zip/`、`build/`、`target/` 等未追踪大目录，不用会穿透忽略目录的 `rg -uu`）；平台专属集成与原生壳层归属 `platform/{windows-shell,macos,linux}/`（Stage 4）与 `android/`（Stage 5），勿将平台专属壳层代码塞入 `crates/`。
 - **高爆炸半径先确认（Ask First）与临时态隔离**：移动/重命名/删除顶层目录（`build.rs`、`sevenzip_e2e.rs`、`build-7z.ps1` 与 CI 存在相对路径耦合），或修改 `Cargo.toml` 依赖/Profile、`**/build.rs`、`CMakeLists.txt`、`scripts/*`、`.github/workflows/*`、`.gitignore` 前，先说明影响范围与验证方案；不可逆写入、构建与发版操作遵循先预检/幂等、结果不明先回读对账、禁留半成品；单次任务进度、临时授权与待验证推断不写入 `AGENTS.md` / `SKILL.md` / `docs/`。
 
 ## 验证与交付
