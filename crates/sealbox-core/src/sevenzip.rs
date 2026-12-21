@@ -1342,22 +1342,40 @@ where
     candidates
 }
 
+/// Workspace-relative native library directory for the current build flavor.
+///
+/// `foss` builds MUST only ever probe the `*-foss` directory produced by
+/// `scripts/build-7z.{ps1,sh} --foss`, so a full (UnRAR-enabled) library can never be
+/// auto-loaded into a FOSS binary during development.
 fn workspace_native_subdir() -> Option<&'static str> {
-    if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-        Some("build/native/win-x64")
-    } else if cfg!(all(target_os = "windows", target_arch = "aarch64")) {
-        Some("build/native/win-arm64")
-    } else if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-        Some("build/native/linux-x64")
-    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
-        Some("build/native/linux-arm64")
-    } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-        Some("build/native/macos-arm64")
-    } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-        Some("build/native/macos-x64")
-    } else {
-        None
-    }
+    workspace_native_subdir_for(
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        cfg!(feature = "foss"),
+    )
+}
+
+fn workspace_native_subdir_for(
+    target_os: &str,
+    target_arch: &str,
+    foss: bool,
+) -> Option<&'static str> {
+    let subdir = match (target_os, target_arch, foss) {
+        ("windows", "x86_64", false) => "build/native/win-x64",
+        ("windows", "x86_64", true) => "build/native/win-x64-foss",
+        ("windows", "aarch64", false) => "build/native/win-arm64",
+        ("windows", "aarch64", true) => "build/native/win-arm64-foss",
+        ("linux", "x86_64", false) => "build/native/linux-x64",
+        ("linux", "x86_64", true) => "build/native/linux-x64-foss",
+        ("linux", "aarch64", false) => "build/native/linux-arm64",
+        ("linux", "aarch64", true) => "build/native/linux-arm64-foss",
+        ("macos", "aarch64", false) => "build/native/macos-arm64",
+        ("macos", "aarch64", true) => "build/native/macos-arm64-foss",
+        ("macos", "x86_64", false) => "build/native/macos-x64",
+        ("macos", "x86_64", true) => "build/native/macos-x64-foss",
+        _ => return None,
+    };
+    Some(subdir)
 }
 
 fn map_conflict_policy(policy: ConflictPolicy) -> u32 {
@@ -1894,5 +1912,59 @@ mod tests {
             candidates_dup_env.iter().filter(|p| *p == &exe_dll).count(),
             1
         );
+    }
+
+    #[test]
+    fn workspace_native_subdir_for_maps_full_and_foss_flavors() {
+        let cases: &[(&str, &str, &str)] = &[
+            ("windows", "x86_64", "build/native/win-x64"),
+            ("windows", "aarch64", "build/native/win-arm64"),
+            ("linux", "x86_64", "build/native/linux-x64"),
+            ("linux", "aarch64", "build/native/linux-arm64"),
+            ("macos", "aarch64", "build/native/macos-arm64"),
+            ("macos", "x86_64", "build/native/macos-x64"),
+        ];
+        for &(os, arch, full) in cases {
+            assert_eq!(
+                workspace_native_subdir_for(os, arch, false),
+                Some(full),
+                "full flavor mismatch for ({os}, {arch})"
+            );
+            let expected_foss = format!("{full}-foss");
+            assert_eq!(
+                workspace_native_subdir_for(os, arch, true),
+                Some(expected_foss.as_str()),
+                "foss flavor mismatch for ({os}, {arch})"
+            );
+        }
+        assert_eq!(workspace_native_subdir_for("freebsd", "x86_64", false), None);
+        assert_eq!(workspace_native_subdir_for("windows", "x86", true), None);
+    }
+
+    #[test]
+    fn workspace_native_subdir_tracks_compiled_flavor() {
+        let Some(subdir) = workspace_native_subdir() else {
+            return;
+        };
+        assert!(subdir.starts_with("build/native/"));
+        if cfg!(feature = "foss") {
+            assert!(
+                subdir.ends_with("-foss"),
+                "foss build must only probe the -foss native dir, got {subdir}"
+            );
+        } else {
+            assert!(
+                !subdir.ends_with("-foss"),
+                "full build must probe the full native dir, got {subdir}"
+            );
+        }
+        if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+            let expected = if cfg!(feature = "foss") {
+                "build/native/win-x64-foss"
+            } else {
+                "build/native/win-x64"
+            };
+            assert_eq!(subdir, expected);
+        }
     }
 }

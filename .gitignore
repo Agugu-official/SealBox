@@ -1,10 +1,8 @@
 # Rust / Cargo
-/target/
 **/target/
 **/*.rs.bk
 
 # C++ / CMake / Native build outputs
-/build/
 **/build/
 /out/
 /dist/
@@ -26,10 +24,10 @@ cmake-build-*/
 
 # Android / Gradle
 /android/.gradle/
-/android/build/
-/android/**/build/
 /android/local.properties
 /android/.idea/
+# Generated Kotlin UniFFI bindings (android/scripts/build-android-native.ps1)
+/android/app/src/main/java/uniffi/
 *.apk
 *.aab
 *.ap_

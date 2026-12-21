@@ -49,6 +49,17 @@ if (-not (Test-Path -LiteralPath $sevenZipDllPath)) {
     throw "Missing native 7z.dll at '$sevenZipDllPath'. Build it first with: $sevenZipBuildHint"
 }
 
+# 1b. Verify mandatory license/compliance documents (mirrors release.yml Linux/macOS tarballs)
+$complianceDocs = @(
+    @{ Name = "LICENSE";                Path = (Join-Path $repoRoot "LICENSE") },
+    @{ Name = "THIRD_PARTY_NOTICES.md"; Path = (Join-Path $repoRoot "THIRD_PARTY_NOTICES.md") }
+)
+foreach ($doc in $complianceDocs) {
+    if (-not (Test-Path -LiteralPath $doc.Path -PathType Leaf)) {
+        throw "Missing mandatory compliance document '$($doc.Name)' at '$($doc.Path)'. Portable packages must ship LICENSE and THIRD_PARTY_NOTICES.md."
+    }
+}
+
 # 2. Build binaries unless -SkipBuild is specified
 if (-not $SkipBuild) {
     $prevUnrar = $env:SEALBOX_ENABLE_UNRAR
@@ -159,6 +170,10 @@ foreach ($bin in $requiredBinaries) {
     Copy-Item -LiteralPath $bin.Path -Destination (Join-Path $stageDir $bin.Name) -Force
 }
 
+foreach ($doc in $complianceDocs) {
+    Copy-Item -LiteralPath $doc.Path -Destination (Join-Path $stageDir $doc.Name) -Force
+}
+
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 # Empty portable.flag marker enables isolated ./data/ config & vault next to the executable
@@ -236,7 +251,12 @@ $readmeLines = @(
     "Clean Uninstall",
     "---------------",
     "1. Run Unregister-ContextMenu.cmd (if you previously registered shell menus).",
-    "2. Delete this entire portable folder. No system files or registry keys remain."
+    "2. Delete this entire portable folder. No system files or registry keys remain.",
+    "",
+    "License",
+    "-------",
+    "- SealBox is licensed under GPL-3.0-or-later (see LICENSE).",
+    "- Third-party component notices are listed in THIRD_PARTY_NOTICES.md."
 )
 $readmePath = Join-Path $stageDir "README-Portable.txt"
 [System.IO.File]::WriteAllText($readmePath, ($readmeLines -join "`r`n") + "`r`n", $utf8NoBom)

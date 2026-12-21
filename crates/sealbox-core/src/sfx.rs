@@ -93,10 +93,18 @@ pub struct SfxBuildReport {
 ///    immediately without silently falling back to ambient locations.
 /// 2. `SEALBOX_SFX_DIR` environment variable directory (`<dir>/<stub_filename>`)
 /// 3. Current executable directory (`<exe_dir>/<stub_filename>`)
-/// 4. `<cwd>/build/native/<os>-<arch>/<stub_filename>` (host OS/arch first — e.g. `linux-x64`,
-///    `linux-arm64`, `macos-arm64`, `macos-x64`, `win-x64`, `win-arm64` — followed by cross-build
-///    Windows stub directories `win-x64` / `win-arm64` on Unix hosts)
-/// 5. `<cwd>/<stub_filename>`
+/// 4. `<workspace>/build/native/<subdir>/<stub_filename>` for up to 4 non-root ancestors of
+///    `exe_dir` containing `Cargo.toml` (mirrors the native 7-Zip library discovery in
+///    `sevenzip.rs`, so `target/{debug,release}/sealbox-desktop.exe` launched from Explorer
+///    still finds workspace-built stubs)
+/// 5. `<cwd>/build/native/<subdir>/<stub_filename>`
+/// 6. `<cwd>/<stub_filename>`
+///
+/// `<subdir>` walks host OS/arch first — e.g. `linux-x64`, `linux-arm64`, `macos-arm64`,
+/// `macos-x64`, `win-x64`, `win-arm64` — followed by cross-build Windows stub directories
+/// `win-x64` / `win-arm64` on Unix hosts. `foss` builds prefer each `<subdir>-foss` directory
+/// (produced by `scripts/build-7z.{ps1,sh} --foss`) ahead of its full counterpart; SFX stubs
+/// only carry 7z decoders (no UnRAR code), so the full-directory fallback stays license-clean.
 pub fn find_sfx_stub(flavor: SfxFlavor, explicit_path: Option<&Path>) -> Result<PathBuf> {
     if let Some(explicit) = explicit_path {
         return resolve_explicit_stub(flavor, explicit);
@@ -148,7 +156,23 @@ fn resolve_explicit_stub(flavor: SfxFlavor, explicit: &Path) -> Result<PathBuf> 
     )))
 }
 
-fn native_stub_subdirs_for(target_os: &str, target_arch: &str) -> &'static [&'static str] {
+/// Upper bound on `exe_dir` ancestors probed for a `Cargo.toml` workspace root (matches the
+/// native library discovery depth in `sevenzip.rs`, covering `target/<triple>/release/deps`).
+const EXE_ANCESTOR_WORKSPACE_DEPTH: usize = 4;
+
+fn native_stub_subdirs_for(target_os: &str, target_arch: &str, foss: bool) -> Vec<String> {
+    let base = native_stub_base_subdirs_for(target_os, target_arch);
+    let mut subdirs = Vec::with_capacity(base.len() * if foss { 2 } else { 1 });
+    for subdir in base {
+        if foss {
+            subdirs.push(format!("{subdir}-foss"));
+        }
+        subdirs.push((*subdir).to_string());
+    }
+    subdirs
+}
+
+fn native_stub_base_subdirs_for(target_os: &str, target_arch: &str) -> &'static [&'static str] {
     match (target_os, target_arch) {
         ("windows", "aarch64") => &["win-arm64", "win-x64"],
         ("windows", _) => &["win-x64", "win-arm64"],
@@ -175,9 +199,15 @@ fn find_sfx_stub_with_context(
         cwd,
         std::env::consts::OS,
         std::env::consts::ARCH,
+        cfg!(feature = "foss"),
     )
 }
 
+fn is_cargo_workspace_root(dir: &Path) -> bool {
+    dir.parent().is_some() && dir.join("Cargo.toml").is_file()
+}
+
+#[allow(clippy::too_many_arguments)]
 fn find_sfx_stub_with_target(
     flavor: SfxFlavor,
     explicit_path: Option<&Path>,
@@ -186,28 +216,45 @@ fn find_sfx_stub_with_target(
     cwd: Option<&Path>,
     target_os: &str,
     target_arch: &str,
+    foss: bool,
 ) -> Result<PathBuf> {
     if let Some(explicit) = explicit_path {
         return resolve_explicit_stub(flavor, explicit);
     }
 
     let stub_name = flavor.stub_filename();
-    let mut candidates: Vec<PathBuf> = Vec::with_capacity(7);
+    let subdirs = native_stub_subdirs_for(target_os, target_arch, foss);
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    let mut push_unique = |path: PathBuf| {
+        if !candidates.contains(&path) {
+            candidates.push(path);
+        }
+    };
 
     if let Some(dir) = env_sfx_dir.filter(|d| !d.as_os_str().is_empty()) {
-        candidates.push(dir.join(stub_name));
+        push_unique(dir.join(stub_name));
     }
 
-    if let Some(dir) = exe_dir {
-        candidates.push(dir.join(stub_name));
-    }
+    if let Some(dir) = exe_dir.filter(|d| !d.as_os_str().is_empty()) {
+        push_unique(dir.join(stub_name));
 
-    if let Some(cwd_dir) = cwd {
-        let native_root = cwd_dir.join("build").join("native");
-        for subdir in native_stub_subdirs_for(target_os, target_arch) {
-            candidates.push(native_root.join(subdir).join(stub_name));
+        for ancestor in dir.ancestors().skip(1).take(EXE_ANCESTOR_WORKSPACE_DEPTH) {
+            if !is_cargo_workspace_root(ancestor) {
+                continue;
+            }
+            let native_root = ancestor.join("build").join("native");
+            for subdir in &subdirs {
+                push_unique(native_root.join(subdir).join(stub_name));
+            }
         }
-        candidates.push(cwd_dir.join(stub_name));
+    }
+
+    if let Some(cwd_dir) = cwd.filter(|d| !d.as_os_str().is_empty()) {
+        let native_root = cwd_dir.join("build").join("native");
+        for subdir in &subdirs {
+            push_unique(native_root.join(subdir).join(stub_name));
+        }
+        push_unique(cwd_dir.join(stub_name));
     }
 
     for candidate in &candidates {
@@ -883,11 +930,14 @@ mod tests {
         let env_stub = env_dir.join(stub_name);
         let exe_stub = exe_dir.join(stub_name);
         let native_root = cwd_dir.join("build").join("native");
-        let host_native_stubs: Vec<PathBuf> =
-            native_stub_subdirs_for(std::env::consts::OS, std::env::consts::ARCH)
-                .iter()
-                .map(|subdir| native_root.join(subdir).join(stub_name))
-                .collect();
+        let host_native_stubs: Vec<PathBuf> = native_stub_subdirs_for(
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            cfg!(feature = "foss"),
+        )
+        .iter()
+        .map(|subdir| native_root.join(subdir).join(stub_name))
+        .collect();
         let cwd_stub = cwd_dir.join(stub_name);
 
         for path in [
@@ -1059,6 +1109,7 @@ mod tests {
                     Some(&cwd_dir),
                     os,
                     arch,
+                    false,
                 )
                 .unwrap();
                 assert_eq!(
@@ -1070,11 +1121,162 @@ mod tests {
 
             // Once all target subdirs are removed, search falls back to <cwd>/<stub>
             // (and never picks up an unrelated OS's native subdir, e.g. linux-x64 on windows).
-            let found =
-                find_sfx_stub_with_target(flavor, None, None, None, Some(&cwd_dir), os, arch)
-                    .unwrap();
+            let found = find_sfx_stub_with_target(
+                flavor,
+                None,
+                None,
+                None,
+                Some(&cwd_dir),
+                os,
+                arch,
+                false,
+            )
+            .unwrap();
             assert_eq!(found, cwd_stub, "expected cwd fallback for ({os}, {arch})");
         }
+    }
+
+    #[test]
+    fn native_stub_subdirs_prefer_foss_variants_only_for_foss_builds() {
+        assert_eq!(
+            native_stub_subdirs_for("windows", "x86_64", false),
+            vec!["win-x64", "win-arm64"]
+        );
+        assert_eq!(
+            native_stub_subdirs_for("windows", "x86_64", true),
+            vec!["win-x64-foss", "win-x64", "win-arm64-foss", "win-arm64"]
+        );
+        assert_eq!(
+            native_stub_subdirs_for("linux", "aarch64", true),
+            vec![
+                "linux-arm64-foss",
+                "linux-arm64",
+                "linux-x64-foss",
+                "linux-x64",
+                "win-x64-foss",
+                "win-x64",
+                "win-arm64-foss",
+                "win-arm64",
+            ]
+        );
+        assert_eq!(
+            native_stub_subdirs_for("macos", "x86_64", true)[0],
+            "macos-x64-foss"
+        );
+    }
+
+    #[test]
+    fn find_sfx_stub_foss_prefers_foss_subdir_then_falls_back_to_full() {
+        let flavor = SfxFlavor::Gui;
+        let stub_name = flavor.stub_filename();
+        let tmp = TestTempDir::new("foss_pref");
+        let cwd_dir = tmp.path().join("workspace");
+        let native_root = cwd_dir.join("build").join("native");
+        let full_stub = native_root.join("win-x64").join(stub_name);
+        let foss_stub = native_root.join("win-x64-foss").join(stub_name);
+        write_synthetic_pe_stub(&full_stub, 64);
+        write_synthetic_pe_stub(&foss_stub, 64);
+
+        let find = |foss: bool| {
+            find_sfx_stub_with_target(
+                flavor,
+                None,
+                None,
+                None,
+                Some(&cwd_dir),
+                "windows",
+                "x86_64",
+                foss,
+            )
+        };
+
+        assert_eq!(find(true).unwrap(), foss_stub);
+        assert_eq!(
+            find(false).unwrap(),
+            full_stub,
+            "full builds must keep using the full native dir"
+        );
+
+        fs::remove_file(&full_stub).unwrap();
+        assert!(
+            matches!(find(false), Err(SealBoxError::NotFound(_))),
+            "full builds must not probe -foss dirs"
+        );
+
+        fs::remove_file(&foss_stub).unwrap();
+        write_synthetic_pe_stub(&full_stub, 64);
+        assert_eq!(find(true).unwrap(), full_stub);
+    }
+
+    #[test]
+    fn find_sfx_stub_walks_exe_ancestors_to_cargo_workspace_root() {
+        let flavor = SfxFlavor::Console;
+        let stub_name = flavor.stub_filename();
+        let tmp = TestTempDir::new("ancestor_walk");
+        let repo = tmp.path().join("repo");
+        fs::create_dir_all(&repo).unwrap();
+        fs::write(repo.join("Cargo.toml"), "[workspace]\n").unwrap();
+        let unrelated_cwd = tmp.path().join("downloads");
+        fs::create_dir_all(&unrelated_cwd).unwrap();
+
+        let native_root = repo.join("build").join("native");
+        let full_stub = native_root.join("win-x64").join(stub_name);
+        let foss_stub = native_root.join("win-x64-foss").join(stub_name);
+        write_synthetic_pe_stub(&full_stub, 64);
+        write_synthetic_pe_stub(&foss_stub, 64);
+
+        let find = |exe_dir: &Path, foss: bool| {
+            find_sfx_stub_with_target(
+                flavor,
+                None,
+                None,
+                Some(exe_dir),
+                Some(&unrelated_cwd),
+                "windows",
+                "x86_64",
+                foss,
+            )
+        };
+
+        for profile in ["debug", "release"] {
+            let exe_dir = repo.join("target").join(profile);
+            fs::create_dir_all(&exe_dir).unwrap();
+            assert_eq!(find(&exe_dir, false).unwrap(), full_stub, "{profile}");
+            assert_eq!(find(&exe_dir, true).unwrap(), foss_stub, "{profile}");
+        }
+
+        // Cargo `--target-dir target/foss` layout still reaches the repo root.
+        let foss_target_exe = repo.join("target").join("foss").join("debug");
+        assert_eq!(find(&foss_target_exe, true).unwrap(), foss_stub);
+
+        // Exactly 4 ancestors up reaches the repo (`target/<triple>/release/deps`).
+        let deep_exe = repo
+            .join("target")
+            .join("x86_64-pc-windows-msvc")
+            .join("release")
+            .join("deps");
+        assert_eq!(find(&deep_exe, false).unwrap(), full_stub);
+
+        // 5+ ancestors are never walked.
+        let too_deep_exe = deep_exe.join("nested");
+        assert!(matches!(
+            find(&too_deep_exe, false),
+            Err(SealBoxError::NotFound(_))
+        ));
+
+        // A stub next to the executable still wins over workspace build outputs.
+        let staged_exe_dir = repo.join("target").join("release");
+        let staged_stub = staged_exe_dir.join(stub_name);
+        write_synthetic_pe_stub(&staged_stub, 64);
+        assert_eq!(find(&staged_exe_dir, true).unwrap(), staged_stub);
+        fs::remove_file(&staged_stub).unwrap();
+
+        // Ancestors without Cargo.toml are not treated as workspace roots.
+        fs::remove_file(repo.join("Cargo.toml")).unwrap();
+        assert!(matches!(
+            find(&staged_exe_dir, false),
+            Err(SealBoxError::NotFound(_))
+        ));
     }
 
     #[test]

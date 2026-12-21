@@ -46,6 +46,8 @@ const FORBIDDEN_PREFIXES = [
   '.artifacts/',
   'target/',
   'build/',
+  'dist/',
+  'out/',
   'vendor/',
   'node_modules/',
 ];

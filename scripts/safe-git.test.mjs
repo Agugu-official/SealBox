@@ -59,6 +59,14 @@ test('normalizeRepoRelativePath rejects forbidden, traversal, and credential pat
   assert.throws(() => normalizeRepoRelativePath('C:/Windows/win.ini'), /相对路径/);
   assert.throws(() => normalizeRepoRelativePath('target/debug/sealbox.exe'), /私有\/缓存\/构建路径/);
   assert.throws(() => normalizeRepoRelativePath('build/native/win-x64/7z.dll'), /私有\/缓存\/构建路径/);
+  assert.throws(() => normalizeRepoRelativePath('dist/SealBox-win-x64-full-portable.zip'), /私有\/缓存\/构建路径/);
+  assert.throws(() => normalizeRepoRelativePath('dist\\SealBox-win-x64-foss-portable\\7z.dll'), /私有\/缓存\/构建路径/);
+  assert.throws(() => normalizeRepoRelativePath('out/debug/sealbox-desktop.exe'), /私有\/缓存\/构建路径/);
+  assert.throws(() => normalizeRepoRelativePath('out/release-foss/7z.dll'), /私有\/缓存\/构建路径/);
+  assert.throws(() => normalizeRepoRelativePath('out'), /私有\/缓存\/构建路径/);
+  assert.equal(normalizeRepoRelativePath('scripts/stage-app.ps1'), 'scripts/stage-app.ps1');
+  assert.equal(normalizeRepoRelativePath('docs/outline.md'), 'docs/outline.md');
+  assert.equal(normalizeRepoRelativePath('crates/sealbox-core/src/out/mod.rs'), 'crates/sealbox-core/src/out/mod.rs');
   assert.throws(() => normalizeRepoRelativePath('my.sbvault'), /私有凭据或密码库/);
   assert.throws(() => normalizeRepoRelativePath('.env.local'), /私有凭据或密码库/);
 });
