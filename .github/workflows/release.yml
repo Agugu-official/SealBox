@@ -1,0 +1,329 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Optional label for dry-run workflow_dispatch (does not publish a GitHub Release)'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-windows:
+    name: Windows x64 Portable (${{ matrix.flavor }})
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [full, foss]
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-win-x64-${{ matrix.flavor }}
+
+      - name: Build native 7z.dll (${{ matrix.flavor }})
+        shell: pwsh
+        run: |
+          if ("${{ matrix.flavor }}" -eq "foss") {
+            & scripts/build-7z.ps1 -Arch x64 -Foss
+          } else {
+            & scripts/build-7z.ps1 -Arch x64
+          }
+
+      - name: Build and package Windows x64 portable ZIP (${{ matrix.flavor }})
+        shell: pwsh
+        run: |
+          if ("${{ matrix.flavor }}" -eq "foss") {
+            & scripts/package-win-portable.ps1 -Foss -OutDir dist
+          } else {
+            & scripts/package-win-portable.ps1 -OutDir dist
+          }
+
+      - name: Upload Windows portable ZIP (${{ matrix.flavor }})
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-win-x64-${{ matrix.flavor }}
+          path: dist/SealBox-win-x64-${{ matrix.flavor }}-portable.zip
+          if-no-files-found: error
+
+  build-linux:
+    name: Linux x64 (${{ matrix.flavor }})
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [full, foss]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Linux desktop GUI/Slint and C++ build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            cmake \
+            pkg-config \
+            libfontconfig1-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libwayland-dev \
+            libx11-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libgl1-mesa-dev \
+            libegl1-mesa-dev \
+            libgtk-3-dev \
+            libseat-dev \
+            libinput-dev \
+            libgbm-dev \
+            libudev-dev
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-linux-x64-${{ matrix.flavor }}
+
+      - name: Build native 7z.so (${{ matrix.flavor }})
+        run: |
+          if [[ "${{ matrix.flavor }}" == "foss" ]]; then
+            bash scripts/build-7z.sh --arch x64 --foss
+          else
+            bash scripts/build-7z.sh --arch x64
+          fi
+
+      - name: Build sealbox CLI and sealbox-desktop (${{ matrix.flavor }})
+        run: |
+          if [[ "${{ matrix.flavor }}" == "foss" ]]; then
+            SEALBOX_ENABLE_UNRAR=OFF cargo build --release --target-dir target/foss \
+              -p sealbox-cli -p sealbox-desktop --features sealbox-core/foss
+          else
+            SEALBOX_ENABLE_UNRAR=ON cargo build --release \
+              -p sealbox-cli -p sealbox-desktop
+          fi
+
+      - name: Stage and package Linux x64 tarball (${{ matrix.flavor }})
+        run: |
+          set -euo pipefail
+          flavor="${{ matrix.flavor }}"
+          pkg_name="SealBox-linux-x64-${flavor}"
+          stage_dir="dist/${pkg_name}"
+          rm -rf "$stage_dir"
+          mkdir -p "$stage_dir"
+
+          if [[ "$flavor" == "foss" ]]; then
+            bin_dir="target/foss/release"
+            lib_path="build/native/linux-x64-foss/7z.so"
+          else
+            bin_dir="target/release"
+            lib_path="build/native/linux-x64/7z.so"
+          fi
+
+          install -m 755 "${bin_dir}/sealbox" "${stage_dir}/sealbox"
+          install -m 755 "${bin_dir}/sealbox-desktop" "${stage_dir}/sealbox-desktop"
+          install -m 755 "${lib_path}" "${stage_dir}/7z.so"
+          for doc in LICENSE THIRD_PARTY_NOTICES.md; do
+            if [[ -f "$doc" ]]; then
+              install -m 644 "$doc" "${stage_dir}/${doc}"
+            fi
+          done
+
+          tar -C dist -czf "dist/${pkg_name}.tar.gz" "${pkg_name}"
+          ls -lh "dist/${pkg_name}.tar.gz"
+          tar -tzf "dist/${pkg_name}.tar.gz"
+
+      - name: Upload Linux x64 tarball (${{ matrix.flavor }})
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-linux-x64-${{ matrix.flavor }}
+          path: dist/SealBox-linux-x64-${{ matrix.flavor }}.tar.gz
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS ${{ matrix.arch }} (${{ matrix.flavor }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            rust_target: aarch64-apple-darwin
+            cmake_arch: arm64
+            deploy_target: '11.0'
+            flavor: full
+          - arch: arm64
+            rust_target: aarch64-apple-darwin
+            cmake_arch: arm64
+            deploy_target: '11.0'
+            flavor: foss
+          - arch: x64
+            rust_target: x86_64-apple-darwin
+            cmake_arch: x86_64
+            deploy_target: '10.15'
+            flavor: full
+          - arch: x64
+            rust_target: x86_64-apple-darwin
+            cmake_arch: x86_64
+            deploy_target: '10.15'
+            flavor: foss
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Rust toolchain (${{ matrix.rust_target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: release-macos-${{ matrix.arch }}-${{ matrix.flavor }}
+
+      - name: Build native 7z.dylib (${{ matrix.arch }} / ${{ matrix.flavor }})
+        run: |
+          if [[ "${{ matrix.flavor }}" == "foss" ]]; then
+            bash scripts/build-7z.sh --arch "${{ matrix.arch }}" --foss
+          else
+            bash scripts/build-7z.sh --arch "${{ matrix.arch }}"
+          fi
+
+      - name: Build sealbox CLI and sealbox-desktop (${{ matrix.arch }} / ${{ matrix.flavor }})
+        env:
+          MACOSX_DEPLOYMENT_TARGET: ${{ matrix.deploy_target }}
+          CMAKE_OSX_ARCHITECTURES: ${{ matrix.cmake_arch }}
+        run: |
+          if [[ "${{ matrix.flavor }}" == "foss" ]]; then
+            SEALBOX_ENABLE_UNRAR=OFF cargo build --release \
+              --target "${{ matrix.rust_target }}" \
+              --target-dir target/foss \
+              -p sealbox-cli -p sealbox-desktop --features sealbox-core/foss
+          else
+            SEALBOX_ENABLE_UNRAR=ON cargo build --release \
+              --target "${{ matrix.rust_target }}" \
+              -p sealbox-cli -p sealbox-desktop
+          fi
+
+      - name: Stage and package macOS tarball (${{ matrix.arch }} / ${{ matrix.flavor }})
+        run: |
+          set -euo pipefail
+          arch="${{ matrix.arch }}"
+          flavor="${{ matrix.flavor }}"
+          rust_target="${{ matrix.rust_target }}"
+          pkg_name="SealBox-macos-${arch}-${flavor}"
+          stage_dir="dist/${pkg_name}"
+          rm -rf "$stage_dir"
+          mkdir -p "$stage_dir"
+
+          if [[ "$flavor" == "foss" ]]; then
+            bin_dir="target/foss/${rust_target}/release"
+            lib_path="build/native/macos-${arch}-foss/7z.dylib"
+          else
+            bin_dir="target/${rust_target}/release"
+            lib_path="build/native/macos-${arch}/7z.dylib"
+          fi
+
+          install -m 755 "${bin_dir}/sealbox" "${stage_dir}/sealbox"
+          install -m 755 "${bin_dir}/sealbox-desktop" "${stage_dir}/sealbox-desktop"
+          install -m 755 "${lib_path}" "${stage_dir}/7z.dylib"
+          for doc in LICENSE THIRD_PARTY_NOTICES.md; do
+            if [[ -f "$doc" ]]; then
+              install -m 644 "$doc" "${stage_dir}/${doc}"
+            fi
+          done
+
+          file "${stage_dir}/sealbox" "${stage_dir}/sealbox-desktop" "${stage_dir}/7z.dylib"
+          tar -C dist -czf "dist/${pkg_name}.tar.gz" "${pkg_name}"
+          ls -lh "dist/${pkg_name}.tar.gz"
+          tar -tzf "dist/${pkg_name}.tar.gz"
+
+      - name: Upload macOS tarball (${{ matrix.arch }} / ${{ matrix.flavor }})
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-macos-${{ matrix.arch }}-${{ matrix.flavor }}
+          path: dist/SealBox-macos-${{ matrix.arch }}-${{ matrix.flavor }}.tar.gz
+          if-no-files-found: error
+
+  publish-release:
+    name: Generate SHA256SUMS & Publish Release
+    needs: [build-windows, build-linux, build-macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all release artifacts
+        uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate and verify SHA256SUMS.txt
+        run: |
+          set -euo pipefail
+          cd release-assets
+          rm -f SHA256SUMS.txt
+          LC_ALL=C find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\0' \
+            | LC_ALL=C sort -z \
+            | xargs -0 -r sha256sum > SHA256SUMS.txt
+          if [[ ! -s SHA256SUMS.txt ]]; then
+            echo "Error: SHA256SUMS.txt is empty (no release artifacts downloaded)" >&2
+            exit 1
+          fi
+          cat SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+
+      - name: Upload SHA256SUMS.txt artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-sha256sums
+          path: release-assets/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release assets on tag push
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(release-assets/*)
+          if [[ ${#assets[@]} -eq 0 ]]; then
+            echo "Error: no release assets found in release-assets/" >&2
+            exit 1
+          fi
+
+          if gh release view "$RELEASE_TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --repo "$REPO" --clobber
+          else
+            extra_args=()
+            if [[ "$RELEASE_TAG" == *-* ]]; then
+              extra_args+=(--prerelease)
+            fi
+            gh release create "$RELEASE_TAG" "${assets[@]}" \
+              --repo "$REPO" \
+              --title "SealBox ${RELEASE_TAG}" \
+              --generate-notes \
+              "${extra_args[@]}"
+          fi
