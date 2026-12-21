@@ -1735,3 +1735,658 @@ fn cli_hash_verify_and_compress_reject_reparse_or_oversized_targets() {
         assert_eq!(fs::read(&victim).unwrap(), b"SAFE-VICTIM");
     }
 }
+
+#[test]
+fn cli_e2e_vault_rekey_rotates_master_and_redacts_secrets() {
+    use sealbox_core::password::{PasswordVault, SecretPassword};
+    use sealbox_core::vault::SqlitePasswordVault;
+
+    let ws = TestWorkspace::new("vault_rekey");
+    let vault_path = ws.path().join("rekey.sbvault");
+    let missing_vault = ws.path().join("does_not_exist.sbvault");
+
+    let old_master = "OldMaster#RekeyCanary1";
+    let new_master = "NewMaster#RekeyCanary2";
+    let third_master = "ThirdMaster#RekeyCanary3";
+    let wrong_master = "WrongMaster#RekeyCanary0";
+    let entry_secret = "StoredEntry#RekeyCanary9";
+
+    // Rekeying a nonexistent vault path must fail cleanly without creating a new DB.
+    let missing_res = run_cli(&[
+        "vault",
+        "--path",
+        missing_vault.to_str().unwrap(),
+        "--master-password",
+        old_master,
+        "rekey",
+        "--new-master-password",
+        new_master,
+    ]);
+    assert!(!missing_res.status.success());
+    assert!(
+        !missing_vault.exists(),
+        "rekey on missing vault must not create a new vault file"
+    );
+
+    // Seed vault with an active entry.
+    let add = run_cli(&[
+        "vault",
+        "--path",
+        vault_path.to_str().unwrap(),
+        "--master-password",
+        old_master,
+        "add",
+        "archive-alpha",
+        entry_secret,
+        "--priority",
+        "4",
+        "--tag",
+        "prod",
+    ]);
+    assert!(add.status.success(), "stderr: {}", stderr_str(&add));
+
+    // Wrong current master must fail without mutating vault and without leaking any secret.
+    let bad_rekey = run_cli(&[
+        "vault",
+        "--path",
+        vault_path.to_str().unwrap(),
+        "--master-password",
+        wrong_master,
+        "rekey",
+        "--new-master-password",
+        new_master,
+    ]);
+    assert!(!bad_rekey.status.success());
+    let bad_combined = format!("{}\n{}", stdout_str(&bad_rekey), stderr_str(&bad_rekey));
+    for secret in [old_master, new_master, wrong_master, entry_secret] {
+        assert!(
+            !bad_combined.contains(secret),
+            "secret leaked on failed vault rekey: {bad_combined}"
+        );
+    }
+
+    // Rotate via `--new-master-password-file` (with CRLF) + `--json`.
+    let new_pw_file = ws.path().join("new_master.pw");
+    fs::write(&new_pw_file, format!("{new_master}\r\n")).unwrap();
+    let rekey_file = run_cli(&[
+        "vault",
+        "--path",
+        vault_path.to_str().unwrap(),
+        "--master-password",
+        old_master,
+        "rekey",
+        "--new-master-password-file",
+        new_pw_file.to_str().unwrap(),
+        "--json",
+    ]);
+    assert!(
+        rekey_file.status.success(),
+        "vault rekey (file) failed:\nstdout={}\nstderr={}",
+        stdout_str(&rekey_file),
+        stderr_str(&rekey_file)
+    );
+    let rekey_stdout = stdout_str(&rekey_file);
+    let rekey_stderr = stderr_str(&rekey_file);
+    assert!(
+        rekey_stdout.contains("\"rekeyed\": true"),
+        "expected JSON status: {rekey_stdout}"
+    );
+    for secret in [old_master, new_master, entry_secret] {
+        assert!(
+            !rekey_stdout.contains(secret) && !rekey_stderr.contains(secret),
+            "secret leaked in vault rekey output!"
+        );
+    }
+
+    // Old master must now fail; new master must succeed and preserve existing secrets.
+    let list_old = run_cli(&[
+        "vault",
+        "--path",
+        vault_path.to_str().unwrap(),
+        "--master-password",
+        old_master,
+        "list",
+    ]);
+    assert!(
+        !list_old.status.success(),
+        "old master must no longer unlock vault"
+    );
+
+    let list_new = run_cli(&[
+        "vault",
+        "--path",
+        vault_path.to_str().unwrap(),
+        "--master-password",
+        new_master,
+        "list",
+    ]);
+    assert!(
+        list_new.status.success(),
+        "new master must unlock vault: {}",
+        stderr_str(&list_new)
+    );
+    let list_new_out = stdout_str(&list_new);
+    assert!(list_new_out.contains("archive-alpha"), "{list_new_out}");
+    assert!(!list_new_out.contains(entry_secret));
+
+    let opened =
+        SqlitePasswordVault::open(&vault_path, &SecretPassword::new(new_master)).unwrap();
+    let records = opened.list_records().unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(
+        opened.get_secret(records[0].id).unwrap().expose(),
+        entry_secret
+    );
+    drop(opened);
+
+    // Second rotation via `SEALBOX_MASTER_PASSWORD` + `--new-master-password-env`.
+    let rekey_env = Command::new(env!("CARGO_BIN_EXE_sealbox"))
+        .env("SEALBOX_MASTER_PASSWORD", new_master)
+        .env("SEALBOX_CUSTOM_NEXT_MASTER", third_master)
+        .args([
+            "vault",
+            "--path",
+            vault_path.to_str().unwrap(),
+            "rekey",
+            "--new-master-password-env",
+            "SEALBOX_CUSTOM_NEXT_MASTER",
+        ])
+        .output()
+        .expect("spawn vault rekey with env");
+    assert!(
+        rekey_env.status.success(),
+        "vault rekey (env) failed: {}",
+        stderr_str(&rekey_env)
+    );
+    let env_combined = format!("{}\n{}", stdout_str(&rekey_env), stderr_str(&rekey_env));
+    for secret in [new_master, third_master, entry_secret] {
+        assert!(
+            !env_combined.contains(secret),
+            "secret leaked in env vault rekey output!"
+        );
+    }
+
+    assert!(
+        SqlitePasswordVault::open(&vault_path, &SecretPassword::new(new_master)).is_err(),
+        "second master must fail after second rotation"
+    );
+    let reopened =
+        SqlitePasswordVault::open(&vault_path, &SecretPassword::new(third_master)).unwrap();
+    let recs = reopened.list_records().unwrap();
+    assert_eq!(recs.len(), 1);
+    assert_eq!(
+        reopened.get_secret(recs[0].id).unwrap().expose(),
+        entry_secret
+    );
+}
+
+#[test]
+fn cli_e2e_vault_import_txt_csv_json_dedup_and_redaction() {
+    use sealbox_core::password::{PasswordVault, SecretPassword};
+    use sealbox_core::vault::SqlitePasswordVault;
+    use sealbox_core::vault_import::{VaultImportFormat, VaultImportReport};
+
+    let ws = TestWorkspace::new("vault_import");
+    let vault_path = ws.path().join("import.sbvault");
+    let master = "ImportMaster#Canary2026";
+
+    let sec_txt_1 = "TxtSecret#CanaryAlpha1";
+    let sec_txt_2 = "TxtSecret#CanaryBeta2";
+    let sec_csv_new = "CsvSecret#CanaryGamma3";
+    let sec_json_new = "JsonSecret#CanaryDelta4";
+
+    // 1. Plain-text wordlist with `#` comment and blank lines (`--format auto --json`)
+    let txt_file = ws.path().join("wordlist.txt");
+    fs::write(
+        &txt_file,
+        format!("# exported password list\n\n{sec_txt_1}\n{sec_txt_2}\n"),
+    )
+    .unwrap();
+    let imp_txt = run_cli(&[
+        "vault",
+        "--path",
+        vault_path.to_str().unwrap(),
+        "--master-password",
+        master,
+        "import",
+        txt_file.to_str().unwrap(),
+        "--format",
+        "auto",
+        "--tag",
+        "wordlist",
+        "--json",
+    ]);
+    assert!(
+        imp_txt.status.success(),
+        "vault import txt failed: {}",
+        stderr_str(&imp_txt)
+    );
+    let txt_stdout = stdout_str(&imp_txt);
+    let txt_stderr = stderr_str(&imp_txt);
+    for secret in [master, sec_txt_1, sec_txt_2] {
+        assert!(!txt_stdout.contains(secret) && !txt_stderr.contains(secret));
+    }
+    let txt_report: VaultImportReport =
+        sealbox_core::from_json_str(&txt_stdout).expect("parse txt import JSON");
+    assert_eq!(
+        txt_report.detected_format,
+        Some(VaultImportFormat::PlainTextLines)
+    );
+    assert_eq!(txt_report.inserted, 2);
+    assert_eq!(txt_report.deduplicated, 0);
+    assert_eq!(txt_report.skipped, 2);
+    assert_eq!(txt_report.invalid_rows, 0);
+
+    // 2. CSV with header, 1 duplicate from TXT, 1 new entry, and 1 invalid empty-password row
+    let csv_file = ws.path().join("entries.csv");
+    fs::write(
+        &csv_file,
+        format!(
+            "label,password,tags,priority\n\
+             dup-entry,{sec_txt_1},legacy,1\n\
+             csv-entry,\"{sec_csv_new}\",\"work;docs\",9\n\
+             broken-row,,bad,0\n"
+        ),
+    )
+    .unwrap();
+    let imp_csv = run_cli(&[
+        "vault",
+        "--path",
+        vault_path.to_str().unwrap(),
+        "--master-password",
+        master,
+        "import",
+        csv_file.to_str().unwrap(),
+        "--format",
+        "csv",
+        "--tag",
+        "from-csv",
+        "--json",
+    ]);
+    assert!(
+        imp_csv.status.success(),
+        "vault import csv failed: {}",
+        stderr_str(&imp_csv)
+    );
+    let csv_stdout = stdout_str(&imp_csv);
+    let csv_stderr = stderr_str(&imp_csv);
+    for secret in [master, sec_txt_1, sec_csv_new] {
+        assert!(!csv_stdout.contains(secret) && !csv_stderr.contains(secret));
+    }
+    let csv_report: VaultImportReport =
+        sealbox_core::from_json_str(&csv_stdout).expect("parse csv import JSON");
+    assert_eq!(csv_report.detected_format, Some(VaultImportFormat::Csv));
+    assert_eq!(csv_report.inserted, 1);
+    assert_eq!(csv_report.deduplicated, 1);
+    assert_eq!(csv_report.invalid_rows, 1);
+
+    // 3. JSON (legacy 7-Zip-Password-Manager + duplicate + tombstone), human summary + repeat dedup
+    let json_file = ws.path().join("legacy_export.json");
+    fs::write(
+        &json_file,
+        format!(
+            r#"{{
+  "entries": [
+    {{ "Name": "legacy-item", "Password": "{sec_json_new}", "Group": "games", "Priority": 5 }},
+    {{ "label": "dup-csv", "password": "{sec_csv_new}" }},
+    {{ "label": "deleted-old", "password": "DeletedSecret#Canary0", "deleted": true }}
+  ]
+}}"#
+        ),
+    )
+    .unwrap();
+    let imp_json = run_cli(&[
+        "vault",
+        "--path",
+        vault_path.to_str().unwrap(),
+        "--master-password",
+        master,
+        "import",
+        json_file.to_str().unwrap(),
+        "--format",
+        "json",
+        "--tag",
+        "from-json",
+    ]);
+    assert!(
+        imp_json.status.success(),
+        "vault import json failed: {}",
+        stderr_str(&imp_json)
+    );
+    let json_stdout = stdout_str(&imp_json);
+    let json_stderr = stderr_str(&imp_json);
+    assert!(json_stdout.contains("format=json"), "{json_stdout}");
+    assert!(json_stdout.contains("inserted=1"), "{json_stdout}");
+    assert!(json_stdout.contains("deduplicated=1"), "{json_stdout}");
+    assert!(json_stdout.contains("skipped=1"), "{json_stdout}");
+    for secret in [master, sec_json_new, sec_csv_new, "DeletedSecret#Canary0"] {
+        assert!(!json_stdout.contains(secret) && !json_stderr.contains(secret));
+    }
+
+    // Re-importing the exact same JSON file deduplicates every active entry (0 new inserts).
+    let imp_repeat = run_cli(&[
+        "vault",
+        "--path",
+        vault_path.to_str().unwrap(),
+        "--master-password",
+        master,
+        "import",
+        json_file.to_str().unwrap(),
+        "--format",
+        "json",
+        "--json",
+    ]);
+    assert!(
+        imp_repeat.status.success(),
+        "repeat vault import failed: {}",
+        stderr_str(&imp_repeat)
+    );
+    let repeat_report: VaultImportReport =
+        sealbox_core::from_json_str(&stdout_str(&imp_repeat)).expect("parse repeat import JSON");
+    assert_eq!(repeat_report.inserted, 0);
+    assert_eq!(repeat_report.deduplicated, 2);
+    assert_eq!(repeat_report.skipped, 1);
+
+    // Verify all 4 unique secrets are intact in the encrypted vault.
+    let db = SqlitePasswordVault::open(&vault_path, &SecretPassword::new(master)).unwrap();
+    let records = db.list_records().unwrap();
+    assert_eq!(records.len(), 4);
+    let stored_secrets: Vec<String> = records
+        .iter()
+        .map(|r| db.get_secret(r.id).unwrap().expose().to_string())
+        .collect();
+    for expected in [sec_txt_1, sec_txt_2, sec_csv_new, sec_json_new] {
+        assert!(
+            stored_secrets.iter().any(|s| s == expected),
+            "missing imported secret in vault"
+        );
+    }
+}
+
+#[test]
+fn cli_e2e_extract_recursive_nested_zips_and_delete_intermediate() {
+    use sealbox_core::recursive::RecursiveExtractReport;
+
+    let Some(lib) = native_7z_dll() else {
+        eprintln!("Skipping engine CLI E2E: build/native/win-x64/7z.dll not found");
+        return;
+    };
+
+    let ws = TestWorkspace::new("extract_recursive");
+
+    // Build inner.zip containing `deep/payload.txt` via real 7z.dll
+    let inner_src = ws.path().join("inner_src");
+    fs::create_dir_all(inner_src.join("deep")).unwrap();
+    let payload_text = "Nested recursive extraction payload #2026!";
+    fs::write(inner_src.join("deep/payload.txt"), payload_text).unwrap();
+
+    let inner_zip = ws.path().join("inner.zip");
+    let comp_inner = run_cli_with_lib(
+        &lib,
+        &[
+            "compress",
+            inner_zip.to_str().unwrap(),
+            inner_src.join("deep").to_str().unwrap(),
+            "--format",
+            "zip",
+        ],
+    );
+    assert!(
+        comp_inner.status.success(),
+        "compress inner.zip failed: {}",
+        stderr_str(&comp_inner)
+    );
+
+    // Build outer.zip containing `inner.zip` and `outer_note.txt` via real 7z.dll
+    let outer_note = ws.path().join("outer_note.txt");
+    fs::write(&outer_note, "Outer layer sibling note").unwrap();
+    let outer_zip = ws.path().join("outer.zip");
+    let comp_outer = run_cli_with_lib(
+        &lib,
+        &[
+            "compress",
+            outer_zip.to_str().unwrap(),
+            inner_zip.to_str().unwrap(),
+            outer_note.to_str().unwrap(),
+            "--format",
+            "zip",
+        ],
+    );
+    assert!(
+        comp_outer.status.success(),
+        "compress outer.zip failed: {}",
+        stderr_str(&comp_outer)
+    );
+
+    // 1. Default `--recursive=false` preserves single-layer behavior (does NOT unpack inner.zip).
+    let out_single = ws.path().join("out_single");
+    let single_res = run_cli_with_lib(
+        &lib,
+        &[
+            "extract",
+            outer_zip.to_str().unwrap(),
+            "--output",
+            out_single.to_str().unwrap(),
+        ],
+    );
+    assert!(
+        single_res.status.success(),
+        "single-layer extract failed: {}",
+        stderr_str(&single_res)
+    );
+    assert!(out_single.join("inner.zip").is_file());
+    assert!(!out_single.join("deep/payload.txt").exists());
+
+    // 2. `--recursive --json` unpacks inner.zip and preserves intermediate by default.
+    let out_keep = ws.path().join("out_keep");
+    let rec_keep = run_cli_with_lib(
+        &lib,
+        &[
+            "extract",
+            outer_zip.to_str().unwrap(),
+            "--output",
+            out_keep.to_str().unwrap(),
+            "--recursive",
+            "--max-depth",
+            "3",
+            "--json",
+        ],
+    );
+    assert!(
+        rec_keep.status.success(),
+        "recursive extract (keep) failed:\nstdout={}\nstderr={}",
+        stdout_str(&rec_keep),
+        stderr_str(&rec_keep)
+    );
+    let keep_report: RecursiveExtractReport =
+        sealbox_core::from_json_str(&stdout_str(&rec_keep)).expect("parse recursive JSON report");
+    assert_eq!(keep_report.archives_extracted, 2);
+    assert_eq!(keep_report.max_depth_reached, 1);
+    assert_eq!(keep_report.intermediates_deleted, 0);
+    assert_eq!(keep_report.cycles_detected, 0);
+    // Smart extract creates `outer/` subdir because outer.zip has 2 root items.
+    let outer_subdir = out_keep.join("outer");
+    assert!(
+        outer_subdir.join("inner.zip").is_file(),
+        "intermediate inner.zip must be preserved by default"
+    );
+    assert_eq!(
+        fs::read_to_string(outer_subdir.join("deep/payload.txt")).unwrap(),
+        payload_text
+    );
+
+    // 3. `--recursive --delete-intermediate --no-smart` unpacks flat and deletes intermediate inner.zip while preserving outer.zip.
+    let out_del = ws.path().join("out_del");
+    let rec_del = run_cli_with_lib(
+        &lib,
+        &[
+            "extract",
+            outer_zip.to_str().unwrap(),
+            "--output",
+            out_del.to_str().unwrap(),
+            "--recursive",
+            "--max-depth",
+            "3",
+            "--delete-intermediate",
+            "--no-smart",
+        ],
+    );
+    assert!(
+        rec_del.status.success(),
+        "recursive extract (delete-intermediate) failed:\nstdout={}\nstderr={}",
+        stdout_str(&rec_del),
+        stderr_str(&rec_del)
+    );
+    let del_stdout = stdout_str(&rec_del);
+    assert!(
+        del_stdout.contains("intermediates_deleted=1"),
+        "expected intermediate deletion summary: {del_stdout}"
+    );
+    assert_eq!(
+        fs::read_to_string(out_del.join("deep/payload.txt")).unwrap(),
+        payload_text
+    );
+    assert_eq!(
+        fs::read_to_string(out_del.join("outer_note.txt")).unwrap(),
+        "Outer layer sibling note"
+    );
+    assert!(
+        !out_del.join("inner.zip").exists(),
+        "intermediate inner.zip must be deleted after successful inner extraction"
+    );
+    assert!(
+        outer_zip.is_file(),
+        "depth-0 outer archive must never be deleted by --delete-intermediate"
+    );
+}
+
+#[test]
+fn cli_e2e_bench_smoke_with_real_7z() {
+    use sealbox_core::bench::{BenchReport, ProbeBenchMode};
+
+    let Some(lib) = native_7z_dll() else {
+        eprintln!("Skipping engine CLI E2E: build/native/win-x64/7z.dll not found");
+        return;
+    };
+
+    // 1. JSON mode smoke test with real 7z.dll
+    let json_out = run_cli_with_lib(
+        &lib,
+        &[
+            "bench",
+            "--sample-kib",
+            "64",
+            "--rounds",
+            "1",
+            "--warmup",
+            "1",
+            "--probe-candidates",
+            "2",
+            "--json",
+        ],
+    );
+    assert!(
+        json_out.status.success(),
+        "sealbox bench --json failed:\nstdout={}\nstderr={}",
+        stdout_str(&json_out),
+        stderr_str(&json_out)
+    );
+    let json_stdout = stdout_str(&json_out);
+    let json_stderr = stderr_str(&json_out);
+    for canary in ["SealBox#Bench2026!Target", "SealBox#Bench2026!SanityWrong"] {
+        assert!(
+            !json_stdout.contains(canary) && !json_stderr.contains(canary),
+            "benchmark secret leaked in JSON output!"
+        );
+    }
+
+    let report: BenchReport =
+        sealbox_core::from_json_str(&json_stdout).expect("parse sealbox bench JSON");
+    assert!(report.interleaved, "benchmark cases must be interleaved");
+    assert_eq!(report.sample_bytes, 64 * 1024);
+    assert_eq!(report.warmup_rounds, 1);
+    assert_eq!(report.measured_rounds, 1);
+    assert_eq!(report.probe_candidates, 2);
+    assert!(!report.cancelled);
+    assert_eq!(report.cases.len(), 9);
+
+    let hit_case = report
+        .cases
+        .iter()
+        .find(|c| c.name == "probe_encrypted_7z_hit")
+        .expect("probe_encrypted_7z_hit case");
+    assert_eq!(hit_case.probe_mode, Some(ProbeBenchMode::ValidMatch));
+    assert_eq!(hit_case.stats.sample_count, 1);
+    assert_eq!(hit_case.stats.error_count, 0);
+    assert!(hit_case.stats.ops_per_sec.is_some());
+    assert!(hit_case.stats.throughput_mib_per_sec.is_none());
+
+    let miss_case = report
+        .cases
+        .iter()
+        .find(|c| c.name == "probe_encrypted_7z_fast_fail")
+        .expect("probe_encrypted_7z_fast_fail case");
+    assert_eq!(miss_case.probe_mode, Some(ProbeBenchMode::FastFailOnly));
+    assert_eq!(miss_case.stats.sample_count, 1);
+    assert_eq!(miss_case.stats.error_count, 0);
+    assert!(miss_case.stats.ops_per_sec.is_some());
+    assert!(miss_case.stats.throughput_mib_per_sec.is_none());
+
+    for core_case_name in [
+        "compress_7z_lzma2",
+        "extract_7z_lzma2",
+        "compress_zip_deflate",
+        "extract_zip_deflate",
+        "hash_streaming_multi",
+    ] {
+        let case = report
+            .cases
+            .iter()
+            .find(|c| c.name == core_case_name)
+            .unwrap_or_else(|| panic!("missing case {core_case_name}"));
+        assert_eq!(
+            case.stats.sample_count, 1,
+            "{core_case_name} should succeed: {:?}",
+            case.measured_samples
+        );
+        assert!(case.stats.throughput_mib_per_sec.is_some());
+    }
+
+    // 2. Default Markdown output mode smoke test
+    let md_out = run_cli_with_lib(
+        &lib,
+        &[
+            "bench",
+            "--sample-kib",
+            "32",
+            "--rounds",
+            "1",
+            "--warmup",
+            "1",
+            "--probe-candidates",
+            "2",
+        ],
+    );
+    assert!(
+        md_out.status.success(),
+        "sealbox bench markdown failed:\nstdout={}\nstderr={}",
+        stdout_str(&md_out),
+        stderr_str(&md_out)
+    );
+    let md_stdout = stdout_str(&md_out);
+    let md_stderr = stderr_str(&md_out);
+    assert!(md_stdout.contains("# SealBox Benchmark Report"), "{md_stdout}");
+    assert!(md_stdout.contains("## Locked Conditions"), "{md_stdout}");
+    assert!(
+        md_stdout.contains("## Pooled Steady-State Results"),
+        "{md_stdout}"
+    );
+    assert!(md_stdout.contains("valid_match"), "{md_stdout}");
+    assert!(md_stdout.contains("fast_fail_only"), "{md_stdout}");
+    for canary in ["SealBox#Bench2026!Target", "SealBox#Bench2026!SanityWrong"] {
+        assert!(
+            !md_stdout.contains(canary) && !md_stderr.contains(canary),
+            "benchmark secret leaked in Markdown output!"
+        );
+    }
+}

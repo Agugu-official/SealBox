@@ -15,9 +15,14 @@ use sealbox_core::{
     },
     batch::{BatchExtractOptions, extract_batch},
     classifier::{Compressibility, classify_file, partition_for_high_speed},
+    diff::{
+        ArchiveDiffOptions, DiffStatus, TextDiffOptions, diff_archive_entry_text, diff_archives,
+        extract_changed_entries,
+    },
     encoding::CodepageId,
     engine::{ArchiveEngine, ArchiveSource, detect_single_inner_tar, is_nested_archive_entry},
     filter::{ArchiveFilter, FilterOptions, collect_compress_items_filtered},
+    grep::{GrepOptions, GrepPattern, grep_archive},
     hash::{self, HashAlgorithm, ManifestVerifyStatus},
     keyfile,
     nested::{extract_transparent, inspect_and_list_transparent},
@@ -27,6 +32,7 @@ use sealbox_core::{
     prober::{pick_fastest_probe_entry, probe_passwords_parallel},
     recovery::{RecoveryConfig, RecoveryStrategy, run_password_recovery},
     repair,
+    reproducible::{PrivacyPackOptions, compress_reproducible},
     security::{ZipBombPolicy, ZipBombTracker, assess_archive_bomb_risk},
     sevenzip::{SevenZipEngine, SevenZipSession},
     sfx::{self, SfxFlavor},
@@ -6291,6 +6297,594 @@ fn e2e_batch_extract_deduplicates_volumes_and_isolates_errors() {
         std::fs::read_to_string(out_dir.join("archive/two.txt")).unwrap(),
         "batch tar.zst file two"
     );
+
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn e2e_archive_diff_metadata_text_and_extract_changed() {
+    let Some(engine) = load_native_engine() else {
+        return;
+    };
+
+    let work = make_temp_dir("diff_e2e");
+    let left_dir = work.join("left");
+    let right_dir = work.join("right");
+    std::fs::create_dir_all(left_dir.join("docs")).unwrap();
+    std::fs::create_dir_all(right_dir.join("docs")).unwrap();
+
+    // Shared unchanged file (identical content + identical mtime)
+    let unchanged_l = left_dir.join("unchanged.txt");
+    let unchanged_r = right_dir.join("unchanged.txt");
+    std::fs::write(&unchanged_l, "same content across versions\n").unwrap();
+    std::fs::write(&unchanged_r, "same content across versions\n").unwrap();
+
+    // Timestamp-only file (identical content, different mtimes)
+    let ts_l = left_dir.join("touched.txt");
+    let ts_r = right_dir.join("touched.txt");
+    std::fs::write(&ts_l, "only timestamp changed\n").unwrap();
+    std::fs::write(&ts_r, "only timestamp changed\n").unwrap();
+
+    // Modified multi-line text file
+    let mod_l = left_dir.join("docs/changelog.txt");
+    let mod_r = right_dir.join("docs/changelog.txt");
+    std::fs::write(
+        &mod_l,
+        "line 1: header\nline 2: old value\nline 3: keep\nline 4: tail\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &mod_r,
+        "line 1: header\nline 2: new value\nline 3: keep\nline 4: tail\nline 5: added line\n",
+    )
+    .unwrap();
+
+    // Removed file (left only)
+    let removed_l = left_dir.join("obsolete.txt");
+    std::fs::write(&removed_l, "removed in right archive\n").unwrap();
+
+    // Added file (right only)
+    let added_r = right_dir.join("docs/new_feature.txt");
+    std::fs::write(&added_r, "brand new feature notes\n").unwrap();
+
+    // Binary file modified across versions (for NUL rejection check in text diff)
+    let bin_l = left_dir.join("blob.bin");
+    let bin_r = right_dir.join("blob.bin");
+    std::fs::write(&bin_l, [0x00, 0x01, 0x02, 0x03]).unwrap();
+    std::fs::write(&bin_r, [0x00, 0x01, 0xFF, 0xFE]).unwrap();
+
+    let mut left_items = collect_compress_items(&[
+        unchanged_l,
+        ts_l,
+        left_dir.join("docs"),
+        removed_l,
+        bin_l,
+    ])
+    .unwrap();
+    for item in &mut left_items {
+        item.modified_unix_secs = 1_700_000_000;
+    }
+
+    let mut right_items = collect_compress_items(&[
+        unchanged_r,
+        ts_r,
+        right_dir.join("docs"),
+        bin_r,
+    ])
+    .unwrap();
+    for item in &mut right_items {
+        item.modified_unix_secs = if item.archive_path == "touched.txt" {
+            1_710_000_000
+        } else {
+            1_700_000_000
+        };
+    }
+
+    let cancel = CancelToken::new();
+    let left_arc = work.join("left.7z");
+    let right_arc = work.join("right.7z");
+    let right_pw = SecretPassword::new("RightDiffPass#2026");
+
+    engine
+        .compress(
+            &left_arc,
+            &left_items,
+            &CompressOptions {
+                format: ArchiveFormat::SevenZip,
+                method: CompressionMethod::Lzma2,
+                level: Some(3),
+                threads: 2,
+                encrypt_headers: false,
+                solid: true,
+                ..CompressOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("compress left.7z failed");
+
+    engine
+        .compress(
+            &right_arc,
+            &right_items,
+            &CompressOptions {
+                format: ArchiveFormat::SevenZip,
+                method: CompressionMethod::Lzma2,
+                level: Some(3),
+                threads: 2,
+                password: Some(SecretPassword::new(right_pw.expose())),
+                encrypt_headers: true,
+                solid: true,
+                ..CompressOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("compress right.7z failed");
+
+    let left_src = ArchiveSource::Path(left_arc.to_string_lossy().into_owned());
+    let right_src = ArchiveSource::Path(right_arc.to_string_lossy().into_owned());
+
+    // 1. Metadata diff (ignoring directories to focus on file entries)
+    let report = diff_archives(
+        &engine,
+        &left_src,
+        None,
+        &right_src,
+        Some(&right_pw),
+        &ArchiveDiffOptions {
+            ignore_timestamps: false,
+            ignore_directories: true,
+            case_insensitive_paths: false,
+        },
+    )
+    .expect("diff_archives failed");
+
+    assert_eq!(report.summary.added, 1, "summary: {:?}", report.summary);
+    assert_eq!(report.summary.removed, 1, "summary: {:?}", report.summary);
+    assert_eq!(report.summary.modified, 2, "summary: {:?}", report.summary);
+    assert_eq!(
+        report.summary.timestamp_only, 1,
+        "summary: {:?}",
+        report.summary
+    );
+    assert_eq!(report.summary.unchanged, 1, "summary: {:?}", report.summary);
+
+    assert_eq!(
+        report.find_entry("docs/new_feature.txt").unwrap().status,
+        DiffStatus::Added
+    );
+    assert_eq!(
+        report.find_entry("obsolete.txt").unwrap().status,
+        DiffStatus::Removed
+    );
+    assert_eq!(
+        report.find_entry("docs/changelog.txt").unwrap().status,
+        DiffStatus::Modified
+    );
+    assert_eq!(
+        report.find_entry("blob.bin").unwrap().status,
+        DiffStatus::Modified
+    );
+    assert_eq!(
+        report.find_entry("touched.txt").unwrap().status,
+        DiffStatus::TimestampOnly
+    );
+    assert_eq!(
+        report.find_entry("unchanged.txt").unwrap().status,
+        DiffStatus::Unchanged
+    );
+
+    // 2. `--ignore-timestamps` collapses TimestampOnly -> Unchanged
+    let report_no_ts = diff_archives(
+        &engine,
+        &left_src,
+        None,
+        &right_src,
+        Some(&right_pw),
+        &ArchiveDiffOptions {
+            ignore_timestamps: true,
+            ignore_directories: true,
+            case_insensitive_paths: false,
+        },
+    )
+    .expect("diff_archives ignore_timestamps failed");
+    assert_eq!(report_no_ts.summary.timestamp_only, 0);
+    assert_eq!(report_no_ts.summary.unchanged, 2);
+
+    // 3. In-memory unified text diff on modified text entry
+    let changelog_entry = report.find_entry("docs/changelog.txt").unwrap();
+    let text_diff = diff_archive_entry_text(
+        &engine,
+        &left_src,
+        None,
+        &right_src,
+        Some(&right_pw),
+        changelog_entry,
+        &TextDiffOptions::default(),
+        &cancel,
+    )
+    .expect("diff_archive_entry_text failed");
+    assert!(!text_diff.is_identical());
+    assert_eq!(text_diff.removed_lines, 1);
+    assert_eq!(text_diff.added_lines, 2);
+    let unified = text_diff.to_unified_diff();
+    assert!(unified.contains("-line 2: old value"), "unified:\n{unified}");
+    assert!(unified.contains("+line 2: new value"), "unified:\n{unified}");
+    assert!(unified.contains("+line 5: added line"), "unified:\n{unified}");
+
+    // Binary entry is rejected cleanly by text diff
+    let blob_entry = report.find_entry("blob.bin").unwrap();
+    let bin_err = diff_archive_entry_text(
+        &engine,
+        &left_src,
+        None,
+        &right_src,
+        Some(&right_pw),
+        blob_entry,
+        &TextDiffOptions::default(),
+        &cancel,
+    );
+    assert!(
+        matches!(bin_err, Err(SealBoxError::UnsupportedFormat(_))),
+        "expected UnsupportedFormat on binary diff, got {bin_err:?}"
+    );
+
+    // 4. Selective changed-only extraction materializes ONLY Added + Modified entries
+    let changed_out = work.join("changed_only");
+    std::fs::create_dir_all(&changed_out).unwrap();
+    let extracted = extract_changed_entries(
+        &engine,
+        &right_src,
+        Some(&right_pw),
+        &report,
+        &ExtractOptions {
+            output_dir: changed_out.to_string_lossy().into_owned(),
+            threads: 2,
+            ..ExtractOptions::default()
+        },
+        &cancel,
+        &|_| {},
+    )
+    .expect("extract_changed_entries failed");
+
+    assert_eq!(extracted.extracted_indices.len(), 3);
+    assert_eq!(
+        std::fs::read_to_string(changed_out.join("docs/new_feature.txt")).unwrap(),
+        "brand new feature notes\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(changed_out.join("docs/changelog.txt")).unwrap(),
+        "line 1: header\nline 2: new value\nline 3: keep\nline 4: tail\nline 5: added line\n"
+    );
+    assert_eq!(
+        std::fs::read(changed_out.join("blob.bin")).unwrap(),
+        vec![0x00, 0x01, 0xFF, 0xFE]
+    );
+    assert!(!changed_out.join("unchanged.txt").exists());
+    assert!(!changed_out.join("touched.txt").exists());
+    assert!(!changed_out.join("obsolete.txt").exists());
+
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn e2e_archive_grep_literal_regex_and_binary_skip() {
+    let Some(engine) = load_native_engine() else {
+        return;
+    };
+
+    let work = make_temp_dir("grep_e2e");
+    let src_dir = work.join("src");
+    std::fs::create_dir_all(src_dir.join("logs")).unwrap();
+    std::fs::create_dir_all(src_dir.join("docs")).unwrap();
+    std::fs::create_dir_all(src_dir.join("assets")).unwrap();
+
+    std::fs::write(
+        src_dir.join("logs/server.log"),
+        "INFO boot sealbox daemon\nWARN-503 upstream slow\nERR-404 missing resource\nINFO shutdown\n",
+    )
+    .unwrap();
+    std::fs::write(
+        src_dir.join("docs/guide.txt"),
+        "Welcome to SealBox 中文全文检索测试\nContact ops on ERR-500 failure.\n",
+    )
+    .unwrap();
+    // Binary payload deliberately containing NUL bytes AND the searchable needle "ERR-404"
+    let mut bin_blob = vec![0x89, 0x50, 0x4E, 0x47, 0x00, 0x00, 0x00, 0x0D];
+    bin_blob.extend_from_slice(b"ERR-404 SealBox hidden inside binary");
+    std::fs::write(src_dir.join("assets/blob.bin"), &bin_blob).unwrap();
+
+    let items = collect_compress_items(&[
+        src_dir.join("logs"),
+        src_dir.join("docs"),
+        src_dir.join("assets"),
+    ])
+    .unwrap();
+    let cancel = CancelToken::new();
+    let archive_path = work.join("searchable.7z");
+    let archive_pw = SecretPassword::new("GrepPass#2026");
+
+    engine
+        .compress(
+            &archive_path,
+            &items,
+            &CompressOptions {
+                format: ArchiveFormat::SevenZip,
+                method: CompressionMethod::Lzma2,
+                level: Some(3),
+                threads: 2,
+                password: Some(SecretPassword::new(archive_pw.expose())),
+                encrypt_headers: true,
+                solid: true,
+                ..CompressOptions::default()
+            },
+            &cancel,
+            &|_| {},
+        )
+        .expect("compress searchable.7z failed");
+
+    let src = ArchiveSource::Path(archive_path.to_string_lossy().into_owned());
+
+    // 1. Case-insensitive literal search with 1 line of surrounding context + binary skip
+    let lit_report = grep_archive(
+        &engine,
+        &src,
+        Some(&archive_pw),
+        &GrepPattern::literal("SealBox", false),
+        &GrepOptions {
+            context_lines: 1,
+            ..GrepOptions::default()
+        },
+        &cancel,
+        &|_| {},
+    )
+    .expect("literal grep_archive failed");
+
+    assert_eq!(lit_report.files_skipped_binary, 1);
+    assert_eq!(lit_report.files_scanned, 2);
+    assert_eq!(lit_report.files_matched, 2);
+    assert_eq!(lit_report.matches.len(), 2);
+    assert!(
+        lit_report
+            .matches
+            .iter()
+            .all(|m| m.entry_path != "assets/blob.bin"),
+        "binary file must be skipped: {:?}",
+        lit_report.matches
+    );
+    let log_hit = lit_report
+        .matches
+        .iter()
+        .find(|m| m.entry_path == "logs/server.log")
+        .expect("missing logs/server.log match");
+    assert_eq!(log_hit.line_number, 1);
+    assert_eq!(log_hit.after_context, vec!["WARN-503 upstream slow"]);
+
+    // 2. Regex search across archive (binary file containing "ERR-404" must still be skipped)
+    let regex_report = grep_archive(
+        &engine,
+        &src,
+        Some(&archive_pw),
+        &GrepPattern::regex(r"ERR-\d+", true),
+        &GrepOptions::default(),
+        &cancel,
+        &|_| {},
+    )
+    .expect("regex grep_archive failed");
+
+    assert_eq!(regex_report.files_skipped_binary, 1);
+    assert_eq!(regex_report.matches.len(), 2);
+    let matched_slices: Vec<&str> = regex_report
+        .matches
+        .iter()
+        .map(|m| &m.line_text[m.match_start..m.match_end])
+        .collect();
+    assert!(matched_slices.contains(&"ERR-404"));
+    assert!(matched_slices.contains(&"ERR-500"));
+
+    // 3. Glob search scoped via include filter
+    let glob_report = grep_archive(
+        &engine,
+        &src,
+        Some(&archive_pw),
+        &GrepPattern::glob("*WARN-50*", true),
+        &GrepOptions {
+            path_filter: FilterOptions {
+                include_globs: vec!["logs/**".to_string()],
+                ..FilterOptions::default()
+            },
+            ..GrepOptions::default()
+        },
+        &cancel,
+        &|_| {},
+    )
+    .expect("glob grep_archive failed");
+
+    assert_eq!(glob_report.files_scanned, 1);
+    assert_eq!(glob_report.matches.len(), 1);
+    assert_eq!(glob_report.matches[0].entry_path, "logs/server.log");
+    assert_eq!(glob_report.matches[0].line_number, 2);
+
+    let _ = std::fs::remove_dir_all(&work);
+}
+
+#[test]
+fn e2e_reproducible_privacy_pack_strips_exif_and_matches_sha256() {
+    let Some(engine) = load_native_engine() else {
+        return;
+    };
+
+    let work = make_temp_dir("repro_e2e");
+    let run_a = work.join("run_a");
+    let run_b = work.join("run_b");
+    std::fs::create_dir_all(run_a.join("photos")).unwrap();
+    std::fs::create_dir_all(run_a.join("docs")).unwrap();
+    std::fs::create_dir_all(run_b.join("photos")).unwrap();
+    std::fs::create_dir_all(run_b.join("docs")).unwrap();
+
+    // Build a real decodable JPEG and inject an APP1 EXIF segment + COM comment after SOI.
+    let base_img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(4, 4, Rgba([0xCC, 0x66, 0x33, 0xFF])));
+    let mut base_jpeg_cursor = Cursor::new(Vec::new());
+    base_img
+        .to_rgb8()
+        .write_to(&mut base_jpeg_cursor, ImageFormat::Jpeg)
+        .expect("encode base jpeg");
+    let base_jpeg = base_jpeg_cursor.into_inner();
+    assert_eq!(&base_jpeg[..2], &[0xFF, 0xD8]);
+
+    let exif_payload = b"Exif\0\0GPS=37.7749,-122.4194;CameraSerial=SECRET-CAM-999";
+    let exif_len = u16::try_from(exif_payload.len() + 2).unwrap();
+    let mut dirty_jpeg = Vec::with_capacity(base_jpeg.len() + exif_payload.len() + 32);
+    dirty_jpeg.extend_from_slice(&base_jpeg[..2]);
+    dirty_jpeg.push(0xFF);
+    dirty_jpeg.push(0xE1); // APP1 EXIF
+    dirty_jpeg.extend_from_slice(&exif_len.to_be_bytes());
+    dirty_jpeg.extend_from_slice(exif_payload);
+    dirty_jpeg.extend_from_slice(&base_jpeg[2..]);
+
+    let expected_pixels = image::load_from_memory(&dirty_jpeg)
+        .expect("decode dirty jpeg")
+        .to_rgba8();
+
+    let note_bytes = b"Deterministic release artifact payload for SealBox.\n";
+
+    // Write identical payloads into run_a and run_b with DIFFERENT wall-clock mtimes + OS junk.
+    let mtime_a = UNIX_EPOCH + std::time::Duration::from_secs(1_600_000_000);
+    let mtime_b = UNIX_EPOCH + std::time::Duration::from_secs(1_750_000_000);
+
+    for (root, mtime) in [(&run_a, mtime_a), (&run_b, mtime_b)] {
+        let jpg_path = root.join("photos/sample.jpg");
+        let txt_path = root.join("docs/readme.txt");
+        let junk_path = root.join(".DS_Store");
+        std::fs::write(&jpg_path, &dirty_jpeg).unwrap();
+        std::fs::write(&txt_path, note_bytes).unwrap();
+        std::fs::write(&junk_path, b"macos-finder-junk").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&jpg_path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&txt_path)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+    }
+
+    // Collect items in deliberately different input orders across run_a vs run_b!
+    let items_a = collect_compress_items(&[
+        run_a.join("photos"),
+        run_a.join("docs"),
+        run_a.join(".DS_Store"),
+    ])
+    .unwrap();
+    let items_b = collect_compress_items(&[
+        run_b.join(".DS_Store"),
+        run_b.join("docs"),
+        run_b.join("photos"),
+    ])
+    .unwrap();
+
+    let privacy = PrivacyPackOptions {
+        deterministic: true,
+        fixed_mtime_unix: 1_704_067_200,
+        respect_source_date_epoch: false,
+        strip_os_junk: true,
+        strip_image_metadata: true,
+        strip_owner_metadata: true,
+        sort_entries: true,
+    };
+
+    let base_opts = CompressOptions {
+        format: ArchiveFormat::SevenZip,
+        method: CompressionMethod::Lzma2,
+        level: Some(5),
+        threads: 4, // Deliberately multi-threaded in base_opts; deterministic mode must force 1.
+        encrypt_headers: false,
+        solid: true,
+        ..CompressOptions::default()
+    };
+
+    let cancel = CancelToken::new();
+    let arc_a = work.join("release_a.7z");
+    let arc_b = work.join("release_b.7z");
+
+    let summary_a = compress_reproducible(
+        &engine,
+        &arc_a,
+        &items_a,
+        &base_opts,
+        &privacy,
+        &cancel,
+        &|_| {},
+    )
+    .expect("compress_reproducible run_a failed");
+    let summary_b = compress_reproducible(
+        &engine,
+        &arc_b,
+        &items_b,
+        &base_opts,
+        &privacy,
+        &cancel,
+        &|_| {},
+    )
+    .expect("compress_reproducible run_b failed");
+
+    assert_eq!(summary_a.images_stripped_count, 1);
+    assert_eq!(summary_b.images_stripped_count, 1);
+    assert!(summary_a.total_metadata_bytes_stripped >= exif_payload.len() as u64);
+    assert_eq!(summary_a.junk_excluded_count, 1);
+    assert_eq!(summary_b.junk_excluded_count, 1);
+
+    // 1. Byte-for-byte identical SHA-256 across both runs!
+    let hash_a = hash::compute_file_hashes(&arc_a, &[HashAlgorithm::Sha256], &cancel, &|_, _| {})
+        .expect("hash arc_a failed");
+    let hash_b = hash::compute_file_hashes(&arc_b, &[HashAlgorithm::Sha256], &cancel, &|_, _| {})
+        .expect("hash arc_b failed");
+    assert_eq!(
+        hash_a.digests[0].hex, hash_b.digests[0].hex,
+        "deterministic .7z archives must have identical SHA-256"
+    );
+    assert_eq!(
+        std::fs::read(&arc_a).unwrap(),
+        std::fs::read(&arc_b).unwrap(),
+        "deterministic .7z archives must be byte-for-byte identical"
+    );
+
+    // 2. Inspect archive entries: .DS_Store excluded, EXIF stripped from sample.jpg, pixels preserved!
+    let src_a = ArchiveSource::Path(arc_a.to_string_lossy().into_owned());
+    let entries = engine.list_entries(&src_a, None).unwrap();
+    assert!(!entries.iter().any(|e| e.path.contains(".DS_Store")));
+    let jpg_entry = entries
+        .iter()
+        .find(|e| e.path == "photos/sample.jpg")
+        .expect("missing photos/sample.jpg in archive");
+    assert_eq!(jpg_entry.modified_unix_secs, Some(1_704_067_200));
+
+    let extracted_jpg = engine
+        .extract_entry_to_mem(&src_a, None, jpg_entry.index, 1024 * 1024, &cancel)
+        .expect("extract sample.jpg to mem failed");
+    assert!(
+        !extracted_jpg.windows(4).any(|w| w == b"Exif"),
+        "EXIF APP1 header must be stripped from archived JPEG"
+    );
+    assert!(
+        !extracted_jpg.windows(10).any(|w| w == b"SECRET-CAM"),
+        "camera serial EXIF payload must be stripped from archived JPEG"
+    );
+    assert!(extracted_jpg.len() < dirty_jpeg.len());
+
+    // Decoded pixels must remain bit-exact (lossless stripping)
+    let actual_pixels = image::load_from_memory(&extracted_jpg)
+        .expect("decode stripped archived jpeg")
+        .to_rgba8();
+    assert_eq!(actual_pixels, expected_pixels);
+
+    // Original source JPEG on disk must remain untouched (staged lazily in SecureTempDir)
+    assert_eq!(std::fs::read(run_a.join("photos/sample.jpg")).unwrap(), dirty_jpeg);
 
     let _ = std::fs::remove_dir_all(&work);
 }

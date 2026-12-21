@@ -1,26 +1,35 @@
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
-use std::io::{self, BufRead};
+use std::io::{self, BufRead, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use sealbox_core::{
-    Result, SealBoxError,
+    Result, SealBoxError, Zeroizing,
     archive::{
         ArchiveEntry, ArchiveFormat, CancelToken, CompressOptions, CompressionMethod,
         ConflictPolicy, ExtractOptions, OpenOptions, UpdateOperation, collect_compress_items,
         is_multi_volume_archive, parse_code_page,
     },
     batch::{BatchExtractOptions, extract_batch},
+    bench::{
+        BenchConfig, DEFAULT_BENCH_THREADS, DEFAULT_MEASURED_ROUNDS, DEFAULT_PROBE_CANDIDATES,
+        DEFAULT_SAMPLE_BYTES, DEFAULT_WARMUP_ROUNDS, format_bench_markdown, run_archive_benchmark,
+    },
     classifier::partition_for_high_speed,
+    diff::{
+        ArchiveDiffOptions, DiffStatus, TextDiffOptions, diff_archive_entry_text, diff_archives,
+        extract_changed_entries,
+    },
     encoding::{
         CodepageId, rank_encoding_candidates, recover_mojibake_sample_bytes,
         remap_mojibake_entry_name,
     },
     engine::{ArchiveEngine, ArchiveSource},
     filter::{ArchiveFilter, FilterOptions, collect_compress_items_filtered},
+    grep::{DEFAULT_MAX_MATCHES, GrepOptions, GrepPattern, grep_archive},
     hash::{
         HashAlgorithm, ManifestVerifyStatus, compute_file_hashes, format_manifest, verify_manifest,
     },
@@ -37,7 +46,15 @@ use sealbox_core::{
         probe_passwords_parallel,
     },
     recovery::{RecoveryConfig, RecoveryStrategy, RuleTransform, run_password_recovery},
+    recursive::{
+        DEFAULT_MAX_RECURSIVE_DEPTH, HARD_MAX_RECURSIVE_DEPTH, RecursiveExtractOptions,
+        RecursiveLayerStatus, extract_recursive,
+    },
     repair::{diagnose_7z_header, repair_zip},
+    reproducible::{
+        DEFAULT_FIXED_MTIME_UNIX, PrivacyPackOptions, apply_deterministic_compress_options,
+        prepare_reproducible_items,
+    },
     security::{
         SecureTempDir, ZipBombAssessment, ZipBombPolicy, ZipBombTracker, assess_archive_bomb_risk,
         read_regular_file_to_string_bounded, reject_if_symlink_or_reparse, sanitize_archive_path,
@@ -52,6 +69,7 @@ use sealbox_core::{
         export_cli_command_with_auth, format_extension,
     },
     vault::SqlitePasswordVault,
+    vault_import::{VaultImportFormat, import_passwords_from_file},
 };
 
 #[derive(Parser)]
@@ -106,7 +124,13 @@ enum Commands {
     Recover(Box<RecoverArgs>),
     /// Preview a single archive entry in RAM (text, hex dump, or image dimensions) with zero disk writes.
     Preview(Box<PreviewArgs>),
-    /// Manage local encrypted password vault entries, cloud sync, and 2FA keyfiles.
+    /// Compare two archives by metadata with zero extraction, optionally showing an in-memory unified text diff or extracting only changed entries.
+    Diff(Box<DiffArgs>),
+    /// Search inside an archive in RAM using literal, glob, or ReDoS-safe regular expression patterns.
+    Grep(Box<GrepArgs>),
+    /// Run the offline reproducible interleaved archive, password-probe, and streaming-hash benchmark suite.
+    Bench(Box<BenchArgs>),
+    /// Manage local encrypted password vault entries, master password rotation, batch import, cloud sync, and 2FA keyfiles.
     Vault(Box<VaultArgs>),
     /// List built-in compression presets and export PowerShell / Bash CLI automation scripts.
     Presets {
@@ -135,6 +159,30 @@ impl From<OverwriteMode> for ConflictPolicy {
             OverwriteMode::Skip => ConflictPolicy::Skip,
             OverwriteMode::Rename => ConflictPolicy::AutoRename,
             OverwriteMode::OverwriteOlder => ConflictPolicy::OverwriteOlder,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum VaultImportFormatArg {
+    /// Detect format automatically from file extension and content structure.
+    Auto,
+    /// One password per line (skipping blank lines and `#` comments).
+    #[value(name = "txt", alias = "lines", alias = "text")]
+    Txt,
+    /// RFC-4180 CSV with optional header row (`label`, `password`, `tags`, `priority`).
+    Csv,
+    /// JSON array or wrapper object (SealBox or legacy 7-Zip-Password-Manager format).
+    Json,
+}
+
+impl From<VaultImportFormatArg> for VaultImportFormat {
+    fn from(arg: VaultImportFormatArg) -> Self {
+        match arg {
+            VaultImportFormatArg::Auto => VaultImportFormat::Auto,
+            VaultImportFormatArg::Txt => VaultImportFormat::PlainTextLines,
+            VaultImportFormatArg::Csv => VaultImportFormat::Csv,
+            VaultImportFormatArg::Json => VaultImportFormat::Json,
         }
     }
 }
@@ -246,9 +294,12 @@ struct ExtractArgs {
     /// Conflict resolution policy when destination files already exist (`overwrite`, `skip`, `rename`, or `overwrite-older`).
     #[arg(long, alias = "conflict", value_enum, default_value = "overwrite")]
     overwrite: OverwriteMode,
-    /// Enable Smart Extract (avoids top-level scatter by creating an archive subfolder when needed).
-    #[arg(long, default_value_t = false)]
+    /// Enable Smart Extract (avoids top-level scatter by creating an archive subfolder when needed; default on for `--recursive`).
+    #[arg(long, default_value_t = false, conflicts_with = "no_smart")]
     smart: bool,
+    /// Disable Smart Extract (extract directly into `--output`; overrides the Smart Extract default in `--recursive` mode).
+    #[arg(long, default_value_t = false, conflicts_with = "smart")]
+    no_smart: bool,
     /// When `--smart` is enabled, strip a single redundant top-level directory matching the archive stem.
     #[arg(long, default_value_t = false)]
     strip_single_dir: bool,
@@ -258,6 +309,15 @@ struct ExtractArgs {
     /// Transparently unwrap double-layer `.tar.*` archives (`.tar.gz`, `.tar.zst`, `.tar.xz`, etc.) in one step.
     #[arg(long = "nested", alias = "transparent-nested", default_value_t = false)]
     nested: bool,
+    /// Opt-in multi-layer recursive extraction of inner archives (strict extension allowlist, cycle detection, and cross-layer quotas).
+    #[arg(long, default_value_t = false)]
+    recursive: bool,
+    /// Maximum recursion depth beyond the outer archive when `--recursive` is enabled (clamped to 8).
+    #[arg(long, default_value_t = DEFAULT_MAX_RECURSIVE_DEPTH)]
+    max_depth: u32,
+    /// Delete successfully extracted intermediate inner archives when `--recursive` is enabled (never deletes depth-0 outer or multi-volume archives).
+    #[arg(long, default_value_t = false)]
+    delete_intermediate: bool,
     /// Legacy filename code page override (e.g. `gbk`, `shift-jis`, `big5`, `utf8`, `936`, `932`).
     #[arg(long = "code-page", alias = "codepage")]
     code_page: Option<String>,
@@ -270,6 +330,9 @@ struct ExtractArgs {
     /// Delete source archive ONLY after extraction succeeds completely (refused on multi-volume archives).
     #[arg(long, default_value_t = false)]
     delete_source: bool,
+    /// Emit machine-readable JSON output (supported for `--recursive` extraction).
+    #[arg(long, default_value_t = false)]
+    json: bool,
 }
 
 #[derive(Args)]
@@ -396,6 +459,15 @@ struct CompressArgs {
     /// Apply a built-in compression preset by ID (see `sealbox presets`).
     #[arg(long)]
     preset: Option<String>,
+    /// Produce bit-reproducible archives (canonical entry order, fixed mtimes, single-threaded encoding).
+    #[arg(long, default_value_t = false)]
+    deterministic: bool,
+    /// Losslessly strip privacy metadata (EXIF/XMP/IPTC/comments/ancillary chunks) from JPEG and PNG inputs.
+    #[arg(long, default_value_t = false)]
+    strip_metadata: bool,
+    /// Fixed Unix timestamp (seconds since 1970-01-01T00:00:00Z) for deterministic archiving (implies `--deterministic`, overrides `SOURCE_DATE_EPOCH`).
+    #[arg(long)]
+    fixed_mtime: Option<i64>,
 }
 
 #[derive(Args)]
@@ -576,11 +648,109 @@ struct PreviewArgs {
 }
 
 #[derive(Args)]
+struct DiffArgs {
+    /// Baseline (left) archive path.
+    left: String,
+    /// Target (right) archive path.
+    right: String,
+    /// Optional password for the left archive.
+    #[arg(long)]
+    left_password: Option<String>,
+    /// Optional password for the right archive.
+    #[arg(long)]
+    right_password: Option<String>,
+    /// Ignore modification timestamps when comparing entries.
+    #[arg(long, default_value_t = false)]
+    ignore_timestamps: bool,
+    /// Omit explicit directory entries from comparison.
+    #[arg(long = "ignore-dirs", alias = "ignore-directories", default_value_t = false)]
+    ignore_dirs: bool,
+    /// Match archive paths case-insensitively.
+    #[arg(long, default_value_t = false)]
+    case_insensitive: bool,
+    /// Compute an in-memory bounded unified text diff for a single archive entry path.
+    #[arg(long)]
+    text_entry: Option<String>,
+    /// Extract ONLY `Added` and `Modified` entries from the right archive into `<OUTPUT_DIR>`.
+    #[arg(long)]
+    extract_changed: Option<PathBuf>,
+    /// Emit machine-readable JSON output.
+    #[arg(long, default_value_t = false)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct GrepArgs {
+    /// Search pattern (literal substring by default, or use `--regex` / `--glob`).
+    pattern: String,
+    /// Archive path to search in memory.
+    archive: String,
+    /// Interpret `<PATTERN>` as a ReDoS-safe regular expression.
+    #[arg(long, default_value_t = false, conflicts_with = "glob")]
+    regex: bool,
+    /// Interpret `<PATTERN>` as a wildcard glob (`*`, `?`, `[a-z]`).
+    #[arg(long, default_value_t = false, conflicts_with = "regex")]
+    glob: bool,
+    /// Case-insensitive matching.
+    #[arg(short = 'i', long, default_value_t = false)]
+    ignore_case: bool,
+    /// Only search archive entries matching these path globs (repeatable).
+    #[arg(long = "include")]
+    include: Vec<String>,
+    /// Skip archive entries matching these path globs (repeatable).
+    #[arg(long = "exclude")]
+    exclude: Vec<String>,
+    /// Maximum total matches collected across the archive.
+    #[arg(long, default_value_t = DEFAULT_MAX_MATCHES)]
+    max_matches: usize,
+    /// Number of surrounding context lines to capture before and after each match.
+    #[arg(short = 'C', long, default_value_t = 0)]
+    context: usize,
+    /// Optional archive password (also reads `SEALBOX_PASSWORD` env var).
+    #[arg(short = 'p', long)]
+    password: Option<String>,
+    /// Read archive password as a single line from stdin.
+    #[arg(long, default_value_t = false, conflicts_with = "password")]
+    password_stdin: bool,
+    /// Optional 2FA keyfile combined with `--password` (or keyfile-only).
+    #[arg(long)]
+    keyfile: Option<PathBuf>,
+    /// Emit machine-readable JSON output.
+    #[arg(long, default_value_t = false)]
+    json: bool,
+}
+
+#[derive(Args)]
+struct BenchArgs {
+    /// Deterministic synthetic corpus size in MiB (conflicts with `--sample-kib`; default 2 MiB).
+    #[arg(long, conflicts_with = "sample_kib")]
+    sample_mib: Option<u64>,
+    /// Deterministic synthetic corpus size in KiB (for fast smoke/CI runs; conflicts with `--sample-mib`).
+    #[arg(long, conflicts_with = "sample_mib")]
+    sample_kib: Option<u64>,
+    /// Number of steady-state measured rounds pooled into statistics.
+    #[arg(long, default_value_t = DEFAULT_MEASURED_ROUNDS)]
+    rounds: usize,
+    /// Number of warmup rounds retained separately before steady-state measurement.
+    #[arg(long, default_value_t = DEFAULT_WARMUP_ROUNDS)]
+    warmup: usize,
+    /// Worker threads locked across all benchmark cases (0 = auto-detect logical CPUs once).
+    #[arg(short = 't', long, default_value_t = DEFAULT_BENCH_THREADS)]
+    threads: u32,
+    /// Number of deterministic password candidates evaluated per password-probe round.
+    #[arg(long, default_value_t = DEFAULT_PROBE_CANDIDATES)]
+    probe_candidates: usize,
+    /// Emit machine-readable JSON report instead of Markdown.
+    #[arg(long, default_value_t = false)]
+    json: bool,
+}
+
+#[derive(Args)]
 struct VaultArgs {
-    /// Path to the `.sbvault` database file (required for add, list, delete, sync).
+    /// Path to the `.sbvault` database file (required for add, list, delete, rekey, import, sync).
     #[arg(long, global = true)]
     path: Option<PathBuf>,
-    /// Master password for unlocking `--path` (required for add, list, delete, sync; also reads `SEALBOX_MASTER_PASSWORD` env var).
+    /// Master password for unlocking `--path` (required for add, list, delete, rekey, import, sync; also reads `SEALBOX_MASTER_PASSWORD` env var).
     #[arg(long, global = true)]
     master_password: Option<String>,
     /// Read vault master password as a single line from stdin.
@@ -662,6 +832,69 @@ enum VaultAction {
         #[arg(long)]
         id: i64,
     },
+    /// Rotate the vault master password atomically, re-encrypting all records and tombstones.
+    Rekey {
+        /// New master password passed directly (avoid in shared shells; prefer `--new-master-password-env`, `--new-master-password-file`, or interactive prompt).
+        #[arg(
+            long,
+            conflicts_with_all = [
+                "new_master_password_env",
+                "new_master_password_file",
+                "new_master_password_stdin",
+            ]
+        )]
+        new_master_password: Option<String>,
+        /// Name of an environment variable holding the new master password.
+        #[arg(
+            long,
+            value_name = "VAR",
+            conflicts_with_all = [
+                "new_master_password",
+                "new_master_password_file",
+                "new_master_password_stdin",
+            ]
+        )]
+        new_master_password_env: Option<String>,
+        /// Path to a regular UTF-8 file containing the new master password (trailing CR/LF trimmed; symlinks/reparse points rejected).
+        #[arg(
+            long,
+            value_name = "PATH",
+            conflicts_with_all = [
+                "new_master_password",
+                "new_master_password_env",
+                "new_master_password_stdin",
+            ]
+        )]
+        new_master_password_file: Option<PathBuf>,
+        /// Read the new master password as a single line from stdin.
+        #[arg(
+            long,
+            default_value_t = false,
+            conflicts_with_all = [
+                "new_master_password",
+                "new_master_password_env",
+                "new_master_password_file",
+            ]
+        )]
+        new_master_password_stdin: bool,
+        /// Emit machine-readable JSON status output (never contains passwords).
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
+    /// Batch-import passwords from a UTF-8 TXT, CSV, or JSON file (with deduplication and zero plaintext output).
+    Import {
+        /// Path to the password file to import (`.txt`, `.csv`, `.json`, or auto-detected).
+        file: PathBuf,
+        /// Input file format (`auto`, `txt`, `csv`, or `json`).
+        #[arg(short = 'f', long, value_enum, default_value = "auto")]
+        format: VaultImportFormatArg,
+        /// Optional default tag merged onto every newly imported entry.
+        #[arg(long)]
+        tag: Option<String>,
+        /// Emit machine-readable JSON import report (never contains passwords).
+        #[arg(long, default_value_t = false)]
+        json: bool,
+    },
     /// Synchronize the encrypted vault bidirectionally with a cloud-synced directory.
     Sync {
         /// Remote/synced directory containing the shared encrypted `.sbvault` copy.
@@ -727,6 +960,8 @@ struct ExportScriptArgs {
 
 const ENV_PASSWORD: &str = "SEALBOX_PASSWORD";
 const ENV_MASTER_PASSWORD: &str = "SEALBOX_MASTER_PASSWORD";
+const ENV_NEW_MASTER_PASSWORD: &str = "SEALBOX_NEW_MASTER_PASSWORD";
+const MAX_SECRET_FILE_BYTES: u64 = 64 * 1024;
 
 fn load_engine(explicit: Option<&Path>) -> Result<SevenZipEngine> {
     match explicit {
@@ -965,6 +1200,172 @@ fn read_secret_from_env(env_var: &str) -> Option<SecretPassword> {
             }
         }
         Err(_) => None,
+    }
+}
+
+fn read_required_secret_from_env(var_name: &str, label: &str) -> Result<SecretPassword> {
+    let trimmed = var_name.trim();
+    if trimmed.is_empty() {
+        return Err(SealBoxError::Vault(format!(
+            "environment variable name for {label} must not be empty"
+        )));
+    }
+    match std::env::var(trimmed) {
+        Ok(val) => {
+            let secret = SecretPassword::new(val);
+            if secret.is_empty() {
+                return Err(SealBoxError::Vault(format!(
+                    "{label} environment variable '{}' is empty",
+                    sanitize_for_terminal(trimmed)
+                )));
+            }
+            Ok(secret)
+        }
+        Err(_) => Err(SealBoxError::Vault(format!(
+            "{label} environment variable '{}' is not set",
+            sanitize_for_terminal(trimmed)
+        ))),
+    }
+}
+
+/// Reads a bounded regular UTF-8 secret file (rejecting symlinks/reparse points and oversized files)
+/// into a zeroizing buffer, trims trailing CR/LF line endings, and rejects empty secrets.
+fn read_secret_from_file(path: &Path, label: &str) -> Result<SecretPassword> {
+    let mut raw = Zeroizing::new(read_regular_file_to_string_bounded(
+        path,
+        MAX_SECRET_FILE_BYTES,
+    )?);
+    while raw.ends_with(['\r', '\n']) {
+        raw.pop();
+    }
+    if raw.is_empty() {
+        return Err(SealBoxError::Vault(format!("{label} file is empty")));
+    }
+    Ok(SecretPassword::new(std::mem::take(&mut *raw)))
+}
+
+#[cfg(windows)]
+fn prompt_masked_secret(prompt: &str, label: &str) -> Result<SecretPassword> {
+    use std::io::Write as _;
+
+    const STD_INPUT_HANDLE: u32 = 0xFFFF_FFF6;
+    const ENABLE_ECHO_INPUT: u32 = 0x0004;
+
+    unsafe extern "system" {
+        fn GetStdHandle(n_std_handle: u32) -> *mut std::ffi::c_void;
+        fn GetConsoleMode(h_console_handle: *mut std::ffi::c_void, lp_mode: *mut u32) -> i32;
+        fn SetConsoleMode(h_console_handle: *mut std::ffi::c_void, dw_mode: u32) -> i32;
+    }
+
+    struct ConsoleEchoGuard {
+        handle: *mut std::ffi::c_void,
+        original_mode: u32,
+    }
+
+    impl Drop for ConsoleEchoGuard {
+        fn drop(&mut self) {
+            // SAFETY: `handle` and `original_mode` were obtained from `GetStdHandle` + `GetConsoleMode`.
+            unsafe {
+                let _ = SetConsoleMode(self.handle, self.original_mode);
+            }
+        }
+    }
+
+    let mut stderr = io::stderr();
+    write!(stderr, "{prompt}")?;
+    stderr.flush()?;
+
+    // SAFETY: Standard Win32 console handle query on the process's stdin handle.
+    let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    let invalid_handle = std::ptr::without_provenance_mut::<std::ffi::c_void>(usize::MAX);
+    let mut mode: u32 = 0;
+    if handle.is_null()
+        || handle == invalid_handle
+        || unsafe { GetConsoleMode(handle, &mut mode) } == 0
+    {
+        return Err(SealBoxError::Vault(
+            "interactive password prompt requires a console terminal".into(),
+        ));
+    }
+    if unsafe { SetConsoleMode(handle, mode & !ENABLE_ECHO_INPUT) } == 0 {
+        return Err(SealBoxError::Vault(
+            "failed to disable terminal echo for password prompt".into(),
+        ));
+    }
+    let _guard = ConsoleEchoGuard {
+        handle,
+        original_mode: mode,
+    };
+
+    let stdin = io::stdin();
+    let res = read_secret_line_from_reader(stdin.lock(), label);
+    drop(_guard);
+    let _ = writeln!(io::stderr());
+    res
+}
+
+#[cfg(not(windows))]
+fn prompt_masked_secret(prompt: &str, label: &str) -> Result<SecretPassword> {
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+
+    struct UnixEchoGuard;
+
+    impl Drop for UnixEchoGuard {
+        fn drop(&mut self) {
+            let _ = Command::new("stty")
+                .arg("echo")
+                .stdin(Stdio::inherit())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+
+    let mut stderr = io::stderr();
+    write!(stderr, "{prompt}")?;
+    stderr.flush()?;
+
+    let status = Command::new("stty")
+        .arg("-echo")
+        .stdin(Stdio::inherit())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| SealBoxError::Vault(format!("failed to disable terminal echo: {e}")))?;
+    if !status.success() {
+        return Err(SealBoxError::Vault(
+            "failed to disable terminal echo for password prompt".into(),
+        ));
+    }
+    let _guard = UnixEchoGuard;
+
+    let stdin = io::stdin();
+    let res = read_secret_line_from_reader(stdin.lock(), label);
+    drop(_guard);
+    let _ = writeln!(io::stderr());
+    res
+}
+
+fn ensure_existing_vault_path(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if is_symlink_or_reparse(&meta) {
+                return Err(SealBoxError::UnsafePath(path.display().to_string()));
+            }
+            if !meta.is_file() {
+                return Err(SealBoxError::Vault(format!(
+                    "vault path is not a regular file: {}",
+                    sanitize_for_terminal(&path.display().to_string())
+                )));
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Err(SealBoxError::NotFound(format!(
+            "vault file not found: {}",
+            sanitize_for_terminal(&path.display().to_string())
+        ))),
+        Err(err) => Err(SealBoxError::Io(err)),
     }
 }
 
@@ -1372,6 +1773,9 @@ fn run(cli: Cli) -> Result<()> {
         Commands::Diagnose7z(args) => cmd_diagnose_7z(*args),
         Commands::Recover(args) => cmd_recover(lib_ref, *args),
         Commands::Preview(args) => cmd_preview(lib_ref, *args),
+        Commands::Diff(args) => cmd_diff(lib_ref, *args),
+        Commands::Grep(args) => cmd_grep(lib_ref, *args),
+        Commands::Bench(args) => cmd_bench(lib_ref, *args),
         Commands::Vault(args) => cmd_vault(*args),
         Commands::Presets { action } => cmd_presets(action),
     }
@@ -1546,9 +1950,168 @@ fn cmd_extract(lib_override: Option<&Path>, args: ExtractArgs) -> Result<()> {
 
     let code_page = parse_optional_native_code_page(args.code_page.as_deref())?;
     let engine = load_engine(lib_override)?;
-    let src = ArchiveSource::Path(args.archive.clone());
     let cancel = CancelToken::new();
     let conflict_policy = ConflictPolicy::from(args.overwrite);
+
+    if args.recursive {
+        if code_page.is_some() {
+            return Err(SealBoxError::UnsupportedFormat(
+                "--code-page is not supported with --recursive extraction".into(),
+            ));
+        }
+        if args.keyfile.is_some() && args.vault.is_some() {
+            return Err(SealBoxError::UnsupportedFormat(
+                "--keyfile cannot be combined with --vault during --recursive extraction".into(),
+            ));
+        }
+
+        let explicit_pwd =
+            resolve_explicit_password(args.password, args.password_stdin, args.keyfile.as_deref())?;
+        let vault_db = match args.vault {
+            Some(vault_path) => {
+                let master_secret = resolve_secret_input(
+                    args.master_password,
+                    args.master_password_stdin,
+                    ENV_MASTER_PASSWORD,
+                    "master password",
+                )?
+                .ok_or_else(|| {
+                    SealBoxError::Vault(
+                        "--master-password, --master-password-stdin, or SEALBOX_MASTER_PASSWORD is required when using --vault"
+                            .into(),
+                    )
+                })?;
+                Some(SqlitePasswordVault::open(&vault_path, &master_secret)?)
+            }
+            None => {
+                if args.master_password.is_some() || args.master_password_stdin {
+                    return Err(SealBoxError::Vault(
+                        "--vault <PATH> is required when using --master-password or --master-password-stdin"
+                            .into(),
+                    ));
+                }
+                None
+            }
+        };
+
+        let probe_threads = if args.threads == 0 {
+            std::thread::available_parallelism()
+                .map(|n| n.get().min(8))
+                .unwrap_or(4)
+        } else {
+            args.threads as usize
+        };
+
+        let mut rec_opts = RecursiveExtractOptions {
+            max_depth: args.max_depth,
+            delete_intermediate: args.delete_intermediate,
+            smart_extract: !args.no_smart,
+            extract_options: ExtractOptions {
+                conflict_policy,
+                threads: args.threads,
+                max_total_uncompressed_bytes: args.max_bytes,
+                filter_junk: args.filter_junk,
+                ..ExtractOptions::default()
+            },
+            probe_threads,
+            ..RecursiveExtractOptions::default()
+        };
+        if let Some(cap) = args.max_bytes {
+            rec_opts.max_total_bytes = cap;
+        }
+
+        if !args.json && args.max_depth > HARD_MAX_RECURSIVE_DEPTH {
+            eprintln!(
+                "Warning: --max-depth {} exceeds hard ceiling ({HARD_MAX_RECURSIVE_DEPTH}); clamping to {HARD_MAX_RECURSIVE_DEPTH}.",
+                args.max_depth
+            );
+        }
+
+        let base_output = PathBuf::from(&args.output);
+        let start = Instant::now();
+        let report = extract_recursive(
+            &engine,
+            Path::new(&args.archive),
+            &base_output,
+            explicit_pwd.as_ref(),
+            vault_db.as_ref(),
+            &rec_opts,
+            &cancel,
+            &|_| {},
+        )?;
+
+        if args.delete_source {
+            fs::remove_file(&args.archive)?;
+        }
+
+        if args.json {
+            println!("{}", sealbox_core::to_json_pretty(&report)?);
+            return Ok(());
+        }
+
+        for ev in &report.events {
+            let safe_arc = sanitize_for_terminal(&ev.archive_path.display().to_string());
+            match &ev.status {
+                RecursiveLayerStatus::Extracted => {
+                    let out_display = ev
+                        .output_dir
+                        .as_ref()
+                        .map(|p| sanitize_for_terminal(&p.display().to_string()))
+                        .unwrap_or_else(|| "-".to_string());
+                    let vault_tag = ev
+                        .matched_password_id
+                        .map(|id| format!(" [vault #{id}]"))
+                        .unwrap_or_default();
+                    let del_tag = if ev.intermediate_deleted {
+                        " [intermediate deleted]"
+                    } else {
+                        ""
+                    };
+                    println!(
+                        "  [depth={}] EXTRACTED    {safe_arc} -> {out_display} ({} entries, {} bytes){vault_tag}{del_tag}",
+                        ev.depth, ev.entries_extracted, ev.bytes_extracted
+                    );
+                }
+                RecursiveLayerStatus::CycleSkipped => {
+                    println!("  [depth={}] CYCLE        {safe_arc} (SHA-256 already seen)", ev.depth);
+                }
+                RecursiveLayerStatus::DepthLimitReached => {
+                    println!("  [depth={}] DEPTH_LIMIT  {safe_arc}", ev.depth);
+                }
+                RecursiveLayerStatus::SkippedUnreadable { reason } => {
+                    println!(
+                        "  [depth={}] SKIPPED      {safe_arc} ({})",
+                        ev.depth,
+                        sanitize_for_terminal(reason)
+                    );
+                }
+            }
+        }
+
+        println!(
+            "Recursive extract finished in {:?}: archives_extracted={}, max_depth_reached={}, total_entries={}, total_bytes={}, cycles_detected={}, intermediates_deleted={}, skipped_unreadable={}, output={}",
+            start.elapsed(),
+            report.archives_extracted,
+            report.max_depth_reached,
+            report.total_entries_extracted,
+            report.total_bytes_extracted,
+            report.cycles_detected,
+            report.intermediates_deleted,
+            report.skipped_unreadable,
+            sanitize_for_terminal(&report.final_output_dir.display().to_string())
+        );
+
+        if args.delete_source {
+            println!(
+                "Deleted source archive: {}",
+                sanitize_for_terminal(&args.archive)
+            );
+        }
+
+        return Ok(());
+    }
+
+    let src = ArchiveSource::Path(args.archive.clone());
 
     let effective_pwd = resolve_read_password(
         &engine,
@@ -2040,7 +2603,7 @@ fn cmd_compress(lib_override: Option<&Path>, args: CompressArgs) -> Result<()> {
         include_globs: Vec::new(),
     };
     let filter = ArchiveFilter::new(filter_opts);
-    let items = collect_compress_items_filtered(&args.inputs, &filter)?;
+    let mut items = collect_compress_items_filtered(&args.inputs, &filter)?;
     if items.is_empty() {
         return Err(SealBoxError::NotFound(
             "no input items remained after applying filter rules".into(),
@@ -2048,7 +2611,7 @@ fn cmd_compress(lib_override: Option<&Path>, args: CompressArgs) -> Result<()> {
     }
 
     let engine = load_engine(lib_override)?;
-    let opts = CompressOptions {
+    let mut opts = CompressOptions {
         format: archive_format,
         method: compression_method,
         level: Some(effective_level),
@@ -2063,6 +2626,48 @@ fn cmd_compress(lib_override: Option<&Path>, args: CompressArgs) -> Result<()> {
         comment: args.comment,
         sfx_stub_path: None,
     };
+
+    let effective_deterministic = args.deterministic || args.fixed_mtime.is_some();
+    let (_repro_staging_guard, repro_summary) = if effective_deterministic || args.strip_metadata {
+        let privacy_opts = PrivacyPackOptions {
+            deterministic: effective_deterministic,
+            fixed_mtime_unix: args.fixed_mtime.unwrap_or(DEFAULT_FIXED_MTIME_UNIX),
+            respect_source_date_epoch: args.fixed_mtime.is_none(),
+            strip_os_junk: effective_exclude_junk,
+            strip_image_metadata: args.strip_metadata,
+            strip_owner_metadata: true,
+            sort_entries: effective_deterministic,
+        };
+        let (prepared_items, staging_guard, summary) =
+            prepare_reproducible_items(&items, &privacy_opts)?;
+        if prepared_items.is_empty() {
+            return Err(SealBoxError::NotFound(
+                "no input items remained after privacy/reproducible sanitization".into(),
+            ));
+        }
+        items = prepared_items;
+        opts = apply_deterministic_compress_options(&opts, &privacy_opts);
+        (staging_guard, Some(summary))
+    } else {
+        (None, None)
+    };
+
+    if let Some(ref summary) = repro_summary {
+        if summary.images_stripped_count > 0 {
+            println!(
+                "Privacy strip: sanitized {} image(s), removed {} metadata byte(s)",
+                summary.images_stripped_count, summary.total_metadata_bytes_stripped
+            );
+        }
+        if let Some(mtime) = summary.effective_mtime_unix {
+            let src_tag = if summary.used_source_date_epoch {
+                " (SOURCE_DATE_EPOCH)"
+            } else {
+                ""
+            };
+            println!("Deterministic mode: fixed_mtime={mtime}{src_tag}, threads=1");
+        }
+    }
 
     let cancel = CancelToken::new();
     let start = Instant::now();
@@ -2193,6 +2798,311 @@ fn cmd_compress(lib_override: Option<&Path>, args: CompressArgs) -> Result<()> {
         );
     }
 
+    Ok(())
+}
+
+fn format_diff_json_object(fields: &[(&str, String)]) -> String {
+    let mut out = String::from("{\n");
+    for (idx, (key, value_json)) in fields.iter().enumerate() {
+        out.push_str("  \"");
+        out.push_str(key);
+        out.push_str("\": ");
+        for (line_idx, line) in value_json.lines().enumerate() {
+            if line_idx > 0 {
+                out.push('\n');
+                out.push_str("  ");
+            }
+            out.push_str(line);
+        }
+        if idx + 1 < fields.len() {
+            out.push(',');
+        }
+        out.push('\n');
+    }
+    out.push('}');
+    out
+}
+
+fn cmd_diff(lib_override: Option<&Path>, args: DiffArgs) -> Result<()> {
+    let engine = load_engine(lib_override)?;
+    let left_src = ArchiveSource::Path(args.left);
+    let right_src = ArchiveSource::Path(args.right);
+    let left_pw = args.left_password.map(SecretPassword::new);
+    let right_pw = args.right_password.map(SecretPassword::new);
+
+    let diff_opts = ArchiveDiffOptions {
+        ignore_timestamps: args.ignore_timestamps,
+        ignore_directories: args.ignore_dirs,
+        case_insensitive_paths: args.case_insensitive,
+    };
+
+    let report = diff_archives(
+        &engine,
+        &left_src,
+        left_pw.as_ref(),
+        &right_src,
+        right_pw.as_ref(),
+        &diff_opts,
+    )?;
+
+    let cancel = CancelToken::new();
+
+    let text_report = match args.text_entry.as_deref() {
+        Some(entry_path) => {
+            let diff_entry = report.find_entry(entry_path).ok_or_else(|| {
+                SealBoxError::NotFound(format!(
+                    "entry '{}' not found in either archive",
+                    sanitize_for_terminal(entry_path)
+                ))
+            })?;
+            Some(diff_archive_entry_text(
+                &engine,
+                &left_src,
+                left_pw.as_ref(),
+                &right_src,
+                right_pw.as_ref(),
+                diff_entry,
+                &TextDiffOptions::default(),
+                &cancel,
+            )?)
+        }
+        None => None,
+    };
+
+    let extract_summary = match args.extract_changed.as_deref() {
+        Some(out_dir) => {
+            reject_if_symlink_or_reparse(out_dir)?;
+            fs::create_dir_all(out_dir)?;
+            let extract_opts = ExtractOptions {
+                output_dir: out_dir.to_string_lossy().into_owned(),
+                ..ExtractOptions::default()
+            };
+            Some(extract_changed_entries(
+                &engine,
+                &right_src,
+                right_pw.as_ref(),
+                &report,
+                &extract_opts,
+                &cancel,
+                &|_| {},
+            )?)
+        }
+        None => None,
+    };
+
+    if args.json {
+        match (&text_report, &extract_summary) {
+            (None, None) => {
+                println!("{}", sealbox_core::to_json_pretty(&report)?);
+            }
+            (Some(tr), None) => {
+                println!("{}", sealbox_core::to_json_pretty(tr)?);
+            }
+            (None, Some(ex)) => {
+                let json = format_diff_json_object(&[
+                    ("diff", sealbox_core::to_json_pretty(&report)?),
+                    ("extracted", sealbox_core::to_json_pretty(ex)?),
+                ]);
+                println!("{json}");
+            }
+            (Some(tr), Some(ex)) => {
+                let json = format_diff_json_object(&[
+                    ("diff", sealbox_core::to_json_pretty(&report)?),
+                    ("text_diff", sealbox_core::to_json_pretty(tr)?),
+                    ("extracted", sealbox_core::to_json_pretty(ex)?),
+                ]);
+                println!("{json}");
+            }
+        }
+        return Ok(());
+    }
+
+    if let Some(ref tr) = text_report {
+        for line in tr.to_unified_diff().lines() {
+            println!("{}", sanitize_for_terminal(line));
+        }
+        if tr.is_identical() {
+            println!("(entries are identical)");
+        }
+        if tr.truncated {
+            println!(
+                "(text diff truncated: left={} lines, right={} lines)",
+                tr.left_line_count, tr.right_line_count
+            );
+        }
+    } else {
+        let s = &report.summary;
+        println!(
+            "Diff: {} vs {} (+{} added, -{} removed, ~{} modified, T{} timestamp-only, ={} unchanged)",
+            sanitize_for_terminal(&report.left_label),
+            sanitize_for_terminal(&report.right_label),
+            s.added,
+            s.removed,
+            s.modified,
+            s.timestamp_only,
+            s.unchanged
+        );
+        if !s.has_differences() {
+            println!("No differences found.");
+        } else {
+            for entry in report.differences() {
+                let tag = match entry.status {
+                    DiffStatus::Added => "+",
+                    DiffStatus::Removed => "-",
+                    DiffStatus::Modified => "~",
+                    DiffStatus::TimestampOnly => "T",
+                    DiffStatus::Unchanged => "=",
+                };
+                let kind = if entry.is_dir { "D" } else { "F" };
+                println!(
+                    "  [{tag}{kind}] {:>+10}  {}",
+                    entry.size_delta_bytes,
+                    sanitize_for_terminal(&entry.path)
+                );
+            }
+        }
+    }
+
+    if let (Some(ex), Some(out_dir)) = (&extract_summary, args.extract_changed.as_deref()) {
+        println!(
+            "Extracted {} changed entr(y/ies) ({} bytes) -> {}",
+            ex.extracted_indices.len(),
+            ex.total_uncompressed_bytes,
+            sanitize_for_terminal(&out_dir.display().to_string())
+        );
+    }
+
+    Ok(())
+}
+
+fn cmd_grep(lib_override: Option<&Path>, args: GrepArgs) -> Result<()> {
+    let engine = load_engine(lib_override)?;
+    let effective_pwd =
+        resolve_explicit_password(args.password, args.password_stdin, args.keyfile.as_deref())?;
+    let src = ArchiveSource::Path(args.archive);
+    let cancel = CancelToken::new();
+
+    let case_sensitive = !args.ignore_case;
+    let query = if args.regex {
+        GrepPattern::regex(args.pattern, case_sensitive)
+    } else if args.glob {
+        GrepPattern::glob(args.pattern, case_sensitive)
+    } else {
+        GrepPattern::literal(args.pattern, case_sensitive)
+    };
+
+    let opts = GrepOptions {
+        path_filter: FilterOptions {
+            include_globs: args.include,
+            exclude_globs: args.exclude,
+            ..FilterOptions::default()
+        },
+        max_matches: args.max_matches,
+        context_lines: args.context,
+        ..GrepOptions::default()
+    };
+
+    let report = grep_archive(
+        &engine,
+        &src,
+        effective_pwd.as_ref(),
+        &query,
+        &opts,
+        &cancel,
+        &|_| {},
+    )?;
+
+    if args.json {
+        println!("{}", sealbox_core::to_json_pretty(&report)?);
+        return Ok(());
+    }
+
+    for m in &report.matches {
+        let safe_path = sanitize_for_terminal(&m.entry_path);
+        let before_start = m.line_number.saturating_sub(m.before_context.len());
+        for (offset, ctx_line) in m.before_context.iter().enumerate() {
+            println!(
+                "{safe_path}-{}- {}",
+                before_start + offset,
+                sanitize_for_terminal(ctx_line)
+            );
+        }
+        println!(
+            "{safe_path}:{}:{}: {}",
+            m.line_number,
+            m.column,
+            sanitize_for_terminal(&m.line_text)
+        );
+        for (offset, ctx_line) in m.after_context.iter().enumerate() {
+            println!(
+                "{safe_path}-{}- {}",
+                m.line_number + 1 + offset,
+                sanitize_for_terminal(ctx_line)
+            );
+        }
+    }
+
+    let mut flags = String::new();
+    if report.truncated {
+        flags.push_str(", truncated");
+    }
+    if report.cancelled {
+        flags.push_str(", cancelled");
+    }
+    println!(
+        "Matches: {} in {} file(s) (scanned={} files / {} bytes, skipped_binary={}, skipped_oversized={}{flags})",
+        report.matches.len(),
+        report.files_matched,
+        report.files_scanned,
+        report.bytes_scanned,
+        report.files_skipped_binary,
+        report.files_skipped_oversized
+    );
+
+    Ok(())
+}
+
+fn resolve_bench_sample_bytes(sample_mib: Option<u64>, sample_kib: Option<u64>) -> Result<u64> {
+    let bytes = match (sample_mib, sample_kib) {
+        (Some(mib), None) => mib.checked_mul(1024 * 1024).ok_or_else(|| {
+            SealBoxError::LimitExceeded("--sample-mib value overflowed byte size".into())
+        })?,
+        (None, Some(kib)) => kib.checked_mul(1024).ok_or_else(|| {
+            SealBoxError::LimitExceeded("--sample-kib value overflowed byte size".into())
+        })?,
+        (None, None) => DEFAULT_SAMPLE_BYTES,
+        (Some(_), Some(_)) => {
+            return Err(SealBoxError::UnsupportedFormat(
+                "specify either --sample-mib or --sample-kib, not both".into(),
+            ));
+        }
+    };
+    if bytes == 0 {
+        return Err(SealBoxError::UnsupportedFormat(
+            "benchmark corpus size (--sample-mib / --sample-kib) must be greater than 0".into(),
+        ));
+    }
+    Ok(bytes)
+}
+
+fn cmd_bench(lib_override: Option<&Path>, args: BenchArgs) -> Result<()> {
+    let sample_bytes = resolve_bench_sample_bytes(args.sample_mib, args.sample_kib)?;
+    let engine = load_engine(lib_override)?;
+    let cancel = CancelToken::new();
+    let cfg = BenchConfig {
+        sample_bytes,
+        warmup_rounds: args.warmup,
+        measured_rounds: args.rounds,
+        threads: args.threads,
+        probe_candidates: args.probe_candidates,
+    };
+    let report = run_archive_benchmark(&engine, &cfg, &cancel)?;
+
+    if args.json {
+        println!("{}", sealbox_core::to_json_pretty(&report)?);
+    } else {
+        print!("{}", format_bench_markdown(&report));
+    }
     Ok(())
 }
 
@@ -2879,18 +3789,24 @@ fn cmd_vault(args: VaultArgs) -> Result<()> {
     let vault_path = args.path.ok_or_else(|| {
         SealBoxError::Vault("--path <VAULT_PATH> is required for this vault command".into())
     })?;
-    let master_secret = resolve_secret_input(
+    let allow_interactive_current = matches!(args.action, VaultAction::Rekey { .. });
+    let master_secret = match resolve_secret_input(
         args.master_password,
         args.master_password_stdin,
         ENV_MASTER_PASSWORD,
         "master password",
-    )?
-    .ok_or_else(|| {
-        SealBoxError::Vault(
-            "--master-password, --master-password-stdin, or SEALBOX_MASTER_PASSWORD is required for this vault command"
-                .into(),
-        )
-    })?;
+    )? {
+        Some(secret) => secret,
+        None if allow_interactive_current && io::stdin().is_terminal() => {
+            prompt_masked_secret("Current master password: ", "current master password")?
+        }
+        None => {
+            return Err(SealBoxError::Vault(
+                "--master-password, --master-password-stdin, or SEALBOX_MASTER_PASSWORD is required for this vault command"
+                    .into(),
+            ));
+        }
+    };
 
     match args.action {
         VaultAction::Add {
@@ -2943,6 +3859,105 @@ fn cmd_vault(args: VaultArgs) -> Result<()> {
                 return Err(SealBoxError::NotFound(format!(
                     "vault password entry #{id} not found"
                 )));
+            }
+        }
+        VaultAction::Rekey {
+            new_master_password,
+            new_master_password_env,
+            new_master_password_file,
+            new_master_password_stdin,
+            json,
+        } => {
+            if args.master_password_stdin && new_master_password_stdin {
+                return Err(SealBoxError::Vault(
+                    "cannot specify both --master-password-stdin and --new-master-password-stdin on vault rekey"
+                        .into(),
+                ));
+            }
+            ensure_existing_vault_path(&vault_path)?;
+
+            let new_master_secret = if let Some(raw_pw) = new_master_password {
+                let secret = SecretPassword::new(raw_pw);
+                if secret.is_empty() {
+                    return Err(SealBoxError::Vault(
+                        "new master password must not be empty".into(),
+                    ));
+                }
+                secret
+            } else if let Some(var_name) = new_master_password_env {
+                read_required_secret_from_env(&var_name, "new master password")?
+            } else if let Some(file_path) = new_master_password_file {
+                read_secret_from_file(&file_path, "new master password")?
+            } else if new_master_password_stdin {
+                let stdin = io::stdin();
+                read_secret_line_from_reader(stdin.lock(), "new master password")?
+            } else if let Some(env_secret) = read_secret_from_env(ENV_NEW_MASTER_PASSWORD) {
+                env_secret
+            } else if io::stdin().is_terminal() {
+                let first =
+                    prompt_masked_secret("New master password: ", "new master password")?;
+                let confirm = prompt_masked_secret(
+                    "Confirm new master password: ",
+                    "new master password confirmation",
+                )?;
+                if first.expose() != confirm.expose() {
+                    return Err(SealBoxError::Vault(
+                        "new master passwords do not match".into(),
+                    ));
+                }
+                first
+            } else {
+                return Err(SealBoxError::Vault(
+                    "new master password is required: pass --new-master-password-env, --new-master-password-file, --new-master-password-stdin, --new-master-password, SEALBOX_NEW_MASTER_PASSWORD, or run interactively in a terminal"
+                        .into(),
+                ));
+            };
+
+            let db = SqlitePasswordVault::open(&vault_path, &master_secret)?;
+            db.change_master_password(&master_secret, &new_master_secret)?;
+
+            if json {
+                let path_json = sealbox_core::to_json_pretty(&vault_path.display().to_string())?;
+                println!("{{\n  \"rekeyed\": true,\n  \"vault_path\": {path_json}\n}}");
+            } else {
+                println!(
+                    "Rotated master password for vault: {}",
+                    sanitize_for_terminal(&vault_path.display().to_string())
+                );
+            }
+        }
+        VaultAction::Import {
+            file,
+            format,
+            tag,
+            json,
+        } => {
+            let db = SqlitePasswordVault::open(&vault_path, &master_secret)?;
+            let report = import_passwords_from_file(
+                &db,
+                &file,
+                VaultImportFormat::from(format),
+                tag.as_deref(),
+            )?;
+
+            if json {
+                println!("{}", sealbox_core::to_json_pretty(&report)?);
+            } else {
+                let fmt_label = match report.detected_format {
+                    Some(VaultImportFormat::PlainTextLines) => "txt",
+                    Some(VaultImportFormat::Csv) => "csv",
+                    Some(VaultImportFormat::Json) => "json",
+                    Some(VaultImportFormat::Auto) | None => "auto",
+                };
+                println!(
+                    "Imported passwords from {} (format={fmt_label}): total_parsed={}, inserted={}, deduplicated={}, skipped={}, invalid_rows={}",
+                    sanitize_for_terminal(&file.display().to_string()),
+                    report.total_parsed,
+                    report.inserted,
+                    report.deduplicated,
+                    report.skipped,
+                    report.invalid_rows
+                );
             }
         }
         VaultAction::Sync {
@@ -4134,5 +5149,504 @@ mod tests {
             }
             _ => panic!("expected BatchExtract"),
         }
+    }
+
+    #[test]
+    fn cli_parses_diff_grep_and_reproducible_compress_flags() {
+        // 1. `sealbox diff` with all flags
+        let diff_cli = Cli::try_parse_from([
+            "sealbox",
+            "diff",
+            "left.7z",
+            "right.7z",
+            "--left-password",
+            "lpw",
+            "--right-password",
+            "rpw",
+            "--ignore-timestamps",
+            "--ignore-dirs",
+            "--case-insensitive",
+            "--text-entry",
+            "docs/readme.txt",
+            "--extract-changed",
+            "changed_out",
+            "--json",
+        ])
+        .unwrap();
+        match diff_cli.command {
+            Commands::Diff(args) => {
+                assert_eq!(args.left, "left.7z");
+                assert_eq!(args.right, "right.7z");
+                assert_eq!(args.left_password.as_deref(), Some("lpw"));
+                assert_eq!(args.right_password.as_deref(), Some("rpw"));
+                assert!(args.ignore_timestamps);
+                assert!(args.ignore_dirs);
+                assert!(args.case_insensitive);
+                assert_eq!(args.text_entry.as_deref(), Some("docs/readme.txt"));
+                assert_eq!(args.extract_changed, Some(PathBuf::from("changed_out")));
+                assert!(args.json);
+            }
+            _ => panic!("expected Diff"),
+        }
+
+        // 2. `sealbox grep` with regex, filters, context, and password-stdin
+        let grep_cli = Cli::try_parse_from([
+            "sealbox",
+            "grep",
+            "ERR-\\d+",
+            "logs.7z",
+            "--regex",
+            "-i",
+            "--include",
+            "*.log",
+            "--exclude",
+            "vendor/**",
+            "--max-matches",
+            "250",
+            "--context",
+            "2",
+            "--password-stdin",
+            "--json",
+        ])
+        .unwrap();
+        match grep_cli.command {
+            Commands::Grep(args) => {
+                assert_eq!(args.pattern, "ERR-\\d+");
+                assert_eq!(args.archive, "logs.7z");
+                assert!(args.regex);
+                assert!(!args.glob);
+                assert!(args.ignore_case);
+                assert_eq!(args.include, vec!["*.log"]);
+                assert_eq!(args.exclude, vec!["vendor/**"]);
+                assert_eq!(args.max_matches, 250);
+                assert_eq!(args.context, 2);
+                assert!(args.password.is_none());
+                assert!(args.password_stdin);
+                assert!(args.json);
+            }
+            _ => panic!("expected Grep"),
+        }
+
+        // `sealbox grep` rejects mutually exclusive `--regex` + `--glob` and `-p` + `--password-stdin`
+        assert!(
+            Cli::try_parse_from(["sealbox", "grep", "foo", "a.7z", "--regex", "--glob"]).is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "sealbox",
+                "grep",
+                "foo",
+                "a.7z",
+                "-p",
+                "pw",
+                "--password-stdin"
+            ])
+            .is_err()
+        );
+
+        // 3. `sealbox compress` opt-in deterministic + strip-metadata + fixed-mtime
+        let repro_cli = Cli::try_parse_from([
+            "sealbox",
+            "compress",
+            "repro.7z",
+            "src",
+            "--deterministic",
+            "--strip-metadata",
+            "--fixed-mtime",
+            "1704067200",
+        ])
+        .unwrap();
+        match repro_cli.command {
+            Commands::Compress(args) => {
+                assert!(args.deterministic);
+                assert!(args.strip_metadata);
+                assert_eq!(args.fixed_mtime, Some(1_704_067_200));
+            }
+            _ => panic!("expected Compress"),
+        }
+
+        // Default `compress` keeps reproducible flags opt-in (disabled)
+        let default_compress =
+            Cli::try_parse_from(["sealbox", "compress", "out.7z", "src"]).unwrap();
+        match default_compress.command {
+            Commands::Compress(args) => {
+                assert!(!args.deterministic);
+                assert!(!args.strip_metadata);
+                assert_eq!(args.fixed_mtime, None);
+            }
+            _ => panic!("expected Compress"),
+        }
+    }
+
+    #[test]
+    fn cli_parses_vault_rekey_import_extract_recursive_and_bench_flags() {
+        // 1. `sealbox vault rekey` input modes + JSON + conflict guards
+        let rekey_pw = Cli::try_parse_from([
+            "sealbox",
+            "vault",
+            "--path",
+            "v.sbvault",
+            "--master-password",
+            "old",
+            "rekey",
+            "--new-master-password",
+            "new",
+            "--json",
+        ])
+        .unwrap();
+        match rekey_pw.command {
+            Commands::Vault(args) => match args.action {
+                VaultAction::Rekey {
+                    new_master_password,
+                    new_master_password_env,
+                    new_master_password_file,
+                    new_master_password_stdin,
+                    json,
+                } => {
+                    assert_eq!(new_master_password.as_deref(), Some("new"));
+                    assert!(new_master_password_env.is_none());
+                    assert!(new_master_password_file.is_none());
+                    assert!(!new_master_password_stdin);
+                    assert!(json);
+                }
+                _ => panic!("expected VaultAction::Rekey"),
+            },
+            _ => panic!("expected Vault"),
+        }
+
+        let rekey_env = Cli::try_parse_from([
+            "sealbox",
+            "vault",
+            "--path",
+            "v.sbvault",
+            "rekey",
+            "--new-master-password-env",
+            "CUSTOM_NEW_PW",
+        ])
+        .unwrap();
+        match rekey_env.command {
+            Commands::Vault(args) => match args.action {
+                VaultAction::Rekey {
+                    new_master_password_env,
+                    ..
+                } => assert_eq!(new_master_password_env.as_deref(), Some("CUSTOM_NEW_PW")),
+                _ => panic!("expected VaultAction::Rekey"),
+            },
+            _ => panic!("expected Vault"),
+        }
+
+        let rekey_file = Cli::try_parse_from([
+            "sealbox",
+            "vault",
+            "--path",
+            "v.sbvault",
+            "rekey",
+            "--new-master-password-file",
+            "secret.txt",
+        ])
+        .unwrap();
+        match rekey_file.command {
+            Commands::Vault(args) => match args.action {
+                VaultAction::Rekey {
+                    new_master_password_file,
+                    ..
+                } => assert_eq!(
+                    new_master_password_file.as_deref(),
+                    Some(Path::new("secret.txt"))
+                ),
+                _ => panic!("expected VaultAction::Rekey"),
+            },
+            _ => panic!("expected Vault"),
+        }
+
+        assert!(
+            Cli::try_parse_from([
+                "sealbox",
+                "vault",
+                "--path",
+                "v.sbvault",
+                "rekey",
+                "--new-master-password-stdin",
+            ])
+            .is_ok()
+        );
+        // Mutually exclusive new-master flags rejected
+        assert!(
+            Cli::try_parse_from([
+                "sealbox",
+                "vault",
+                "--path",
+                "v.sbvault",
+                "rekey",
+                "--new-master-password",
+                "a",
+                "--new-master-password-env",
+                "B",
+            ])
+            .is_err()
+        );
+        assert!(
+            Cli::try_parse_from([
+                "sealbox",
+                "vault",
+                "--path",
+                "v.sbvault",
+                "rekey",
+                "--new-master-password-file",
+                "a.txt",
+                "--new-master-password-stdin",
+            ])
+            .is_err()
+        );
+
+        // 2. `sealbox vault import` formats, tags, json, and invalid format rejection
+        let imp_default = Cli::try_parse_from([
+            "sealbox",
+            "vault",
+            "--path",
+            "v.sbvault",
+            "import",
+            "passwords.txt",
+        ])
+        .unwrap();
+        match imp_default.command {
+            Commands::Vault(args) => match args.action {
+                VaultAction::Import {
+                    file,
+                    format,
+                    tag,
+                    json,
+                } => {
+                    assert_eq!(file, PathBuf::from("passwords.txt"));
+                    assert_eq!(format, VaultImportFormatArg::Auto);
+                    assert_eq!(VaultImportFormat::from(format), VaultImportFormat::Auto);
+                    assert!(tag.is_none());
+                    assert!(!json);
+                }
+                _ => panic!("expected VaultAction::Import"),
+            },
+            _ => panic!("expected Vault"),
+        }
+
+        for (fmt_str, expected_core) in [
+            ("auto", VaultImportFormat::Auto),
+            ("txt", VaultImportFormat::PlainTextLines),
+            ("csv", VaultImportFormat::Csv),
+            ("json", VaultImportFormat::Json),
+        ] {
+            let imp = Cli::try_parse_from([
+                "sealbox",
+                "vault",
+                "--path",
+                "v.sbvault",
+                "import",
+                "list.dat",
+                "--format",
+                fmt_str,
+                "--tag",
+                "migrated",
+                "--json",
+            ])
+            .unwrap();
+            match imp.command {
+                Commands::Vault(args) => match args.action {
+                    VaultAction::Import {
+                        format, tag, json, ..
+                    } => {
+                        assert_eq!(VaultImportFormat::from(format), expected_core);
+                        assert_eq!(tag.as_deref(), Some("migrated"));
+                        assert!(json);
+                    }
+                    _ => panic!("expected VaultAction::Import"),
+                },
+                _ => panic!("expected Vault"),
+            }
+        }
+        assert!(
+            Cli::try_parse_from([
+                "sealbox",
+                "vault",
+                "--path",
+                "v.sbvault",
+                "import",
+                "list.dat",
+                "--format",
+                "xml",
+            ])
+            .is_err()
+        );
+
+        // 3. `sealbox extract` recursive defaults + full flags + `--smart`/`--no-smart` conflict
+        let ext_default = Cli::try_parse_from(["sealbox", "extract", "a.zip", "-o", "out"]).unwrap();
+        match ext_default.command {
+            Commands::Extract(args) => {
+                assert!(!args.recursive);
+                assert_eq!(args.max_depth, DEFAULT_MAX_RECURSIVE_DEPTH);
+                assert!(!args.delete_intermediate);
+                assert!(!args.smart);
+                assert!(!args.no_smart);
+                assert!(!args.json);
+            }
+            _ => panic!("expected Extract"),
+        }
+
+        let ext_rec = Cli::try_parse_from([
+            "sealbox",
+            "extract",
+            "outer.zip",
+            "-o",
+            "out",
+            "--recursive",
+            "--max-depth",
+            "5",
+            "--delete-intermediate",
+            "--no-smart",
+            "--conflict",
+            "overwrite-older",
+            "--filter-junk",
+            "--max-bytes",
+            "4096",
+            "--json",
+        ])
+        .unwrap();
+        match ext_rec.command {
+            Commands::Extract(args) => {
+                assert!(args.recursive);
+                assert_eq!(args.max_depth, 5);
+                assert!(args.delete_intermediate);
+                assert!(!args.smart);
+                assert!(args.no_smart);
+                assert_eq!(args.overwrite, OverwriteMode::OverwriteOlder);
+                assert!(args.filter_junk);
+                assert_eq!(args.max_bytes, Some(4096));
+                assert!(args.json);
+            }
+            _ => panic!("expected Extract"),
+        }
+
+        assert!(
+            Cli::try_parse_from([
+                "sealbox",
+                "extract",
+                "a.zip",
+                "-o",
+                "out",
+                "--smart",
+                "--no-smart",
+            ])
+            .is_err()
+        );
+
+        // 4. `sealbox bench` defaults + explicit flags + sample-mib/sample-kib conflict
+        let bench_default = Cli::try_parse_from(["sealbox", "bench"]).unwrap();
+        match bench_default.command {
+            Commands::Bench(args) => {
+                assert_eq!(args.sample_mib, None);
+                assert_eq!(args.sample_kib, None);
+                assert_eq!(args.rounds, DEFAULT_MEASURED_ROUNDS);
+                assert_eq!(args.warmup, DEFAULT_WARMUP_ROUNDS);
+                assert_eq!(args.threads, DEFAULT_BENCH_THREADS);
+                assert_eq!(args.probe_candidates, DEFAULT_PROBE_CANDIDATES);
+                assert!(!args.json);
+            }
+            _ => panic!("expected Bench"),
+        }
+
+        let bench_kib = Cli::try_parse_from([
+            "sealbox",
+            "bench",
+            "--sample-kib",
+            "64",
+            "--rounds",
+            "2",
+            "--warmup",
+            "1",
+            "--threads",
+            "4",
+            "--probe-candidates",
+            "8",
+            "--json",
+        ])
+        .unwrap();
+        match bench_kib.command {
+            Commands::Bench(args) => {
+                assert_eq!(args.sample_mib, None);
+                assert_eq!(args.sample_kib, Some(64));
+                assert_eq!(args.rounds, 2);
+                assert_eq!(args.warmup, 1);
+                assert_eq!(args.threads, 4);
+                assert_eq!(args.probe_candidates, 8);
+                assert!(args.json);
+            }
+            _ => panic!("expected Bench"),
+        }
+
+        assert!(
+            Cli::try_parse_from(["sealbox", "bench", "--sample-mib", "4", "--sample-kib", "64"])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn secret_file_env_and_bench_size_helpers_enforce_bounds_and_redaction() {
+        let sandbox = TestTempDir::new("rekey_helpers");
+
+        // Secret file reading trims trailing CR/LF and preserves spaces inside password.
+        let pw_file = sandbox.path().join("new_master.txt");
+        fs::write(&pw_file, "Pass With Space!2026\r\n").unwrap();
+        let parsed = read_secret_from_file(&pw_file, "new master password").unwrap();
+        assert_eq!(parsed.expose(), "Pass With Space!2026");
+
+        // Empty / CRLF-only files are rejected.
+        let empty_file = sandbox.path().join("empty.txt");
+        fs::write(&empty_file, "\r\n\n").unwrap();
+        assert!(read_secret_from_file(&empty_file, "new master password").is_err());
+
+        // Missing vault path fails cleanly before SqlitePasswordVault::open could create one.
+        let missing_vault = sandbox.path().join("nonexistent.sbvault");
+        assert!(matches!(
+            ensure_existing_vault_path(&missing_vault),
+            Err(SealBoxError::NotFound(_))
+        ));
+
+        // Named env var resolution + empty/unset error redaction.
+        {
+            let _lock = ENV_TEST_LOCK
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _set = EnvVarGuard::set("SEALBOX_TEST_REKEY_VAR", "EnvRekeySecret#42");
+            let sec =
+                read_required_secret_from_env("SEALBOX_TEST_REKEY_VAR", "new master password")
+                    .unwrap();
+            assert_eq!(sec.expose(), "EnvRekeySecret#42");
+
+            let _empty = EnvVarGuard::set("SEALBOX_TEST_REKEY_EMPTY", "");
+            assert!(
+                read_required_secret_from_env("SEALBOX_TEST_REKEY_EMPTY", "new master password")
+                    .is_err()
+            );
+
+            let _unset = EnvVarGuard::remove("SEALBOX_TEST_REKEY_MISSING");
+            assert!(
+                read_required_secret_from_env("SEALBOX_TEST_REKEY_MISSING", "new master password")
+                    .is_err()
+            );
+        }
+
+        // Bench corpus size helper validates defaults, MiB, KiB, zero, and overflow.
+        assert_eq!(
+            resolve_bench_sample_bytes(None, None).unwrap(),
+            DEFAULT_SAMPLE_BYTES
+        );
+        assert_eq!(
+            resolve_bench_sample_bytes(Some(4), None).unwrap(),
+            4 * 1024 * 1024
+        );
+        assert_eq!(resolve_bench_sample_bytes(None, Some(64)).unwrap(), 65_536);
+        assert!(resolve_bench_sample_bytes(Some(0), None).is_err());
+        assert!(resolve_bench_sample_bytes(None, Some(0)).is_err());
+        assert!(resolve_bench_sample_bytes(Some(u64::MAX), None).is_err());
+        assert!(resolve_bench_sample_bytes(None, Some(u64::MAX)).is_err());
+        assert!(resolve_bench_sample_bytes(Some(1), Some(64)).is_err());
     }
 }
