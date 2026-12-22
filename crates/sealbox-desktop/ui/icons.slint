@@ -1,0 +1,628 @@
+// SealBox Desktop UI — Material Icon Theme Multi-Color Atlas + Crisp Vector Icons
+// Single shared PNG sprite atlas (zero new Cargo deps, O(1) TextureCache slot)
+// plus Codicon-inspired 14px linear vector icons for main toolbar actions.
+
+import { Theme } from "./theme.slint";
+
+export global IconAtlas {
+    out property <image> sheet: @image-url("../assets/icons/material-atlas.png");
+    out property <int> cols: 16;
+    out property <int> cell: 48;
+    out property <int> dual-count: 16;
+    out property <int> count: 176;
+}
+
+export component AtlasIcon inherits Rectangle {
+    in property <int> icon-index: 0;
+
+    private property <int> resolved-idx: (!Theme.dark-mode && root.icon-index >= 0 && root.icon-index < IconAtlas.dual-count)
+        ? (root.icon-index + IconAtlas.dual-count)
+        : root.icon-index;
+    private property <int> safe-idx: max(0, min(self.resolved-idx, IconAtlas.count - 1));
+
+    width: 16px;
+    height: 16px;
+    background: transparent;
+
+    Image {
+        width: 100%;
+        height: 100%;
+        source: IconAtlas.sheet;
+        source-clip-x: mod(root.safe-idx, IconAtlas.cols) * IconAtlas.cell;
+        source-clip-y: floor(root.safe-idx / IconAtlas.cols) * IconAtlas.cell;
+        source-clip-width: IconAtlas.cell;
+        source-clip-height: IconAtlas.cell;
+        image-fit: contain;
+        accessible-role: none;
+    }
+}
+
+export component ChevronIcon inherits Rectangle {
+    in property <bool> expanded: false;
+    in property <color> icon-color: Theme.text-muted;
+
+    width: 16px;
+    height: 16px;
+    background: transparent;
+    accessible-role: none;
+
+    if !root.expanded : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: root.icon-color;
+        commands: "M 6.2 3.2 L 11 8 L 6.2 12.8 L 5.2 11.8 L 9 8 L 5.2 4.2 Z";
+    }
+
+    if root.expanded : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: root.icon-color;
+        commands: "M 3.2 6.2 L 4.2 5.2 L 8 9 L 11.8 5.2 L 12.8 6.2 L 8 11 Z";
+    }
+}
+
+export component ArchiveIcon inherits Rectangle {
+    in property <color> icon-color: Theme.accent;
+
+    width: 16px;
+    height: 16px;
+    background: transparent;
+    accessible-role: none;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: root.icon-color.with-alpha(Theme.dark-mode ? 0.18 : 0.12);
+        stroke: root.icon-color;
+        stroke-width: 1px;
+        commands: "M 2.5 2.5 L 13.5 2.5 L 13.5 13.5 L 2.5 13.5 Z";
+    }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1px;
+        commands: "M 2.5 5.5 L 13.5 5.5";
+    }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: root.icon-color.with-alpha(Theme.dark-mode ? 0.34 : 0.22);
+        stroke: root.icon-color;
+        stroke-width: 1px;
+        commands: "M 6.5 5.5 L 9.5 5.5 L 9.5 9.5 L 6.5 9.5 Z";
+    }
+}
+
+export component LockIcon inherits Rectangle {
+    in property <color> icon-color: Theme.warning;
+
+    width: 16px;
+    height: 16px;
+    background: transparent;
+    accessible-role: none;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1px;
+        commands: "M 5.5 7.5 L 5.5 5 L 6.5 3.5 L 9.5 3.5 L 10.5 5 L 10.5 7.5";
+    }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: root.icon-color.with-alpha(Theme.dark-mode ? 0.22 : 0.16);
+        stroke: root.icon-color;
+        stroke-width: 1px;
+        commands: "M 3.5 7.5 L 12.5 7.5 L 12.5 13.5 L 3.5 13.5 Z";
+    }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1px;
+        commands: "M 8 9.5 L 8 11.5";
+    }
+}
+
+export component SymlinkIcon inherits Rectangle {
+    in property <color> icon-color: Theme.danger;
+
+    width: 16px;
+    height: 16px;
+    background: transparent;
+    accessible-role: none;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.1px;
+        commands: "M 7.5 4.5 L 3.5 4.5 L 3.5 12.5 L 11.5 12.5 L 11.5 8.5 M 9.5 3.5 L 12.5 3.5 L 12.5 6.5 M 12.5 3.5 L 7 9";
+    }
+}
+
+export component FileIcon inherits Rectangle {
+    in property <bool> is-symlink: false;
+    in property <int> icon-index: 15;
+
+    width: 16px;
+    height: 16px;
+    background: transparent;
+
+    if root.is-symlink || root.icon-index < 0 : SymlinkIcon {
+        width: 100%;
+        height: 100%;
+        icon-color: Theme.danger;
+    }
+
+    if !root.is-symlink && root.icon-index >= 0 : AtlasIcon {
+        width: 100%;
+        height: 100%;
+        icon-index: root.icon-index;
+    }
+}
+
+export component ToolbarIcon inherits Rectangle {
+    in property <string> name: "";
+    in property <color> icon-color: Theme.text;
+
+    width: 14px;
+    height: 14px;
+    background: transparent;
+    accessible-role: none;
+
+    if root.name == "open" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.1px;
+        commands: "M 2 12.5 L 2 3.5 L 6.5 3.5 L 8 5 L 13.5 5 L 13.5 7 M 2 12.5 L 4 7 L 14.5 7 L 12.5 12.5 Z";
+    }
+
+    if root.name == "smart-extract" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.2px;
+        commands: "M 8 2.5 L 8 10.5 M 4.8 7.5 L 8 10.7 L 11.2 7.5 M 2.5 11.5 L 2.5 13.5 L 13.5 13.5 L 13.5 11.5";
+    }
+
+    if root.name == "extract-to" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.1px;
+        commands: "M 2 12.5 L 2 3.5 L 6.2 3.5 L 7.6 5 L 13.5 5 L 13.5 12.5 Z M 8 7.5 L 11.5 7.5 M 9.8 5.8 L 11.5 7.5 L 9.8 9.2";
+    }
+
+    if root.name == "compress" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.1px;
+        commands: "M 2.5 3 L 13.5 3 L 13.5 13 L 2.5 13 Z M 2.5 6 L 13.5 6 M 6.5 6 L 9.5 6 L 9.5 9.5 L 6.5 9.5 Z";
+    }
+
+    if root.name == "add" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.1px;
+        commands: "M 3 8 L 13 8 M 8 3 L 8 13";
+    }
+
+    if root.name == "new-folder" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.1px;
+        commands: "M 2 3.5 L 6.2 3.5 L 7.6 5 L 14 5 L 14 12.5 L 2 12.5 Z M 8 7 L 8 10.8 M 6.1 8.9 L 9.9 8.9";
+    }
+
+    if root.name == "rename" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.1px;
+        commands: "M 3 13 L 6 12.2 L 13 5.2 L 10.8 3 L 3.8 10 Z M 9.4 4.4 L 11.6 6.6";
+    }
+
+    if root.name == "delete" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.1px;
+        commands: "M 2.5 4.5 L 13.5 4.5 M 6 4.5 L 6 2.8 L 10 2.8 L 10 4.5 M 4 4.5 L 4.5 13.5 L 11.5 13.5 L 12 4.5 M 6.8 7 L 6.8 11 M 9.2 7 L 9.2 11";
+    }
+
+    if root.name == "drag-out" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.1px;
+        commands: "M 7 3.5 L 3 3.5 L 3 13 L 12.5 13 L 12.5 9 M 9 3 L 13 3 L 13 7 M 13 3 L 7 9";
+    }
+
+    if root.name == "copy" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.1px;
+        commands: "M 5.5 5.5 L 12.5 5.5 L 12.5 13.5 L 5.5 13.5 Z M 3.5 10.5 L 3.5 2.5 L 10.5 2.5";
+    }
+
+    if root.name == "verify" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.1px;
+        commands: "M 8 2 L 13 4 L 13 8.2 C 13 11.2 10.8 13.2 8 14 C 5.2 13.2 3 11.2 3 8.2 L 3 4 Z M 5.5 8 L 7.2 9.8 L 10.8 6.2";
+    }
+
+    if root.name == "preview" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.1px;
+        commands: "M 1.5 8 C 3.4 4.8 5.6 3.5 8 3.5 C 10.4 3.5 12.6 4.8 14.5 8 C 12.6 11.2 10.4 12.5 8 12.5 C 5.6 12.5 3.4 11.2 1.5 8 Z M 8 6 A 2 2 0 1 1 7.99 6 Z";
+    }
+
+    if root.name == "probe" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.1px;
+        commands: "M 9.2 1.8 L 3.8 9 L 8 9 L 6.8 14.2 L 12.2 7 L 8 7 Z";
+    }
+
+    if root.name == "vault" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.1px;
+        commands: "M 5 7 L 5 5 C 5 3.4 6.3 2.5 8 2.5 C 9.7 2.5 11 3.4 11 5 L 11 7 M 3.5 7 L 12.5 7 L 12.5 13.5 L 3.5 13.5 Z M 8 9.5 L 8 11.3";
+    }
+
+    if root.name == "tools" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.1px;
+        commands: "M 9.8 2.8 A 3.4 3.4 0 0 0 6.5 7.2 L 2.5 11.2 L 4.8 13.5 L 8.8 9.5 A 3.4 3.4 0 0 0 13.2 6.2 L 11 8.4 L 8.6 6 L 10.8 3.8 Z";
+    }
+
+    if root.name == "settings" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.1px;
+        commands: "M 8 5.2 A 2.8 2.8 0 1 1 7.99 5.2 Z M 8 2 L 8 3.6 M 8 12.4 L 8 14 M 2 8 L 3.6 8 M 12.4 8 L 14 8 M 3.8 3.8 L 4.9 4.9 M 11.1 11.1 L 12.2 12.2 M 12.2 3.8 L 11.1 4.9 M 4.9 11.1 L 3.8 12.2";
+    }
+
+    if root.name == "dir-tree" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.1px;
+        commands: "M 2.5 2.5 L 13.5 2.5 L 13.5 13.5 L 2.5 13.5 Z M 6.2 2.5 L 6.2 13.5 M 8.5 6 L 11.5 6 M 8.5 9 L 11.5 9";
+    }
+
+    if root.name == "gallery" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.1px;
+        commands: "M 2.5 2.5 L 7 2.5 L 7 7 L 2.5 7 Z M 9 2.5 L 13.5 2.5 L 13.5 7 L 9 7 Z M 2.5 9 L 7 9 L 7 13.5 L 2.5 13.5 Z M 9 9 L 13.5 9 L 13.5 13.5 L 9 13.5 Z";
+    }
+
+    if root.name == "list" : Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1.1px;
+        commands: "M 2.5 4 L 4 4 M 6 4 L 13.5 4 M 2.5 8 L 4 8 M 6 8 L 13.5 8 M 2.5 12 L 4 12 M 6 12 L 13.5 12";
+    }
+}
+
+export component CollapseAllIcon inherits Rectangle {
+    in property <color> icon-color: Theme.text-dim;
+
+    width: 16px;
+    height: 16px;
+    background: transparent;
+    accessible-role: none;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1px;
+        commands: "M 3.5 4.5 L 3.5 2.5 L 13.5 2.5 L 13.5 12.5 L 11.5 12.5";
+    }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: root.icon-color.with-alpha(Theme.dark-mode ? 0.08 : 0.05);
+        stroke: root.icon-color;
+        stroke-width: 1px;
+        commands: "M 1.5 4.5 L 11.5 4.5 L 11.5 14.5 L 1.5 14.5 Z";
+    }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1px;
+        commands: "M 4 9.5 L 9 9.5";
+    }
+}
+
+export component ExpandAllIcon inherits Rectangle {
+    in property <color> icon-color: Theme.text-dim;
+
+    width: 16px;
+    height: 16px;
+    background: transparent;
+    accessible-role: none;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1px;
+        commands: "M 3.5 4.5 L 3.5 2.5 L 13.5 2.5 L 13.5 12.5 L 11.5 12.5";
+    }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: root.icon-color.with-alpha(Theme.dark-mode ? 0.08 : 0.05);
+        stroke: root.icon-color;
+        stroke-width: 1px;
+        commands: "M 1.5 4.5 L 11.5 4.5 L 11.5 14.5 L 1.5 14.5 Z";
+    }
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1px;
+        commands: "M 4 9.5 L 9 9.5 M 6.5 7 L 6.5 12";
+    }
+}
+
+export component ArrowUpIcon inherits Rectangle {
+    in property <color> icon-color: Theme.text-dim;
+
+    width: 16px;
+    height: 16px;
+    background: transparent;
+    accessible-role: none;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1px;
+        commands: "M 7.5 12.5 L 7.5 3.5 M 4 7 L 7.5 3.5 L 11 7";
+    }
+}
+
+export component PlusIcon inherits Rectangle {
+    in property <color> icon-color: Theme.text-dim;
+
+    width: 16px;
+    height: 16px;
+    background: transparent;
+    accessible-role: none;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1px;
+        commands: "M 3 7.5 L 12 7.5 M 7.5 3 L 7.5 12";
+    }
+}
+
+export component CloseIcon inherits Rectangle {
+    in property <color> icon-color: Theme.text-muted;
+
+    width: 16px;
+    height: 16px;
+    background: transparent;
+    accessible-role: none;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1px;
+        commands: "M 4.5 4.5 L 11.5 11.5 M 11.5 4.5 L 4.5 11.5";
+    }
+}

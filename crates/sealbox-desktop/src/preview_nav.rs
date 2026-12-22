@@ -564,6 +564,66 @@ pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &
         });
     }
 
+    // toggle-dir-expand(string)
+    {
+        let weak = app.as_weak();
+        let st = Rc::clone(state);
+        app.on_toggle_dir_expand(move |dir_path| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let changed = st
+                .borrow()
+                .tabs
+                .borrow_mut()
+                .active_tab_mut()
+                .is_some_and(|tab| tab.view.toggle_dir_expanded(dir_path.as_str()));
+            if changed {
+                sync_tabs_and_active_view(&app, &st, false);
+            }
+        });
+    }
+
+    // collapse-all-dirs()
+    {
+        let weak = app.as_weak();
+        let st = Rc::clone(state);
+        app.on_collapse_all_dirs(move || {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let changed = st
+                .borrow()
+                .tabs
+                .borrow_mut()
+                .active_tab_mut()
+                .is_some_and(|tab| tab.view.collapse_all_dirs());
+            if changed {
+                sync_tabs_and_active_view(&app, &st, false);
+            }
+        });
+    }
+
+    // expand-all-dirs()
+    {
+        let weak = app.as_weak();
+        let st = Rc::clone(state);
+        app.on_expand_all_dirs(move || {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let changed = st
+                .borrow()
+                .tabs
+                .borrow_mut()
+                .active_tab_mut()
+                .is_some_and(|tab| tab.view.expand_all_dirs());
+            if changed {
+                sync_tabs_and_active_view(&app, &st, false);
+            }
+        });
+    }
+
     // pop-nested-archive()
     {
         let weak = app.as_weak();

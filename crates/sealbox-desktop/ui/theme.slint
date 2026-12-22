@@ -20,6 +20,11 @@ export struct DirNodeRow {
     depth: int,
     child-count: int,
     active: bool,
+    has-children: bool,
+    expanded: bool,
+    active-guide-depth: int,
+    folder-icon-closed: int,
+    folder-icon-open: int,
 }
 
 export struct FileRow {
@@ -33,6 +38,8 @@ export struct FileRow {
     modified-text: string,
     crc-text: string,
     badge: string,
+    icon-kind: string,
+    icon-index: int,
     is-dir: bool,
     is-encrypted: bool,
     is-symlink: bool,
@@ -81,47 +88,59 @@ export struct RecentItem {
 export global Theme {
     in-out property <bool> dark-mode: true;
 
-    // Flat high-contrast surfaces
-    out property <color> bg: dark-mode ? #101217 : #f5f7fa;
-    out property <color> surface: dark-mode ? #1a1e26 : #ffffff;
-    out property <color> panel: dark-mode ? #222733 : #e1e6ef;
-    out property <color> hover: dark-mode ? #2a303e : #d6dde9;
-    out property <color> active: dark-mode ? #32394a : #cad2e1;
-    out property <color> selected: dark-mode ? #172f4d : #d4e4ff;
-    out property <color> selected-hover: dark-mode ? #1d3a5e : #c4daff;
-    out property <color> stripe: dark-mode ? #151820 : #e8ecf3;
-    out property <color> input: dark-mode ? #0b0d11 : #f2f4f8;
-    out property <color> scrim: dark-mode ? #000000a0 : #00000058;
+    // Neutral high-contrast surfaces harmonized with Win11 Fluent Dark/Light
+    out property <color> bg: dark-mode ? #17171a : #f3f4f6;
+    out property <color> surface: dark-mode ? #202024 : #ffffff;
+    out property <color> panel: dark-mode ? #27272c : #eceef1;
+    out property <color> hover: dark-mode ? #303036 : #e4e6eb;
+    out property <color> active: dark-mode ? #383840 : #dadde3;
+    out property <color> selected: dark-mode ? #1e324a : #dbeafe;
+    out property <color> selected-hover: dark-mode ? #253d59 : #cde2fd;
+    out property <color> stripe: dark-mode ? #1b1b1e : #f7f8fa;
+    out property <color> input: dark-mode ? #222226 : #f6f7f9;
+    out property <color> scrim: dark-mode ? #0000009c : #00000050;
 
-    // 1px structural borders
-    out property <color> border-subtle: dark-mode ? #ffffff14 : #00000014;
-    out property <color> border: dark-mode ? #363e52 : #bcc5d5;
-    out property <color> border-strong: dark-mode ? #525e78 : #8f9cb0;
-    out property <color> specular: dark-mode ? #ffffff18 : #ffffffb0;
-    out property <color> kbd-lip: dark-mode ? #00000066 : #00000026;
+    // 1px hairline structural borders
+    out property <color> border-subtle: dark-mode ? #ffffff10 : #00000010;
+    out property <color> border: dark-mode ? #36363d : #d4d7de;
+    out property <color> border-strong: dark-mode ? #4d4d57 : #a7acb8;
+    out property <color> specular: dark-mode ? #ffffff12 : #ffffffd9;
+    out property <color> kbd-lip: dark-mode ? #00000070 : #00000022;
 
-    // Text hierarchy
-    out property <color> text: dark-mode ? #eef2f8 : #14171f;
-    out property <color> text-dim: dark-mode ? #bec7d7 : #363f50;
-    out property <color> text-muted: dark-mode ? #9ca6b8 : #505969;
-    out property <color> text-disabled: dark-mode ? #737e93 : #8a94a6;
-    out property <color> on-accent: dark-mode ? #0b0e14 : #ffffff;
+    // Text hierarchy (deep neutral light-mode ink to reduce glare)
+    out property <color> text: dark-mode ? #ececf0 : #18181b;
+    out property <color> text-dim: dark-mode ? #b6b6c0 : #3f424a;
+    out property <color> text-muted: dark-mode ? #92929e : #5b5f6a;
+    out property <color> text-disabled: dark-mode ? #6a6a75 : #8a8f9c;
+    out property <color> on-accent: dark-mode ? #0c1118 : #ffffff;
 
     // Functional semantic colors
-    out property <color> accent: dark-mode ? #69acff : #0056a6;
-    out property <color> accent-top: dark-mode ? #7ab8ff : #0b6bc2;
-    out property <color> accent-bottom: dark-mode ? #5a9ef2 : #004c94;
-    out property <color> accent-hover: dark-mode ? #87beff : #004485;
-    out property <color> accent-bg: dark-mode ? #69acff24 : #0056a61a;
+    out property <color> accent: dark-mode ? #68aeff : #005fb8;
+    out property <color> accent-top: dark-mode ? #7ab8ff : #0a6dc8;
+    out property <color> accent-bottom: dark-mode ? #589df0 : #0054a3;
+    out property <color> accent-hover: dark-mode ? #85c0ff : #004c94;
+    out property <color> accent-bg: dark-mode ? #68aeff20 : #005fb816;
     out property <color> success: dark-mode ? #34d399 : #116632;
+    out property <color> success-bg: dark-mode ? #34d3991a : #11663212;
     out property <color> warning: dark-mode ? #fbbf24 : #913f06;
-    out property <color> warning-bg: dark-mode ? #fbbf2420 : #913f0614;
+    out property <color> warning-bg: dark-mode ? #fbbf241c : #913f0612;
     out property <color> danger: dark-mode ? #ff8787 : #b01818;
-    out property <color> danger-bg: dark-mode ? #ff878724 : #b018181a;
-    out property <color> info: dark-mode ? #38bdf8 : #075985;
-    out property <color> info-bg: dark-mode ? #38bdf820 : #07598514;
+    out property <color> danger-bg: dark-mode ? #ff87871e : #b0181814;
+    out property <color> info: dark-mode ? #5ec5f8 : #075985;
+    out property <color> info-bg: dark-mode ? #5ec5f81a : #07598512;
     out property <color> purple: dark-mode ? #bba1ff : #6d28d9;
-    out property <color> purple-bg: dark-mode ? #bba1ff20 : #6d28d914;
+    out property <color> purple-bg: dark-mode ? #bba1ff1c : #6d28d912;
+
+    // Explorer tree guides & restrained semantic file-icon palette
+    out property <color> guide: dark-mode ? #ffffff18 : #00000018;
+    out property <color> guide-active: dark-mode ? #7b8498 : #6c768a;
+    out property <color> icon-folder: dark-mode ? #c8a86b : #9a7432;
+    out property <color> icon-code: dark-mode ? #73b8f5 : #1d64a8;
+    out property <color> icon-config: dark-mode ? #d1a970 : #925c1f;
+    out property <color> icon-doc: dark-mode ? #9ca6b8 : #525d6d;
+    out property <color> icon-media: dark-mode ? #b898f2 : #6d42b8;
+    out property <color> icon-font: dark-mode ? #68c7b3 : #1b7867;
+    out property <color> icon-exec: dark-mode ? #8fc47a : #3a6e28;
 
     // Typography & compact metrics (integer px for crisp 100% DPI rendering)
     out property <string> mono: "Cascadia Mono";

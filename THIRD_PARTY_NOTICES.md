@@ -90,3 +90,25 @@ Direct third-party dependencies declared in the root workspace [`Cargo.toml`](Ca
 | **CLI & Build / Platform Glue** | `clap`, `windows-sys`, `cmake` | `MIT OR Apache-2.0` |
 
 > **Note**: `MPL-2.0` (used by `uniffi` in `sealbox-ffi`) is compatible with `GPL-3.0-or-later`. To audit the complete resolved transitive Rust dependency graph and licenses locked in `Cargo.lock`, run `cargo metadata --format-version 1`.
+
+---
+
+## 6. Desktop File & Folder Icons: `vscode-material-icon-theme`
+
+- **Component**: **`material-extensions/vscode-material-icon-theme`** ([https://github.com/material-extensions/vscode-material-icon-theme](https://github.com/material-extensions/vscode-material-icon-theme))
+- **Pinned Upstream Version**: tag `v5.41.0` (tag object `c983b865539c0522af8717702290bb6efe2a7c11`, peeled commit `fc676cab6b20f7db908c22bebc518a51349bf8e0`)
+- **Packaged Asset**: `crates/sealbox-desktop/assets/icons/material-atlas.png` (768×528 RGBA8 lossless PNG sprite atlas, 16×11 grid of 48×48 cells with 2px transparent safety margin; compiled into `sealbox-desktop` via Slint `@image-url`)
+- **SHA-256**: `0692963FF0AAC52DEBDAA0F480AA028BF92B41DF6C9AA2CD64381436545AFE97`
+- **Transformations**: Selected SVGs rasterized via `resvg` into 44×44 centered slots inside 48×48 cells; `hpp.svg` and `h.svg` recolored from `#0288d1` to `#ab47bc` to distinguish headers from source files; open-folder variants substitute upstream `folderIconOpen` path from `src/core/generator/folderGenerator.ts`; Row 1 (indices 16..31) contains HSL-darkened Light-mode contrast variants of Row 0 (indices 0..15).
+- **License**: **MIT License**
+
+```text
+The MIT License (MIT)
+Copyright (c) 2025 Material Extensions
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```

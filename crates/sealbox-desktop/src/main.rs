@@ -1,6 +1,7 @@
 #![cfg_attr(all(not(debug_assertions), not(test)), windows_subsystem = "windows")]
 
 mod archive_callbacks;
+mod file_icons;
 mod helpers;
 mod logging;
 mod models;

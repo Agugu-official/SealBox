@@ -96,6 +96,8 @@ fn archive_row_to_slint(row_index: usize, row: ArchiveRowData) -> FileRow {
         modified_text: row.modified_text.into(),
         crc_text: row.crc_text.into(),
         badge: row.badge.into(),
+        icon_kind: row.icon_kind.into(),
+        icon_index: row.icon_index,
         is_dir: row.is_dir,
         is_encrypted: row.is_encrypted,
         is_symlink: row.is_symlink,

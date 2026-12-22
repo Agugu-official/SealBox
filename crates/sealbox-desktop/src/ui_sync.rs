@@ -60,8 +60,8 @@ pub(crate) fn sync_tabs_and_active_view(app: &MainWindow, state: &SharedState, r
                 })
                 .collect();
 
-            let sidebar = tab.view.sidebar_dirs();
-            let dir_count_text = format!("{} 个目录", sidebar.len());
+            let (sidebar, total_dirs) = tab.view.visible_sidebar_dirs();
+            let dir_count_text = format!("{total_dirs} 个目录");
             let dir_nodes: Vec<DirNodeRow> = sidebar
                 .into_iter()
                 .map(|d| {
@@ -77,6 +77,11 @@ pub(crate) fn sync_tabs_and_active_view(app: &MainWindow, state: &SharedState, r
                         depth: d.depth as i32,
                         child_count: d.child_count as i32,
                         active: is_active,
+                        has_children: d.has_children,
+                        expanded: d.expanded,
+                        active_guide_depth: d.active_guide_depth,
+                        folder_icon_closed: d.folder_icon_closed,
+                        folder_icon_open: d.folder_icon_open,
                     }
                 })
                 .collect();

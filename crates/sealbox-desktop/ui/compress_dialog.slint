@@ -2,7 +2,7 @@
 
 import { Button, CheckBox, ComboBox, LineEdit, ScrollView, Slider, TextEdit } from "std-widgets.slint";
 import { Theme, PresetOption } from "./theme.slint";
-import { Divider, FlatBtn, ModalShell, SegmentBtn } from "./components.slint";
+import { Divider, FlatBtn, ModalShell, SegmentBtn, SegmentTrack } from "./components.slint";
 
 component GroupLabel inherits Text {
     color: Theme.text;
@@ -80,9 +80,9 @@ export component CompressDialog {
                 width: sv.visible-width;
                 padding-left: 10px;
                 padding-right: 10px;
-                padding-top: 8px;
-                padding-bottom: 8px;
-                spacing: 5px;
+                padding-top: root.narrow ? 6px : 8px;
+                padding-bottom: root.narrow ? 6px : 8px;
+                spacing: root.narrow ? 5px : 6px;
                 alignment: start;
 
                 // Presets
@@ -268,7 +268,7 @@ export component CompressDialog {
 
                 // Inputs & Output
                 Rectangle {
-                    background: Theme.stripe;
+                    background: Theme.panel;
                     border-width: 1px;
                     border-color: Theme.border;
                     border-radius: Theme.radius;
@@ -339,7 +339,7 @@ export component CompressDialog {
 
                 // Format, Method & Level
                 Rectangle {
-                    background: Theme.stripe;
+                    background: Theme.panel;
                     border-width: 1px;
                     border-color: Theme.border;
                     border-radius: Theme.radius;
@@ -460,7 +460,7 @@ export component CompressDialog {
                                 color: Theme.accent;
                                 font-family: Theme.mono;
                                 font-size: Theme.font-xs;
-                                font-weight: 600;
+                                font-weight: 500;
                                 width: 110px;
                                 vertical-alignment: center;
                             }
@@ -571,7 +571,7 @@ export component CompressDialog {
 
                 // Encryption & 2FA Keyfile
                 Rectangle {
-                    background: Theme.stripe;
+                    background: Theme.panel;
                     border-width: 1px;
                     border-color: Theme.border;
                     border-radius: Theme.radius;
@@ -677,38 +677,48 @@ export component CompressDialog {
                                 }
 
                                 HorizontalLayout {
-                                    spacing: 2px;
+                                    spacing: 4px;
 
                                     VerticalLayout {
                                         alignment: center;
-                                        SegmentBtn {
-                                            compact: true;
-                                            text: "PowerShell";
-                                            active: root.cli-dialect-ps;
-                                            clicked => {
-                                                root.cli-dialect-ps = true;
-                                                root.refresh-cli-preview();
+                                        SegmentTrack {
+                                            height: 24px;
+
+                                            HorizontalLayout {
+                                                padding: 1px;
+                                                spacing: 1px;
+
+                                                SegmentBtn {
+                                                    compact: true;
+                                                    grouped: true;
+                                                    height: 22px;
+                                                    text: "PowerShell";
+                                                    active: root.cli-dialect-ps;
+                                                    clicked => {
+                                                        root.cli-dialect-ps = true;
+                                                        root.refresh-cli-preview();
+                                                    }
+                                                }
+
+                                                SegmentBtn {
+                                                    compact: true;
+                                                    grouped: true;
+                                                    height: 22px;
+                                                    text: "Bash";
+                                                    active: !root.cli-dialect-ps;
+                                                    clicked => {
+                                                        root.cli-dialect-ps = false;
+                                                        root.refresh-cli-preview();
+                                                    }
+                                                }
                                             }
                                         }
                                     }
 
                                     VerticalLayout {
                                         alignment: center;
-                                        SegmentBtn {
-                                            compact: true;
-                                            text: "Bash";
-                                            active: !root.cli-dialect-ps;
-                                            clicked => {
-                                                root.cli-dialect-ps = false;
-                                                root.refresh-cli-preview();
-                                            }
-                                        }
-                                    }
-
-                                    VerticalLayout {
-                                        alignment: center;
-                                        padding-left: 3px;
-                                        padding-right: 3px;
+                                        padding-left: 2px;
+                                        padding-right: 2px;
                                         Rectangle {
                                             width: 1px;
                                             height: 12px;
@@ -720,6 +730,7 @@ export component CompressDialog {
                                         alignment: center;
                                         FlatBtn {
                                             compact: true;
+                                            outlined: true;
                                             text: "刷新";
                                             clicked => { root.refresh-cli-preview(); }
                                         }
@@ -747,7 +758,7 @@ export component CompressDialog {
 
         // Footer
         Rectangle {
-            height: 40px;
+            height: 44px;
             background: Theme.panel;
 
             HorizontalLayout {

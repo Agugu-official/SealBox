@@ -42,10 +42,10 @@ export component VaultDialog {
 
     if root.visible : ModalShell {
         title: "本地加密密码本 (Argon2id + AES-256-GCM)";
-        max-modal-width: 740px;
-        max-modal-height: 620px;
+        max-modal-width: root.unlocked ? 740px : 600px;
+        max-modal-height: root.unlocked ? 620px : 292px;
         status-badge: root.unlocked ? "UNLOCKED" : "LOCKED";
-        status-badge-color: root.unlocked ? Theme.success : Theme.warning;
+        status-badge-color: root.unlocked ? Theme.success : Theme.text-muted;
         header-action-text: root.unlocked ? "锁定" : "";
         close => { root.close(); }
         header-action => { root.lock-vault(); }
@@ -77,33 +77,33 @@ export component VaultDialog {
             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
 
             VerticalLayout {
-                min-height: max(0px, locked-sv.height - 4px);
+                width: locked-sv.visible-width;
+                min-height: locked-sv.visible-height;
                 alignment: center;
                 padding: 12px;
 
-                HorizontalLayout {
-                    alignment: center;
+                Rectangle {
+                    vertical-stretch: 0;
+                    background: Theme.panel;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius;
+                    clip: true;
 
                     Rectangle {
-                        width: min(480px, max(0px, locked-sv.width - 28px));
-                        background: Theme.panel;
-                        border-width: 1px;
-                        border-color: Theme.border;
-                        border-radius: Theme.radius;
-                        clip: true;
+                        x: 0px;
+                        y: 0px;
+                        width: parent.width;
+                        height: 1px;
+                        background: Theme.specular;
+                    }
 
-                        Rectangle {
-                            x: 0px;
-                            y: 0px;
-                            width: parent.width;
-                            height: 1px;
-                            background: Theme.specular;
-                        }
+                    VerticalLayout {
+                        padding: 16px;
+                        spacing: 10px;
 
                         VerticalLayout {
-                            padding: 14px;
-                            spacing: 10px;
-
+                            spacing: 2px;
                             Text {
                                 text: "解锁或初始化 .sbvault";
                                 color: Theme.text;
@@ -111,43 +111,56 @@ export component VaultDialog {
                                 font-weight: 600;
                                 overflow: TextOverflow.elide;
                             }
-
-                            HorizontalLayout {
-                                spacing: 6px;
-                                Text { text: "库路径"; color: Theme.text-dim; font-size: Theme.font-xs; width: 44px; vertical-alignment: center; }
-                                LineEdit {
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    placeholder-text: ".sbvault 路径 (不存在时自动创建)";
-                                    text <=> root.vault-path;
-                                }
-                                Button { text: "浏览..."; clicked => { root.pick-vault-path(); } }
+                            Text {
+                                text: "本地 Argon2id + AES-256-GCM 加密，密码不落明文。";
+                                color: Theme.text-muted;
+                                font-size: Theme.font-xs;
+                                overflow: TextOverflow.elide;
                             }
+                        }
 
-                            HorizontalLayout {
-                                spacing: 6px;
-                                Text { text: "主密码"; color: Theme.text-dim; font-size: Theme.font-xs; width: 44px; vertical-alignment: center; }
-                                LineEdit {
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    placeholder-text: "输入主密码...";
-                                    input-type: InputType.password;
-                                    text <=> root.master-password;
-                                    accepted(_) => { root.unlock-vault(); }
-                                }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            vertical-stretch: 0;
+                            Text { text: "库路径"; color: Theme.text-dim; font-size: Theme.font-xs; width: 48px; vertical-alignment: center; }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                height: 28px;
+                                placeholder-text: ".sbvault 路径 (不存在时自动创建)";
+                                text <=> root.vault-path;
                             }
+                            Button { height: 28px; text: "浏览..."; clicked => { root.pick-vault-path(); } }
+                        }
 
-                            CheckBox {
-                                text: "保存主密码到系统凭据库 (免密)";
-                                checked <=> root.remember-in-keyring;
+                        HorizontalLayout {
+                            spacing: 8px;
+                            vertical-stretch: 0;
+                            Text { text: "主密码"; color: Theme.text-dim; font-size: Theme.font-xs; width: 48px; vertical-alignment: center; }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                height: 28px;
+                                placeholder-text: "输入主密码...";
+                                input-type: InputType.password;
+                                text <=> root.master-password;
+                                accepted(_) => { root.unlock-vault(); }
                             }
+                        }
 
-                            HorizontalLayout {
-                                alignment: space-between;
-                                spacing: 8px;
-                                Button { text: "生成 2FA 密钥..."; clicked => { root.generate-keyfile(); } }
-                                Button { text: "解锁"; primary: true; clicked => { root.unlock-vault(); } }
-                            }
+                        CheckBox {
+                            text: "保存主密码到系统凭据库 (免密)";
+                            checked <=> root.remember-in-keyring;
+                        }
+
+                        Divider { line-color: Theme.border-subtle; }
+
+                        HorizontalLayout {
+                            alignment: space-between;
+                            spacing: 8px;
+                            vertical-stretch: 0;
+                            Button { height: 28px; text: "生成 2FA 密钥..."; clicked => { root.generate-keyfile(); } }
+                            Button { height: 28px; text: "解锁"; primary: true; clicked => { root.unlock-vault(); } }
                         }
                     }
                 }
@@ -252,18 +265,30 @@ export component VaultDialog {
                 if root.change-master-open : Rectangle {
                     background: Theme.panel;
                     border-width: 1px;
-                    border-color: Theme.accent;
+                    border-color: Theme.border;
                     border-radius: Theme.radius;
+                    clip: true;
+
+                    Rectangle {
+                        x: 0px;
+                        y: 0px;
+                        width: 3px;
+                        height: parent.height;
+                        background: Theme.accent;
+                    }
 
                     VerticalLayout {
-                        padding: 8px;
+                        padding-left: 12px;
+                        padding-right: 10px;
+                        padding-top: 8px;
+                        padding-bottom: 8px;
                         spacing: 6px;
 
                         Text {
                             text: "修改主密码（重新派生 Argon2id 盐值并原子重加密全部记录）";
                             color: Theme.text;
                             font-size: Theme.font-xs;
-                            font-weight: 600;
+                            font-weight: 500;
                             overflow: TextOverflow.elide;
                         }
 
@@ -343,7 +368,7 @@ export component VaultDialog {
 
                         Rectangle {
                             height: Theme.row-h;
-                            background: @linear-gradient(180deg, Theme.panel 0%, Theme.surface 100%);
+                            background: Theme.panel;
 
                             HorizontalLayout {
                                 padding-left: 8px;
@@ -498,18 +523,30 @@ export component VaultDialog {
                 }
 
                 // Sync strip
-                HorizontalLayout {
-                    spacing: 6px;
+                Rectangle {
+                    background: Theme.panel;
+                    border-width: 1px;
+                    border-color: Theme.border;
+                    border-radius: Theme.radius;
 
-                    Text { text: "加密同步"; color: Theme.text-dim; font-size: Theme.font-xs; vertical-alignment: center; }
-                    LineEdit {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        placeholder-text: "共享同步目录 (OneDrive / Syncthing / LAN)";
-                        text <=> root.sync-dir;
+                    HorizontalLayout {
+                        padding-left: 10px;
+                        padding-right: 8px;
+                        padding-top: 6px;
+                        padding-bottom: 6px;
+                        spacing: 6px;
+
+                        Text { text: "加密同步"; color: Theme.text-dim; font-size: Theme.font-xs; vertical-alignment: center; }
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            height: 28px;
+                            placeholder-text: "共享同步目录 (OneDrive / Syncthing / LAN)";
+                            text <=> root.sync-dir;
+                        }
+                        Button { height: 28px; text: "目录..."; clicked => { root.pick-sync-dir(); } }
+                        Button { height: 28px; text: "同步"; clicked => { root.sync-now(); } }
                     }
-                    Button { text: "目录..."; clicked => { root.pick-sync-dir(); } }
-                    Button { text: "同步"; clicked => { root.sync-now(); } }
                 }
             }
         }

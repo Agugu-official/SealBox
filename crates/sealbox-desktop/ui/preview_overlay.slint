@@ -137,23 +137,36 @@ export component PreviewOverlay {
                                 spacing: 4px;
                                 alignment: end;
 
-                                if root.mode == "image" : HorizontalLayout {
-                                    spacing: 2px;
-                                    VerticalLayout { alignment: center; FlatBtn { compact: true; text: "-"; clicked => { root.zoom-out(); } } }
-                                    VerticalLayout { alignment: center; FlatBtn { compact: true; text: root.zoom-percent + "%"; clicked => { root.zoom-reset(); } } }
-                                    VerticalLayout { alignment: center; FlatBtn { compact: true; text: "+"; clicked => { root.zoom-in(); } } }
+                                if root.mode == "image" : Rectangle {
+                                    height: 22px;
+                                    border-radius: 4px;
+                                    border-width: 1px;
+                                    border-color: Theme.border;
+                                    background: Theme.input;
+                                    clip: true;
+
+                                    HorizontalLayout {
+                                        padding: 1px;
+                                        spacing: 0px;
+                                        FlatBtn { compact: true; height: 20px; text: "-"; clicked => { root.zoom-out(); } }
+                                        VerticalLayout { alignment: center; Divider { vertical: true; height: 12px; line-color: Theme.border; } }
+                                        FlatBtn { compact: true; height: 20px; text: root.zoom-percent + "%"; clicked => { root.zoom-reset(); } }
+                                        VerticalLayout { alignment: center; Divider { vertical: true; height: 12px; line-color: Theme.border; } }
+                                        FlatBtn { compact: true; height: 20px; text: "+"; clicked => { root.zoom-in(); } }
+                                    }
                                 }
 
                                 if root.mode == "text" || root.mode == "hex" || root.mode == "external" : VerticalLayout {
                                     alignment: center;
                                     FlatBtn {
                                         compact: true;
+                                        outlined: true;
                                         text: root.mode == "hex" ? "Text" : "Hex";
                                         clicked => { root.toggle-hex(); }
                                     }
                                 }
 
-                                VerticalLayout { alignment: center; FlatBtn { compact: true; text: "外部打开"; clicked => { root.open-external(); } } }
+                                VerticalLayout { alignment: center; FlatBtn { compact: true; outlined: true; text: "外部打开"; clicked => { root.open-external(); } } }
                                 VerticalLayout { alignment: center; FlatBtn { compact: true; primary: true; text: "关闭"; clicked => { root.close(); } } }
                             }
                         }
@@ -232,28 +245,14 @@ export component PreviewOverlay {
                         if root.mode == "text" || root.mode == "hex" : VerticalLayout {
                             padding: 8px;
 
-                            Rectangle {
+                            TextEdit {
                                 vertical-stretch: 1;
                                 horizontal-stretch: 1;
-                                background: Theme.input;
-                                border-width: 1px;
-                                border-color: Theme.border;
-                                border-radius: Theme.radius;
-                                clip: true;
-
-                                VerticalLayout {
-                                    padding: 1px;
-
-                                    TextEdit {
-                                        vertical-stretch: 1;
-                                        horizontal-stretch: 1;
-                                        read-only: true;
-                                        text: root.text-content;
-                                        font-family: Theme.mono;
-                                        font-size: Theme.font-sm;
-                                        wrap: root.mode == "hex" ? TextWrap.no-wrap : TextWrap.word-wrap;
-                                    }
-                                }
+                                read-only: true;
+                                text: root.text-content;
+                                font-family: Theme.mono;
+                                font-size: Theme.font-sm;
+                                wrap: root.mode == "hex" ? TextWrap.no-wrap : TextWrap.word-wrap;
                             }
                         }
 
@@ -274,7 +273,7 @@ export component PreviewOverlay {
                                 alignment: center;
                                 spacing: 8px;
                                 FlatBtn { primary: true; text: "外部打开"; clicked => { root.open-external(); } }
-                                FlatBtn { text: "Hex 转储"; clicked => { root.toggle-hex(); } }
+                                FlatBtn { outlined: true; text: "Hex 转储"; clicked => { root.toggle-hex(); } }
                             }
                         }
 
@@ -295,12 +294,12 @@ export component PreviewOverlay {
                             HorizontalLayout {
                                 alignment: center;
                                 spacing: 8px;
-                                FlatBtn { text: "外部打开"; clicked => { root.open-external(); } }
+                                FlatBtn { outlined: true; text: "外部打开"; clicked => { root.open-external(); } }
                                 FlatBtn { primary: true; text: "关闭"; clicked => { root.close(); } }
                             }
                         }
 
-                        if root.mode == "image" && (root.image-index-text != "" || root.image-dims != "") : HorizontalLayout {
+                        if root.mode == "image" && root.image-dims != "" : HorizontalLayout {
                             x: 8px;
                             y: 8px;
                             width: parent.width - 16px;
@@ -308,16 +307,9 @@ export component PreviewOverlay {
                             spacing: 4px;
                             alignment: start;
 
-                            if root.image-index-text != "" : Tag {
-                                text: root.image-index-text;
-                                fg: Theme.accent;
-                                bg: Theme.panel.with-alpha(0.88);
-                                stroke: Theme.accent;
-                            }
-
-                            if root.image-dims != "" : Tag {
+                            Tag {
                                 text: root.image-dims;
-                                bg: Theme.panel.with-alpha(0.88);
+                                bg: Theme.panel.with-alpha(0.9);
                             }
                         }
                     }
@@ -326,7 +318,7 @@ export component PreviewOverlay {
 
                     // Status strip
                     Rectangle {
-                        height: 22px;
+                        height: 24px;
                         background: Theme.panel;
 
                         HorizontalLayout {
@@ -386,7 +378,7 @@ export component PreviewOverlay {
                     y: 1px;
                     width: parent.width - 2px;
                     height: 1px;
-                    background: #ffffff.with-alpha(Theme.dark-mode ? 0.07 : 0.7);
+                    background: Theme.specular;
                 }
             }
         }

@@ -142,6 +142,62 @@ pub fn file_type_badge(name: &str, is_dir: bool, is_symlink: bool) -> &'static s
     }
 }
 
+/// Returns a semantic file-icon category for Explorer rows.
+///
+/// Exact 11 values: `"symlink"`, `"folder"`, `"archive"`, `"image"`, `"code"`, `"config"`,
+/// `"doc"`, `"media"`, `"font"`, `"exec"`, `"file"`.
+pub fn file_icon_kind(name: &str, is_dir: bool, is_symlink: bool) -> &'static str {
+    if is_symlink {
+        return "symlink";
+    }
+    if is_dir {
+        return "folder";
+    }
+    if is_nested_archive_entry(name) {
+        return "archive";
+    }
+
+    let leaf = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let lower_leaf = leaf.to_ascii_lowercase();
+
+    if is_supported_image_ext(leaf) {
+        return "image";
+    }
+
+    match lower_leaf.as_str() {
+        ".gitignore" | ".editorconfig" | ".gitattributes" | ".env" | "cmakelists.txt"
+        | "dockerfile" | "makefile" => return "config",
+        "license" | "readme" => return "doc",
+        _ => {}
+    }
+
+    let ext = lower_leaf
+        .rsplit_once('.')
+        .filter(|(stem, _)| !stem.is_empty())
+        .map(|(_, ext)| ext)
+        .unwrap_or("");
+
+    match ext {
+        "svg" | "ico" | "tiff" | "tif" => "image",
+        "rs" | "py" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "c" | "h" | "cc" | "cpp"
+        | "hpp" | "cs" | "go" | "java" | "kt" | "gd" | "gdscript" | "lua" | "sh" | "ps1"
+        | "bat" | "cmd" | "sql" | "css" | "scss" | "html" | "htm" | "php" | "rb" | "swift" => {
+            "code"
+        }
+        "json" | "toml" | "yaml" | "yml" | "xml" | "ini" | "cfg" | "conf" | "env" | "lock"
+        | "props" | "targets" | "cmake" => "config",
+        "md" | "txt" | "rst" | "log" | "csv" | "tsv" | "pdf" | "doc" | "docx" | "rtf"
+        | "license" | "readme" => "doc",
+        "mp3" | "wav" | "ogg" | "flac" | "m4a" | "aac" | "mp4" | "mkv" | "avi" | "mov" | "webm" => {
+            "media"
+        }
+        "ttf" | "otf" | "woff" | "woff2" => "font",
+        "exe" | "dll" | "so" | "dylib" | "msi" | "appimage" | "deb" | "rpm" | "apk" | "wasm"
+        | "bin" => "exec",
+        _ => "file",
+    }
+}
+
 /// Formats an [`ArchiveFormat`] into a compact uppercase badge (e.g. `"7Z"`, `"ZIP"`, `"RAR5"`).
 pub fn format_archive_badge(format: &ArchiveFormat) -> String {
     match format {
@@ -191,6 +247,8 @@ pub struct ArchiveRowData {
     pub is_image: bool,
     pub is_nested_archive: bool,
     pub badge: &'static str,
+    pub icon_kind: &'static str,
+    pub icon_index: i32,
     pub selected: bool,
 }
 
@@ -217,6 +275,13 @@ impl ArchiveRowData {
         let is_image = is_regular && is_supported_image_ext(&node.name);
         let is_nested_archive = is_regular && is_nested_archive_entry(&node.name);
         let badge = file_type_badge(&node.name, node.is_dir, node.is_symlink);
+        let icon_kind = file_icon_kind(&node.name, node.is_dir, node.is_symlink);
+        let icon_index = crate::file_icons::classify_file_icon_index(
+            &node.full_path,
+            &node.name,
+            node.is_dir,
+            node.is_symlink,
+        );
 
         Self {
             name: node.name.clone(),
@@ -235,9 +300,26 @@ impl ArchiveRowData {
             is_image,
             is_nested_archive,
             badge,
+            icon_kind,
+            icon_index,
             selected,
         }
     }
+}
+
+/// Visible directory row for the collapsible Explorer tree sidebar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SidebarDirRow {
+    pub path: String,
+    pub name: String,
+    pub depth: usize,
+    pub child_count: usize,
+    pub active: bool,
+    pub has_children: bool,
+    pub expanded: bool,
+    pub active_guide_depth: i32,
+    pub folder_icon_closed: i32,
+    pub folder_icon_open: i32,
 }
 
 /// Compact indexed projection into [`VirtualTree`] that avoids cloning `TreeNode`s or
@@ -277,6 +359,7 @@ pub struct ArchiveViewController {
     visible: VisibleRows,
     selected_entry_indices: BTreeSet<u32>,
     selected_dir_paths: BTreeSet<String>,
+    expanded_dirs: BTreeSet<String>,
 }
 
 impl ArchiveViewController {
@@ -305,7 +388,9 @@ impl ArchiveViewController {
             visible: VisibleRows::LocalNatural(0),
             selected_entry_indices: BTreeSet::new(),
             selected_dir_paths: BTreeSet::new(),
+            expanded_dirs: BTreeSet::new(),
         };
+        controller.init_default_expanded_dirs();
         controller.refresh_visible();
         controller
     }
@@ -385,8 +470,18 @@ impl ArchiveViewController {
         self.codepage = codepage;
         self.tree = VirtualTree::from_entries_with_codepage(&self.entries, codepage);
         self.selected_dir_paths.clear();
-        if !self.current_dir.is_empty() && !self.dir_exists(&self.current_dir) {
+        let had_non_root_expanded = self.expanded_dirs.iter().any(|d| !d.is_empty());
+        let current_survived = self.current_dir.is_empty() || self.dir_exists(&self.current_dir);
+        if !current_survived {
             self.current_dir.clear();
+        }
+        self.prune_expanded_dirs();
+        let has_non_root_after = self.expanded_dirs.iter().any(|d| !d.is_empty());
+        if !current_survived || (had_non_root_expanded && !has_non_root_after) {
+            self.init_default_expanded_dirs();
+        } else {
+            let cur = self.current_dir.clone();
+            self.expand_ancestors_of(&cur);
         }
         self.refresh_visible();
     }
@@ -400,6 +495,7 @@ impl ArchiveViewController {
         if !self.dir_exists(&normalized) {
             return false;
         }
+        self.expand_ancestors_of(&normalized);
         if self.current_dir == normalized {
             return true;
         }
@@ -615,6 +711,119 @@ impl ArchiveViewController {
         self.tree.list_dir_sidebar()
     }
 
+    /// Returns `(visible_rows, total_dir_count)` for the collapsible Explorer tree sidebar
+    /// in an O(N) pre-order pass over `list_dir_sidebar()`.
+    pub fn visible_sidebar_dirs(&self) -> (Vec<SidebarDirRow>, usize) {
+        let entries = self.tree.list_dir_sidebar();
+        let total_dir_count = entries.len();
+
+        let current_has_children = entries
+            .iter()
+            .enumerate()
+            .find(|(_, entry)| entry.path == self.current_dir)
+            .is_some_and(|(i, entry)| {
+                entries
+                    .get(i + 1)
+                    .is_some_and(|next| next.depth > entry.depth)
+            });
+
+        let scope_dir = if current_has_children && self.expanded_dirs.contains(&self.current_dir) {
+            self.current_dir.as_str()
+        } else {
+            parent_dir_of(&self.current_dir)
+        };
+        let scope_depth = dir_depth(scope_dir) as i32;
+        let scope_prefix = (!scope_dir.is_empty()).then(|| format!("{scope_dir}/"));
+
+        let mut visible = Vec::with_capacity(total_dir_count);
+        let mut skip_depth: Option<usize> = None;
+
+        for (i, entry) in entries.iter().enumerate() {
+            if let Some(d) = skip_depth {
+                if entry.depth > d {
+                    continue;
+                }
+                skip_depth = None;
+            }
+
+            let has_children = entries
+                .get(i + 1)
+                .is_some_and(|next| next.depth > entry.depth);
+            let expanded = has_children && self.expanded_dirs.contains(&entry.path);
+            if has_children && !expanded {
+                skip_depth = Some(entry.depth);
+            }
+
+            let in_scope = match &scope_prefix {
+                None => entry.depth > 0,
+                Some(prefix) => entry.path.starts_with(prefix.as_str()),
+            };
+
+            let (folder_icon_closed, folder_icon_open) =
+                crate::file_icons::classify_folder_icon_pair(&entry.path, &entry.name);
+
+            visible.push(SidebarDirRow {
+                active: entry.path == self.current_dir,
+                path: entry.path.clone(),
+                name: entry.name.clone(),
+                depth: entry.depth,
+                child_count: entry.child_count,
+                has_children,
+                expanded,
+                active_guide_depth: if in_scope { scope_depth } else { -1 },
+                folder_icon_closed,
+                folder_icon_open,
+            });
+        }
+
+        (visible, total_dir_count)
+    }
+
+    /// Toggles the expanded state of `dir` (normalized). Returns `true` if state changed.
+    ///
+    /// Leaf directories and unknown paths are ignored and return `false`.
+    pub fn toggle_dir_expanded(&mut self, dir: &str) -> bool {
+        let normalized = normalize_dir_path(dir);
+        if !self.dir_has_subdirs(&normalized) {
+            return false;
+        }
+        if !self.expanded_dirs.remove(&normalized) {
+            self.expanded_dirs.insert(normalized);
+        }
+        true
+    }
+
+    /// Collapses all non-root directories while keeping root `""` expanded (when it has subdirs).
+    ///
+    /// Returns `true` if the expanded set changed.
+    pub fn collapse_all_dirs(&mut self) -> bool {
+        let prev_len = self.expanded_dirs.len();
+        let keep_root = self.dir_has_subdirs("");
+        let had_root = self.expanded_dirs.contains("");
+        self.expanded_dirs.clear();
+        if keep_root {
+            self.expanded_dirs.insert(String::new());
+        }
+        self.expanded_dirs.len() != prev_len || (keep_root && !had_root)
+    }
+
+    /// Expands every directory that contains at least one subdirectory.
+    ///
+    /// Returns `true` if the expanded set changed.
+    pub fn expand_all_dirs(&mut self) -> bool {
+        let entries = self.tree.list_dir_sidebar();
+        let mut changed = false;
+        for (i, entry) in entries.iter().enumerate() {
+            let has_children = entries
+                .get(i + 1)
+                .is_some_and(|next| next.depth > entry.depth);
+            if has_children && self.expanded_dirs.insert(entry.path.clone()) {
+                changed = true;
+            }
+        }
+        changed
+    }
+
     /// Returns sorted, deduplicated entry indices of all supported previewable images.
     pub fn image_entry_indices(&self) -> Vec<u32> {
         list_image_entry_indices(&self.entries)
@@ -629,6 +838,104 @@ impl ArchiveViewController {
         } else {
             node.entry_index
                 .is_some_and(|i| self.selected_entry_indices.contains(&i))
+        }
+    }
+
+    fn dir_has_subdirs(&self, normalized_dir: &str) -> bool {
+        self.tree
+            .list_dir_page(normalized_dir, 0, usize::MAX)
+            .iter()
+            .any(|node| node.is_dir)
+    }
+
+    fn expand_ancestors_of(&mut self, normalized_dir: &str) {
+        if normalized_dir.is_empty() {
+            return;
+        }
+        let mut cur = parent_dir_of(normalized_dir);
+        loop {
+            if self.dir_has_subdirs(cur) {
+                self.expanded_dirs.insert(cur.to_string());
+            }
+            if cur.is_empty() {
+                break;
+            }
+            cur = parent_dir_of(cur);
+        }
+    }
+
+    fn init_default_expanded_dirs(&mut self) {
+        self.expanded_dirs.clear();
+        let entries = self.tree.list_dir_sidebar();
+        let Some(root) = entries.first() else {
+            return;
+        };
+        let has_subdirs = |idx: usize| -> bool {
+            entries
+                .get(idx + 1)
+                .is_some_and(|next| next.depth > entries[idx].depth)
+        };
+        let direct_subdirs = |parent_idx: usize| -> Vec<usize> {
+            let parent_depth = entries[parent_idx].depth;
+            let mut children = Vec::new();
+            for (idx, entry) in entries.iter().enumerate().skip(parent_idx + 1) {
+                if entry.depth <= parent_depth {
+                    break;
+                }
+                if entry.depth == parent_depth + 1 {
+                    children.push(idx);
+                }
+            }
+            children
+        };
+
+        if !has_subdirs(0) {
+            return;
+        }
+
+        // 1. Expand root "".
+        self.expanded_dirs.insert(root.path.clone());
+
+        // 2. Follow any single-wrapper chain at root where a dir has exactly 1 subdir.
+        let mut base_idx = 0usize;
+        loop {
+            let children = direct_subdirs(base_idx);
+            if children.len() == 1 {
+                let only_child = children[0];
+                if has_subdirs(only_child) {
+                    self.expanded_dirs.insert(entries[only_child].path.clone());
+                    base_idx = only_child;
+                    continue;
+                }
+            }
+            break;
+        }
+
+        // 3. Expand branch directories one level below `base_idx` so nested trees immediately
+        //    display both expanded branches and collapsed sub-branches naturally.
+        for child_idx in direct_subdirs(base_idx) {
+            if has_subdirs(child_idx) {
+                self.expanded_dirs.insert(entries[child_idx].path.clone());
+            }
+        }
+    }
+
+    fn prune_expanded_dirs(&mut self) {
+        let entries = self.tree.list_dir_sidebar();
+        let valid_branches: BTreeSet<&str> = entries
+            .iter()
+            .enumerate()
+            .filter_map(|(i, entry)| {
+                entries
+                    .get(i + 1)
+                    .is_some_and(|next| next.depth > entry.depth)
+                    .then_some(entry.path.as_str())
+            })
+            .collect();
+        self.expanded_dirs
+            .retain(|path| valid_branches.contains(path.as_str()));
+        if valid_branches.contains("") && !self.expanded_dirs.contains("") {
+            self.expanded_dirs.insert(String::new());
         }
     }
 
@@ -922,6 +1229,14 @@ fn remap_normalized_path(raw: &str, codepage: CodepageId) -> String {
 
 fn parent_dir_of(full_path: &str) -> &str {
     full_path.rsplit_once('/').map_or("", |(parent, _)| parent)
+}
+
+fn dir_depth(normalized_dir: &str) -> usize {
+    if normalized_dir.is_empty() {
+        0
+    } else {
+        normalized_dir.bytes().filter(|&b| b == b'/').count() + 1
+    }
 }
 
 fn cmp_lowercase_str(a: &str, b: &str) -> Ordering {
@@ -2551,5 +2866,401 @@ mod tests {
         assert!(res_max.is_ok());
         assert!(ev_max.is_empty());
         assert_eq!(unbounded.current_bytes(), 16);
+    }
+
+    #[test]
+    fn file_icon_kind_covers_all_eleven_categories_and_precedence() {
+        // 1. symlink (always wins)
+        assert_eq!(file_icon_kind("photo.png", false, true), "symlink");
+        assert_eq!(file_icon_kind("folder", true, true), "symlink");
+        // 2. folder (wins over extension)
+        assert_eq!(file_icon_kind("assets.png", true, false), "folder");
+        // 3. archive
+        assert_eq!(file_icon_kind("nested.zip", false, false), "archive");
+        assert_eq!(file_icon_kind("backup.tar.gz", false, false), "archive");
+        assert_eq!(file_icon_kind("pack.7Z", false, false), "archive");
+        // 4. image
+        assert_eq!(file_icon_kind("tile.png", false, false), "image");
+        assert_eq!(file_icon_kind("sprite.WEBP", false, false), "image");
+        assert_eq!(file_icon_kind("icon.svg", false, false), "image");
+        assert_eq!(file_icon_kind("app.ico", false, false), "image");
+        assert_eq!(file_icon_kind("scan.tiff", false, false), "image");
+        assert_eq!(file_icon_kind("alt.tif", false, false), "image");
+        // 5. code
+        for name in [
+            "src/main.rs",
+            "tool.py",
+            "app.js",
+            "mod.mjs",
+            "mod.cjs",
+            "index.ts",
+            "view.tsx",
+            "view.jsx",
+            "a.c",
+            "a.h",
+            "a.cc",
+            "a.cpp",
+            "a.hpp",
+            "a.cs",
+            "a.go",
+            "A.java",
+            "A.kt",
+            "main.gd",
+            "main.gdscript",
+            "script.lua",
+            "run.sh",
+            "stage.ps1",
+            "build.bat",
+            "build.cmd",
+            "q.sql",
+            "style.css",
+            "style.scss",
+            "index.html",
+            "old.htm",
+            "api.php",
+            "rake.rb",
+            "App.swift",
+        ] {
+            assert_eq!(file_icon_kind(name, false, false), "code", "for {name}");
+        }
+        // 6. config (including dotfiles and special build filenames)
+        for name in [
+            "config.json",
+            "Cargo.toml",
+            "ci.yaml",
+            "ci.yml",
+            "pom.xml",
+            "app.ini",
+            "app.cfg",
+            "nginx.conf",
+            ".env",
+            "prod.env",
+            "Cargo.lock",
+            ".gitignore",
+            ".editorconfig",
+            ".gitattributes",
+            "dir.props",
+            "dir.targets",
+            "helper.cmake",
+            "CMakeLists.txt",
+            "sub/Dockerfile",
+            "Makefile",
+        ] {
+            assert_eq!(file_icon_kind(name, false, false), "config", "for {name}");
+        }
+        // 7. doc
+        for name in [
+            "README.md",
+            "notes.txt",
+            "guide.rst",
+            "app.log",
+            "data.csv",
+            "data.tsv",
+            "manual.pdf",
+            "old.doc",
+            "report.docx",
+            "letter.rtf",
+            "LICENSE",
+            "README",
+            "thirdparty.license",
+        ] {
+            assert_eq!(file_icon_kind(name, false, false), "doc", "for {name}");
+        }
+        // 8. media
+        for name in [
+            "audio.mp3",
+            "hit.wav",
+            "sfx.ogg",
+            "lossless.flac",
+            "voice.m4a",
+            "clip.aac",
+            "demo.mp4",
+            "movie.mkv",
+            "old.avi",
+            "rec.mov",
+            "loop.webm",
+        ] {
+            assert_eq!(file_icon_kind(name, false, false), "media", "for {name}");
+        }
+        // 9. font
+        for name in ["font.ttf", "font.otf", "font.woff", "font.woff2"] {
+            assert_eq!(file_icon_kind(name, false, false), "font", "for {name}");
+        }
+        // 10. exec
+        for name in [
+            "app.exe",
+            "7z.dll",
+            "lib7z.so",
+            "lib7z.dylib",
+            "setup.msi",
+            "pkg.appimage",
+            "pkg.deb",
+            "pkg.rpm",
+            "app.apk",
+            "mod.wasm",
+            "payload.bin",
+        ] {
+            assert_eq!(file_icon_kind(name, false, false), "exec", "for {name}");
+        }
+        // 11. fallback file
+        assert_eq!(file_icon_kind("unknown.xyz", false, false), "file");
+        assert_eq!(file_icon_kind("NOEXT", false, false), "file");
+        assert_eq!(file_icon_kind(".hidden", false, false), "file");
+
+        // ArchiveRowData populates icon_kind while keeping badge intact.
+        let ctrl = ArchiveViewController::from_entries(vec![make_entry(
+            0,
+            "src/main.rs",
+            false,
+            100,
+            50,
+            None,
+            None,
+        )]);
+        let dir_row = ctrl.get_row(0).unwrap();
+        assert_eq!(dir_row.badge, "DIR");
+        assert_eq!(dir_row.icon_kind, "folder");
+
+        let mut ctrl = ctrl;
+        assert!(ctrl.navigate_to("src"));
+        let file_row = ctrl.get_row(0).unwrap();
+        assert_eq!(file_row.badge, "TXT");
+        assert_eq!(file_row.icon_kind, "code");
+    }
+
+    #[test]
+    fn collapsible_sidebar_tree_defaults_toggle_collapse_expand_and_guides() {
+        // Empty controller always emits a single root row with no children.
+        let empty = ArchiveViewController::empty();
+        let (empty_rows, empty_total) = empty.visible_sidebar_dirs();
+        assert_eq!(empty_total, 1);
+        assert_eq!(empty_rows.len(), 1);
+        assert_eq!(empty_rows[0].path, "");
+        assert!(!empty_rows[0].has_children);
+        assert!(!empty_rows[0].expanded);
+        assert_eq!(empty_rows[0].active_guide_depth, -1);
+
+        // Single-wrapper nested tree mirroring a real archive layout.
+        let entries = vec![
+            make_entry(0, "SealBox_Sample/README.md", false, 10, 5, None, None),
+            make_entry(1, "SealBox_Sample/Godot/main.gd", false, 10, 5, None, None),
+            make_entry(
+                2,
+                "SealBox_Sample/images/farm/franuka/interior/tile.png",
+                false,
+                10,
+                5,
+                None,
+                None,
+            ),
+            make_entry(
+                3,
+                "SealBox_Sample/images/farm/limezu/sprites.png",
+                false,
+                10,
+                5,
+                None,
+                None,
+            ),
+            make_entry(
+                4,
+                "SealBox_Sample/licenses/fonts/ko/NotoSansKR-OFL.txt",
+                false,
+                10,
+                5,
+                None,
+                None,
+            ),
+            make_entry(
+                5,
+                "SealBox_Sample/licenses/fonts/zh/SourceHanSans-OFL.txt",
+                false,
+                10,
+                5,
+                None,
+                None,
+            ),
+        ];
+
+        let mut ctrl = ArchiveViewController::from_entries(entries);
+        let (rows, total) = ctrl.visible_sidebar_dirs();
+        assert_eq!(total, 12);
+        let summary: Vec<(&str, usize, bool, bool, i32)> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r.path.as_str(),
+                    r.depth,
+                    r.has_children,
+                    r.expanded,
+                    r.active_guide_depth,
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                ("", 0, true, true, -1),
+                ("SealBox_Sample", 1, true, true, 0),
+                ("SealBox_Sample/Godot", 2, false, false, 0),
+                ("SealBox_Sample/images", 2, true, true, 0),
+                ("SealBox_Sample/images/farm", 3, true, false, 0),
+                ("SealBox_Sample/licenses", 2, true, true, 0),
+                ("SealBox_Sample/licenses/fonts", 3, true, false, 0),
+            ]
+        );
+
+        // Leaf/unknown toggles are no-ops.
+        assert!(!ctrl.toggle_dir_expanded("SealBox_Sample/Godot"));
+        assert!(!ctrl.toggle_dir_expanded("SealBox_Sample/missing"));
+
+        // Navigating to a deep leaf auto-expands all strict ancestors and highlights parent scope.
+        assert!(ctrl.navigate_to("SealBox_Sample/images/farm/franuka/interior"));
+        let (rows, _) = ctrl.visible_sidebar_dirs();
+        let row_by_path = |p: &str| rows.iter().find(|r| r.path == p).unwrap();
+        assert!(row_by_path("SealBox_Sample/images/farm").expanded);
+        assert!(row_by_path("SealBox_Sample/images/farm/franuka").expanded);
+        assert!(!row_by_path("SealBox_Sample/images/farm/franuka/interior").has_children);
+        assert!(row_by_path("SealBox_Sample/images/farm/franuka/interior").active);
+        assert_eq!(
+            row_by_path("SealBox_Sample/images/farm/franuka").active_guide_depth,
+            -1
+        );
+        assert_eq!(
+            row_by_path("SealBox_Sample/images/farm/franuka/interior").active_guide_depth,
+            4
+        );
+        assert_eq!(
+            row_by_path("SealBox_Sample/images/farm/limezu").active_guide_depth,
+            -1
+        );
+
+        // Navigating to an expanded branch highlights its own depth for strict descendants only.
+        assert!(ctrl.navigate_to("/SealBox_Sample\\images/"));
+        let (rows, _) = ctrl.visible_sidebar_dirs();
+        let row_by_path = |p: &str| rows.iter().find(|r| r.path == p).unwrap();
+        assert_eq!(row_by_path("SealBox_Sample/images").active_guide_depth, -1);
+        assert_eq!(
+            row_by_path("SealBox_Sample/images/farm").active_guide_depth,
+            2
+        );
+        assert_eq!(
+            row_by_path("SealBox_Sample/images/farm/limezu").active_guide_depth,
+            2
+        );
+        assert_eq!(
+            row_by_path("SealBox_Sample/licenses").active_guide_depth,
+            -1
+        );
+
+        // Collapsing current branch shifts active_guide_depth up to its parent (depth 1).
+        assert!(ctrl.toggle_dir_expanded("SealBox_Sample/images"));
+        let (rows, _) = ctrl.visible_sidebar_dirs();
+        assert!(
+            rows.iter()
+                .all(|r| r.path != "SealBox_Sample/images/farm")
+        );
+        assert_eq!(
+            rows.iter()
+                .find(|r| r.path == "SealBox_Sample/images")
+                .unwrap()
+                .active_guide_depth,
+            1
+        );
+        assert_eq!(
+            rows.iter()
+                .find(|r| r.path == "SealBox_Sample/Godot")
+                .unwrap()
+                .active_guide_depth,
+            1
+        );
+
+        // Collapsing root hides descendants; re-navigating to same current_dir reveals it again.
+        assert!(ctrl.toggle_dir_expanded(""));
+        let (rows, _) = ctrl.visible_sidebar_dirs();
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].expanded);
+        assert!(ctrl.navigate_to("SealBox_Sample/images"));
+        let (rows, _) = ctrl.visible_sidebar_dirs();
+        assert!(rows.iter().any(|r| r.path == "SealBox_Sample/images"));
+
+        // Collapse all keeps root expanded and returns false when repeated.
+        assert!(ctrl.collapse_all_dirs());
+        assert!(!ctrl.collapse_all_dirs());
+        let (rows, _) = ctrl.visible_sidebar_dirs();
+        assert_eq!(
+            rows.iter().map(|r| r.path.as_str()).collect::<Vec<_>>(),
+            vec!["", "SealBox_Sample"]
+        );
+
+        // Expand all expands every branch and returns false when repeated.
+        assert!(ctrl.expand_all_dirs());
+        assert!(!ctrl.expand_all_dirs());
+        let (rows, total) = ctrl.visible_sidebar_dirs();
+        assert_eq!(rows.len(), total);
+
+        // Collapse all re-expands root if user had collapsed root.
+        assert!(ctrl.toggle_dir_expanded(""));
+        assert!(ctrl.collapse_all_dirs());
+        assert!(ctrl.visible_sidebar_dirs().0[0].expanded);
+    }
+
+    #[test]
+    fn collapsible_sidebar_prefix_collision_and_non_wrapper_defaults() {
+        let entries = vec![
+            make_entry(0, "a/sub/f1.txt", false, 1, 1, None, None),
+            make_entry(1, "a_other/sub/f2.txt", false, 1, 1, None, None),
+            make_entry(2, "leaf/f3.txt", false, 1, 1, None, None),
+        ];
+        let mut ctrl = ArchiveViewController::from_entries(entries);
+        let (rows, total) = ctrl.visible_sidebar_dirs();
+        assert_eq!(total, 6);
+        assert_eq!(rows.len(), 6);
+        assert!(rows.iter().find(|r| r.path == "a").unwrap().expanded);
+        assert!(rows.iter().find(|r| r.path == "a_other").unwrap().expanded);
+        assert!(!rows.iter().find(|r| r.path == "leaf").unwrap().has_children);
+
+        // "a_other/sub" must NOT match active scope "a".
+        assert!(ctrl.navigate_to("a"));
+        let (rows, _) = ctrl.visible_sidebar_dirs();
+        assert_eq!(
+            rows.iter().find(|r| r.path == "a/sub").unwrap().active_guide_depth,
+            1
+        );
+        assert_eq!(
+            rows.iter()
+                .find(|r| r.path == "a_other/sub")
+                .unwrap()
+                .active_guide_depth,
+            -1
+        );
+    }
+
+    #[test]
+    fn collapsible_sidebar_refreshes_expanded_dirs_on_codepage_switch() {
+        const GBK_DIR_BYTES: &[u8] = &[0xCE, 0xC4, 0xB5, 0xB5];
+        const GBK_SUB_BYTES: &[u8] = &[0xD7, 0xD3, 0xC4, 0xBF, 0xC2, 0xBC];
+        let decode_latin1 = |bytes: &[u8]| -> String { bytes.iter().map(|&b| b as char).collect() };
+        let garbled_dir = decode_latin1(GBK_DIR_BYTES);
+        let garbled_sub = decode_latin1(GBK_SUB_BYTES);
+
+        let mut ctrl = ArchiveViewController::from_entries(vec![make_entry(
+            0,
+            &format!("{garbled_dir}/{garbled_sub}/a.txt"),
+            false,
+            10,
+            5,
+            None,
+            None,
+        )]);
+        assert_eq!(ctrl.visible_sidebar_dirs().0.len(), 3);
+
+        ctrl.set_codepage(CodepageId::Gbk);
+        let (rows, total) = ctrl.visible_sidebar_dirs();
+        assert_eq!(total, 3);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1].path, "文档");
+        assert!(rows[1].expanded);
+        assert_eq!(rows[2].path, "文档/子目录");
     }
 }
