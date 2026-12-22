@@ -53,8 +53,9 @@ use crate::shell_integration::{
     wire_shell_callbacks,
 };
 use crate::state::{
-    AppState, LazyFileTableModel, LazyGalleryGridModel, PendingPasswordAction, SharedState,
-    ShellTaskKind, clear_ui_state, register_ui_state, upgrade_ui_state,
+    AppState, LazyExplorerTreeModel, LazyFileTableModel, LazyGalleryGridModel,
+    PendingPasswordAction, SharedState, ShellTaskKind, UiModels, clear_ui_state, register_ui_state,
+    upgrade_ui_state,
 };
 use crate::tools_callbacks::wire_tools_dialog_callbacks;
 use crate::ui_sync::{
@@ -210,6 +211,7 @@ fn main() -> Result<(), slint::PlatformError> {
     // 3) Create virtualized models & shared UI state.
     let tabs = Rc::new(RefCell::new(TabManager::new()));
     let file_model = Rc::new(LazyFileTableModel::new(Rc::clone(&tabs)));
+    let explorer_model = Rc::new(LazyExplorerTreeModel::new(Rc::clone(&tabs)));
     let image_cache = Rc::new(RefCell::new(ByteCappedImageCache::new(
         DEFAULT_IMAGE_CACHE_MAX_BYTES,
     )));
@@ -218,10 +220,13 @@ fn main() -> Result<(), slint::PlatformError> {
         engine,
         engine_error,
         settings,
-        tabs,
-        Rc::clone(&file_model),
-        Rc::clone(&image_cache),
-        Rc::clone(&gallery_model),
+        UiModels {
+            tabs,
+            file_model: Rc::clone(&file_model),
+            explorer_model: Rc::clone(&explorer_model),
+            image_cache,
+            gallery_model: Rc::clone(&gallery_model),
+        },
     )));
     register_ui_state(&state);
 
@@ -235,6 +240,7 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     };
     app.set_rows(ModelRc::from(file_model));
+    app.set_dir_nodes(ModelRc::from(explorer_model));
     app.set_gallery_grid_rows(ModelRc::from(gallery_model));
     app.set_codepage_options(ModelRc::new(VecModel::from(
         CODEPAGES

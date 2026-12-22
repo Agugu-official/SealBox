@@ -564,22 +564,129 @@ pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &
         });
     }
 
+    // explorer-click-dir(string)
+    {
+        let weak = app.as_weak();
+        let st = Rc::clone(state);
+        app.on_explorer_click_dir(move |dir_path| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let (dir_changed, explorer_changed, explorer_model) = {
+                let guard = st.borrow();
+                let res = guard
+                    .tabs
+                    .borrow_mut()
+                    .active_tab_mut()
+                    .map_or((false, false), |tab| {
+                        tab.view.click_explorer_dir(dir_path.as_str())
+                    });
+                (res.0, res.1, Rc::clone(&guard.explorer_model))
+            };
+            if dir_changed {
+                app.set_selected_row_index(-1);
+                sync_tabs_and_active_view(&app, &st, false);
+            } else if explorer_changed {
+                explorer_model.notify_reset();
+            }
+        });
+    }
+
+    // explorer-select-file(string, int)
+    {
+        let weak = app.as_weak();
+        let st = Rc::clone(state);
+        app.on_explorer_select_file(move |full_path, entry_index| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            let entry_idx = (entry_index >= 0).then_some(entry_index as u32);
+            let row_idx = st
+                .borrow()
+                .tabs
+                .borrow_mut()
+                .active_tab_mut()
+                .and_then(|tab| tab.view.select_explorer_file(full_path.as_str(), entry_idx));
+            app.set_selected_row_index(row_idx.map_or(-1, |idx| idx as i32));
+            sync_tabs_and_active_view(&app, &st, false);
+            sync_selection_badges(&app, &st);
+        });
+    }
+
+    // explorer-activate-file(string, int)
+    {
+        let weak = app.as_weak();
+        let st = Rc::clone(state);
+        app.on_explorer_activate_file(move |full_path, entry_index| {
+            let Some(app) = weak.upgrade() else {
+                return;
+            };
+            if entry_index < 0 {
+                return;
+            }
+            let entry_u32 = entry_index as u32;
+            enum Action {
+                OpenNested(ArchiveEntry),
+                Preview(ArchiveEntry),
+                RejectSymlink(String),
+            }
+            let (row_idx, action) = {
+                let guard = st.borrow();
+                let mut tm = guard.tabs.borrow_mut();
+                let Some(tab) = tm.active_tab_mut() else {
+                    return;
+                };
+                let row_idx = tab
+                    .view
+                    .select_explorer_file(full_path.as_str(), Some(entry_u32));
+                let action = tab.view.entry_by_index(entry_u32).cloned().map(|entry| {
+                    if entry.is_symlink {
+                        Action::RejectSymlink(entry.path)
+                    } else if is_nested_archive_entry(&entry.path) {
+                        Action::OpenNested(entry)
+                    } else {
+                        Action::Preview(entry)
+                    }
+                });
+                (row_idx, action)
+            };
+            app.set_selected_row_index(row_idx.map_or(-1, |idx| idx as i32));
+            sync_tabs_and_active_view(&app, &st, false);
+            sync_selection_badges(&app, &st);
+            match action {
+                Some(Action::OpenNested(entry)) => {
+                    start_nested_open(&app, &st, entry, None, None, false);
+                }
+                Some(Action::Preview(entry)) => open_preview_for_entry(&app, &st, entry, false),
+                Some(Action::RejectSymlink(path)) => {
+                    app.set_status_text(
+                        format!("安全拦截：已禁止打开或预览符号链接条目 {path}").into(),
+                    );
+                }
+                None => {}
+            }
+        });
+    }
+
     // toggle-dir-expand(string)
     {
         let weak = app.as_weak();
         let st = Rc::clone(state);
         app.on_toggle_dir_expand(move |dir_path| {
-            let Some(app) = weak.upgrade() else {
+            let Some(_app) = weak.upgrade() else {
                 return;
             };
-            let changed = st
-                .borrow()
-                .tabs
-                .borrow_mut()
-                .active_tab_mut()
-                .is_some_and(|tab| tab.view.toggle_dir_expanded(dir_path.as_str()));
+            let (changed, explorer_model) = {
+                let guard = st.borrow();
+                let changed = guard
+                    .tabs
+                    .borrow_mut()
+                    .active_tab_mut()
+                    .is_some_and(|tab| tab.view.toggle_dir_expanded(dir_path.as_str()));
+                (changed, Rc::clone(&guard.explorer_model))
+            };
             if changed {
-                sync_tabs_and_active_view(&app, &st, false);
+                explorer_model.notify_reset();
             }
         });
     }
@@ -589,17 +696,20 @@ pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &
         let weak = app.as_weak();
         let st = Rc::clone(state);
         app.on_collapse_all_dirs(move || {
-            let Some(app) = weak.upgrade() else {
+            let Some(_app) = weak.upgrade() else {
                 return;
             };
-            let changed = st
-                .borrow()
-                .tabs
-                .borrow_mut()
-                .active_tab_mut()
-                .is_some_and(|tab| tab.view.collapse_all_dirs());
+            let (changed, explorer_model) = {
+                let guard = st.borrow();
+                let changed = guard
+                    .tabs
+                    .borrow_mut()
+                    .active_tab_mut()
+                    .is_some_and(|tab| tab.view.collapse_all_dirs());
+                (changed, Rc::clone(&guard.explorer_model))
+            };
             if changed {
-                sync_tabs_and_active_view(&app, &st, false);
+                explorer_model.notify_reset();
             }
         });
     }
@@ -609,17 +719,20 @@ pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &
         let weak = app.as_weak();
         let st = Rc::clone(state);
         app.on_expand_all_dirs(move || {
-            let Some(app) = weak.upgrade() else {
+            let Some(_app) = weak.upgrade() else {
                 return;
             };
-            let changed = st
-                .borrow()
-                .tabs
-                .borrow_mut()
-                .active_tab_mut()
-                .is_some_and(|tab| tab.view.expand_all_dirs());
+            let (changed, explorer_model) = {
+                let guard = st.borrow();
+                let changed = guard
+                    .tabs
+                    .borrow_mut()
+                    .active_tab_mut()
+                    .is_some_and(|tab| tab.view.expand_all_dirs());
+                (changed, Rc::clone(&guard.explorer_model))
+            };
             if changed {
-                sync_tabs_and_active_view(&app, &st, false);
+                explorer_model.notify_reset();
             }
         });
     }

@@ -18,13 +18,14 @@ export struct DirNodeRow {
     path: string,
     name: string,
     depth: int,
-    child-count: int,
+    is-dir: bool,
+    is-symlink: bool,
+    entry-index: int,
     active: bool,
     has-children: bool,
     expanded: bool,
     active-guide-depth: int,
-    folder-icon-closed: int,
-    folder-icon-open: int,
+    icon-index: int,
 }
 
 export struct FileRow {
@@ -132,8 +133,8 @@ export global Theme {
     out property <color> purple-bg: dark-mode ? #bba1ff1c : #6d28d912;
 
     // Explorer tree guides & restrained semantic file-icon palette
-    out property <color> guide: dark-mode ? #ffffff18 : #00000018;
-    out property <color> guide-active: dark-mode ? #7b8498 : #6c768a;
+    out property <color> guide: dark-mode ? #ffffff18 : #00000014;
+    out property <color> guide-active: dark-mode ? #ffffff3a : #00000038;
     out property <color> icon-folder: dark-mode ? #c8a86b : #9a7432;
     out property <color> icon-code: dark-mode ? #73b8f5 : #1d64a8;
     out property <color> icon-config: dark-mode ? #d1a970 : #925c1f;

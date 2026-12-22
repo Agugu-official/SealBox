@@ -20,7 +20,6 @@ import { Divider, FlatBtn, Tag, ProgressTrack, Kbd, StatusDot, CornerFrame, Togg
 import {
     ArchiveIcon,
     ArrowUpIcon,
-    AtlasIcon,
     ChevronIcon,
     CloseIcon,
     CollapseAllIcon,
@@ -200,63 +199,66 @@ component ColumnHeaderCell inherits Rectangle {
 
 component DirTreeRow inherits Rectangle {
     in property <DirNodeRow> node;
-    callback clicked(string);
+    in property <bool> show-guides: false;
+    callback dir-clicked(string);
+    callback file-clicked(string, int);
+    callback file-double-clicked(string, int);
     callback toggle-expand(string);
 
-    height: 24px;
+    height: 22px;
     background: node.active ? Theme.selected : (tree-ta.has-hover ? Theme.hover : transparent);
 
     tree-ta := TouchArea {
         mouse-cursor: MouseCursor.pointer;
-        clicked => { root.clicked(root.node.path); }
+        clicked => {
+            if (root.node.is-dir) {
+                root.dir-clicked(root.node.path);
+            } else {
+                root.file-clicked(root.node.path, root.node.entry-index);
+            }
+        }
         double-clicked => {
-            if (root.node.has-children) {
-                root.toggle-expand(root.node.path);
+            if (!root.node.is-dir) {
+                root.file-double-clicked(root.node.path, root.node.entry-index);
             }
         }
     }
 
-    for lvl in [0, 1, 2, 3, 4, 5, 6, 7] : Rectangle {
-        x: 6px + lvl * 14px + 7px;
+    for lvl in [1, 2, 3, 4, 5, 6, 7, 8, 9] : Rectangle {
+        x: 10px + (lvl - 1) * 10px + 8px;
         y: 0px;
         width: 1px;
         height: parent.height;
-        visible: lvl < min(root.node.depth, 8);
+        visible: root.show-guides && lvl < min(root.node.depth, 10);
         background: lvl == root.node.active-guide-depth ? Theme.guide-active : Theme.guide;
     }
 
-    if node.active : Rectangle {
-        x: 0px;
-        y: 0px;
-        width: 2px;
-        height: parent.height;
-        background: Theme.accent;
-    }
-
     HorizontalLayout {
-        padding-left: 6px + min(root.node.depth, 8) * 14px;
-        padding-right: 6px;
+        padding-left: root.node.depth == 0 ? 4px : (10px + (min(root.node.depth, 10) - 1) * 10px);
+        padding-right: 8px;
         spacing: 0px;
 
         Rectangle {
             width: 16px;
-            height: 24px;
+            height: 22px;
             background: transparent;
 
-            if root.node.has-children : TouchArea {
+            if root.node.is-dir && root.node.has-children : TouchArea {
                 mouse-cursor: MouseCursor.pointer;
                 clicked => { root.toggle-expand(root.node.path); }
             }
 
-            if root.node.has-children : ChevronIcon {
+            if root.node.is-dir && root.node.has-children : ChevronIcon {
                 x: 0px;
-                y: 4px;
+                y: 3px;
                 width: 16px;
                 height: 16px;
                 expanded: root.node.expanded;
                 icon-color: root.node.active ? Theme.text : Theme.text-muted;
             }
         }
+
+        Rectangle { width: 2px; }
 
         VerticalLayout {
             alignment: center;
@@ -268,34 +270,26 @@ component DirTreeRow inherits Rectangle {
                 icon-color: root.node.active ? Theme.accent : Theme.text-dim;
             }
 
-            if root.node.depth > 0 : AtlasIcon {
+            if root.node.depth > 0 : FileIcon {
                 width: 16px;
                 height: 16px;
-                icon-index: root.node.expanded ? root.node.folder-icon-open : root.node.folder-icon-closed;
+                is-symlink: root.node.is-symlink;
+                icon-index: root.node.icon-index;
             }
         }
 
-        Rectangle { width: 5px; }
+        Rectangle { width: 6px; }
 
         Text {
             text: root.node.name;
-            color: root.node.active ? Theme.text : Theme.text-dim;
+            color: root.node.is-symlink ? Theme.danger
+                : ((root.node.active || root.node.depth == 0) ? Theme.text : Theme.text-dim);
             font-size: Theme.font-sm;
-            font-weight: root.node.active ? 500 : 400;
+            font-weight: root.node.depth == 0 ? 600 : (root.node.active ? 500 : 400);
             vertical-alignment: center;
             overflow: TextOverflow.elide;
             min-width: 0px;
             horizontal-stretch: 1;
-        }
-
-        if root.node.child-count > 0 : Rectangle { width: 4px; }
-
-        if root.node.child-count > 0 : Text {
-            text: root.node.child-count;
-            color: Theme.text-muted;
-            font-family: Theme.mono;
-            font-size: Theme.font-badge;
-            vertical-alignment: center;
         }
     }
 }
@@ -804,7 +798,6 @@ export component MainWindow inherits Window {
     in property <string> nested-stack-label: "";
     in property <[BreadcrumbRow]> breadcrumbs: [];
     in property <[DirNodeRow]> dir-nodes: [];
-    in property <string> dir-count-text: "";
     in property <[RecentItem]> recent-items: [];
 
     in-out property <[FileRow]> rows: [];
@@ -1062,6 +1055,9 @@ export component MainWindow inherits Window {
 
     callback navigate-up();
     callback navigate-to-dir(string);
+    callback explorer-click-dir(string);
+    callback explorer-select-file(string, int);
+    callback explorer-activate-file(string, int);
     callback toggle-dir-expand(string);
     callback collapse-all-dirs();
     callback expand-all-dirs();
@@ -2403,20 +2399,11 @@ export component MainWindow inherits Window {
                                         min-width: 0px;
 
                                         Text {
-                                            text: "目录";
+                                            text: "资源管理器";
                                             color: Theme.text-muted;
                                             font-size: Theme.font-xs;
                                             font-weight: 500;
                                             vertical-alignment: center;
-                                        }
-
-                                        if root.dir-count-text != "" : Text {
-                                            text: root.dir-count-text;
-                                            color: Theme.text-muted;
-                                            font-size: Theme.font-xs;
-                                            vertical-alignment: center;
-                                            overflow: TextOverflow.elide;
-                                            min-width: 0px;
                                         }
                                     }
 
@@ -2483,18 +2470,33 @@ export component MainWindow inherits Window {
 
                             Divider {}
 
-                            ListView {
+                            sidebar-tree-hover := TouchArea {
                                 vertical-stretch: 1;
+                                mouse-cursor: MouseCursor.default;
 
-                                for node in root.dir-nodes : DirTreeRow {
-                                    node: node;
-                                    clicked(path) => {
-                                        root-fs.focus();
-                                        root.navigate-to-dir(path);
-                                    }
-                                    toggle-expand(path) => {
-                                        root-fs.focus();
-                                        root.toggle-dir-expand(path);
+                                ListView {
+                                    width: 100%;
+                                    height: 100%;
+
+                                    for node in root.dir-nodes : DirTreeRow {
+                                        node: node;
+                                        show-guides: sidebar-tree-hover.has-hover;
+                                        dir-clicked(path) => {
+                                            root-fs.focus();
+                                            root.explorer-click-dir(path);
+                                        }
+                                        file-clicked(path, entry-idx) => {
+                                            root-fs.focus();
+                                            root.explorer-select-file(path, entry-idx);
+                                        }
+                                        file-double-clicked(path, entry-idx) => {
+                                            root-fs.focus();
+                                            root.explorer-activate-file(path, entry-idx);
+                                        }
+                                        toggle-expand(path) => {
+                                            root-fs.focus();
+                                            root.toggle-dir-expand(path);
+                                        }
                                     }
                                 }
                             }

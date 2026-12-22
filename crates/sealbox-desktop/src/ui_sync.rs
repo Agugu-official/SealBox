@@ -21,7 +21,7 @@ use crate::preview_nav::load_gallery_for_active_tab;
 use crate::settings::ThemeMode;
 use crate::state::SharedState;
 use crate::{
-    BreadcrumbRow, DirNodeRow, MainWindow, PresetOption, TabRow, save_settings_async,
+    BreadcrumbRow, MainWindow, PresetOption, TabRow, save_settings_async,
 };
 
 // ============================================================================
@@ -29,7 +29,7 @@ use crate::{
 // ============================================================================
 
 pub(crate) fn sync_tabs_and_active_view(app: &MainWindow, state: &SharedState, refresh_gallery: bool) {
-    let (tab_rows, active_snapshot, file_model) = {
+    let (tab_rows, active_snapshot, file_model, explorer_model) = {
         let st = state.borrow();
         let tm = st.tabs.borrow();
         let tab_rows: Vec<TabRow> = tm
@@ -60,32 +60,6 @@ pub(crate) fn sync_tabs_and_active_view(app: &MainWindow, state: &SharedState, r
                 })
                 .collect();
 
-            let (sidebar, total_dirs) = tab.view.visible_sidebar_dirs();
-            let dir_count_text = format!("{total_dirs} 个目录");
-            let dir_nodes: Vec<DirNodeRow> = sidebar
-                .into_iter()
-                .map(|d| {
-                    let is_active = d.path == cur_dir;
-                    let label = if d.path.is_empty() {
-                        tab.display_title.clone()
-                    } else {
-                        d.name
-                    };
-                    DirNodeRow {
-                        path: d.path.into(),
-                        name: label.into(),
-                        depth: d.depth as i32,
-                        child_count: d.child_count as i32,
-                        active: is_active,
-                        has_children: d.has_children,
-                        expanded: d.expanded,
-                        active_guide_depth: d.active_guide_depth,
-                        folder_icon_closed: d.folder_icon_closed,
-                        folder_icon_open: d.folder_icon_open,
-                    }
-                })
-                .collect();
-
             let summary_text = format!(
                 "{} 项 · {} → {} ({})",
                 tab.summary.entry_count,
@@ -104,8 +78,6 @@ pub(crate) fn sync_tabs_and_active_view(app: &MainWindow, state: &SharedState, r
                 cur_dir,
                 tab.is_nested(),
                 breadcrumbs,
-                dir_nodes,
-                dir_count_text,
                 sort_col_to_idx(tab.view.sort_col()),
                 tab.view.sort_order() == SortOrder::Asc,
                 tab.view.filter_query().to_string(),
@@ -120,7 +92,12 @@ pub(crate) fn sync_tabs_and_active_view(app: &MainWindow, state: &SharedState, r
             )
         });
 
-        (tab_rows, active_snapshot, Rc::clone(&st.file_model))
+        (
+            tab_rows,
+            active_snapshot,
+            Rc::clone(&st.file_model),
+            Rc::clone(&st.explorer_model),
+        )
     };
 
     app.set_tabs(ModelRc::new(VecModel::from(tab_rows)));
@@ -132,8 +109,6 @@ pub(crate) fn sync_tabs_and_active_view(app: &MainWindow, state: &SharedState, r
         cur_dir,
         is_nested,
         breadcrumbs,
-        dir_nodes,
-        dir_count_text,
         sort_col,
         sort_asc,
         filter_q,
@@ -162,8 +137,6 @@ pub(crate) fn sync_tabs_and_active_view(app: &MainWindow, state: &SharedState, r
         app.set_is_nested_archive(is_nested);
         app.set_nested_stack_label(if is_nested { full_title } else { String::new() }.into());
         app.set_breadcrumbs(ModelRc::new(VecModel::from(breadcrumbs)));
-        app.set_dir_nodes(ModelRc::new(VecModel::from(dir_nodes)));
-        app.set_dir_count_text(dir_count_text.into());
         app.set_sort_column(sort_col);
         app.set_sort_ascending(sort_asc);
         if app.get_filter_query().as_str() != filter_q {
@@ -186,8 +159,6 @@ pub(crate) fn sync_tabs_and_active_view(app: &MainWindow, state: &SharedState, r
         app.set_is_nested_archive(false);
         app.set_nested_stack_label("".into());
         app.set_breadcrumbs(ModelRc::new(VecModel::<BreadcrumbRow>::default()));
-        app.set_dir_nodes(ModelRc::new(VecModel::<DirNodeRow>::default()));
-        app.set_dir_count_text("".into());
         app.set_selected_row_index(-1);
         app.set_selected_count(0);
         app.set_has_selection(false);
@@ -201,6 +172,7 @@ pub(crate) fn sync_tabs_and_active_view(app: &MainWindow, state: &SharedState, r
     }
 
     file_model.notify_reset();
+    explorer_model.notify_reset();
 
     if refresh_gallery && app.get_gallery_mode() && app.get_has_archive() {
         load_gallery_for_active_tab(app, state);

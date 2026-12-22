@@ -17,11 +17,11 @@ use sealbox_core::task::{CompressionPreset, PresetStore};
 use sealbox_core::vault::SqlitePasswordVault;
 use slint::{Image, Model, ModelNotify, ModelRc, ModelTracker, VecModel};
 
-use crate::models::{ArchiveRowData, ByteCappedImageCache, CachedRgbaFrame, TabManager};
+use crate::models::{ArchiveRowData, ByteCappedImageCache, CachedRgbaFrame, ExplorerNodeData, TabManager};
 use crate::settings::AppSettings;
 use crate::shell_cli::ShellAction;
 use crate::win_native::spawn_background_temp_cleanup_tracked;
-use crate::{FileRow, GalleryGridRow, GalleryThumbRow, MainWindow, worker};
+use crate::{DirNodeRow, FileRow, GalleryGridRow, GalleryThumbRow, MainWindow, worker};
 
 /// Maximum number of queued on-demand viewport thumbnail requests per gallery view.
 const GALLERY_MAX_PENDING_QUEUE: usize = 64;
@@ -104,6 +104,69 @@ fn archive_row_to_slint(row_index: usize, row: ArchiveRowData) -> FileRow {
         is_image: row.is_image,
         is_nested_archive: row.is_nested_archive,
         selected: row.selected,
+    }
+}
+
+/// Custom lazy [`slint::Model`] for the VS Code-style mixed dir+file Explorer tree.
+pub struct LazyExplorerTreeModel {
+    tabs: Rc<RefCell<TabManager>>,
+    notify: ModelNotify,
+}
+
+impl LazyExplorerTreeModel {
+    pub fn new(tabs: Rc<RefCell<TabManager>>) -> Self {
+        Self {
+            tabs,
+            notify: ModelNotify::default(),
+        }
+    }
+
+    pub fn notify_reset(&self) {
+        self.notify.reset();
+    }
+}
+
+impl Model for LazyExplorerTreeModel {
+    type Data = DirNodeRow;
+
+    fn row_count(&self) -> usize {
+        self.tabs
+            .borrow()
+            .active_tab()
+            .map_or(0, |tab| tab.view.explorer_row_count())
+    }
+
+    fn row_data(&self, row: usize) -> Option<Self::Data> {
+        let data = self
+            .tabs
+            .borrow()
+            .active_tab()
+            .and_then(|tab| tab.view.get_explorer_row(row, &tab.display_title))?;
+        Some(explorer_node_to_slint(data))
+    }
+
+    fn model_tracker(&self) -> &dyn ModelTracker {
+        &self.notify
+    }
+
+    fn as_any(&self) -> &dyn Any {
+        self
+    }
+}
+
+fn explorer_node_to_slint(node: ExplorerNodeData) -> DirNodeRow {
+    DirNodeRow {
+        path: node.path.into(),
+        name: node.name.into(),
+        depth: node.depth as i32,
+        is_dir: node.is_dir,
+        is_symlink: node.is_symlink,
+        entry_index: node.entry_index.map_or(-1, |idx| idx as i32),
+        active: node.active,
+        has_children: node.has_children,
+        expanded: node.expanded,
+        active_guide_depth: node.active_guide_depth,
+        icon_index: node.icon_index,
     }
 }
 
@@ -609,6 +672,7 @@ pub(crate) struct AppState {
     pub(crate) presets: Vec<CompressionPreset>,
     pub(crate) tabs: Rc<RefCell<TabManager>>,
     pub(crate) file_model: Rc<LazyFileTableModel>,
+    pub(crate) explorer_model: Rc<LazyExplorerTreeModel>,
     pub(crate) gallery_model: Rc<LazyGalleryGridModel>,
     pub(crate) sessions: HashMap<u64, TabSessionStack>,
     pub(crate) image_cache: Rc<RefCell<ByteCappedImageCache>>,
@@ -647,26 +711,32 @@ pub(crate) struct AppState {
     pub(crate) exit_cleanup_handles: Vec<std::thread::JoinHandle<()>>,
 }
 
+pub(crate) struct UiModels {
+    pub(crate) tabs: Rc<RefCell<TabManager>>,
+    pub(crate) file_model: Rc<LazyFileTableModel>,
+    pub(crate) explorer_model: Rc<LazyExplorerTreeModel>,
+    pub(crate) image_cache: Rc<RefCell<ByteCappedImageCache>>,
+    pub(crate) gallery_model: Rc<LazyGalleryGridModel>,
+}
+
 impl AppState {
     pub(crate) fn new(
         engine: Option<SevenZipEngine>,
         engine_error: Option<String>,
         settings: AppSettings,
-        tabs: Rc<RefCell<TabManager>>,
-        file_model: Rc<LazyFileTableModel>,
-        image_cache: Rc<RefCell<ByteCappedImageCache>>,
-        gallery_model: Rc<LazyGalleryGridModel>,
+        models: UiModels,
     ) -> Self {
         Self {
             engine,
             engine_error,
             settings,
             presets: PresetStore::builtin_presets(),
-            tabs,
-            file_model,
-            gallery_model,
+            tabs: models.tabs,
+            file_model: models.file_model,
+            explorer_model: models.explorer_model,
+            gallery_model: models.gallery_model,
             sessions: HashMap::new(),
-            image_cache,
+            image_cache: models.image_cache,
             vault: None,
             vault_master_secret: None,
             vault_unlocking_on_startup: false,
