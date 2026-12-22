@@ -8,6 +8,7 @@ description = "Lightweight cross-platform desktop UI (Windows/macOS/Linux) built
 
 [dependencies]
 sealbox-core = { workspace = true }
+log = { workspace = true }
 slint = { workspace = true, default-features = false, features = [
     "std",
     "backend-default",

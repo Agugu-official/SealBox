@@ -4386,6 +4386,7 @@ dependencies = [
 name = "sealbox-desktop"
 version = "0.1.0"
 dependencies = [
+ "log",
  "rfd",
  "sealbox-core",
  "serde",

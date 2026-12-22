@@ -2,6 +2,7 @@
 
 mod archive_callbacks;
 mod helpers;
+mod logging;
 mod models;
 mod preview_nav;
 mod settings;
@@ -83,7 +84,12 @@ pub(crate) fn save_settings_async(snapshot: AppSettings) {
                     while let Ok(newer) = rx.try_recv() {
                         latest = newer;
                     }
-                    let _ = latest.save();
+                    if let Err(err) = latest.save() {
+                        log::warn!(
+                            "failed to persist settings.json: {}",
+                            logging::redact_home_in_text(&err)
+                        );
+                    }
                 }
             });
         tx
@@ -140,21 +146,64 @@ fn main() -> Result<(), slint::PlatformError> {
         && !launch_paths.is_empty()
         && ShellTaskKind::from_shell_action(launch_action).is_some();
 
+    // 0b) Initialize lightweight local rotating log + synchronous crash panic hook after headless
+    //     CLI commands have exited so JSON/stdout management output is never polluted.
+    let active_log_path = logging::init_logging();
+    let build_profile = if cfg!(debug_assertions) {
+        "debug"
+    } else {
+        "release"
+    };
+    let log_target = active_log_path
+        .as_deref()
+        .map(logging::redact_path_for_log)
+        .unwrap_or_else(|| "<disabled>".to_string());
+    log::info!(
+        "SealBox Desktop v{} starting (profile={}, storage={:?}, shell_task={}, log={})",
+        env!("CARGO_PKG_VERSION"),
+        build_profile,
+        settings::active_config_mode(),
+        start_in_shell_task_mode,
+        log_target,
+    );
+
     // 1) Force Slint's winit 0.30 backend so OS drag-and-drop & Win32 DWM titlebar hooks work.
-    slint::BackendSelector::new()
+    if let Err(err) = slint::BackendSelector::new()
         .backend_name("winit".into())
-        .select()?;
+        .select()
+    {
+        log::error!("failed to select Slint winit backend: {err}");
+        log::logger().flush();
+        return Err(err);
+    }
 
     // 2) Load persistent settings, sweep stale orphaned temp sandboxes off-thread, & load 7-Zip.
     let _ = std::thread::Builder::new()
         .name("sealbox-stale-sweep".into())
         .spawn(|| {
-            let _ = sweep_stale_temp_dirs(&std::env::temp_dir(), 3600);
+            let removed = sweep_stale_temp_dirs(&std::env::temp_dir(), 3600);
+            if removed > 0 {
+                log::info!("swept {removed} stale temporary sandbox dir(s)");
+            }
         });
     let settings = AppSettings::load_or_default();
     let (engine, engine_error) = match SevenZipEngine::load_auto() {
-        Ok(eng) => (Some(eng), None),
-        Err(err) => (None, Some(err.to_string())),
+        Ok(eng) => {
+            log::info!(
+                "7-Zip engine ready: formats={}, lib={}",
+                eng.format_count(),
+                logging::redact_path_for_log(eng.lib_path()),
+            );
+            (Some(eng), None)
+        }
+        Err(err) => {
+            let raw_err = err.to_string();
+            log::error!(
+                "7-Zip engine unavailable: {}",
+                logging::redact_home_in_text(&raw_err),
+            );
+            (None, Some(raw_err))
+        }
     };
 
     // 3) Create virtualized models & shared UI state.
@@ -176,7 +225,14 @@ fn main() -> Result<(), slint::PlatformError> {
     register_ui_state(&state);
 
     // 4) Instantiate MainWindow & apply initial settings/models.
-    let app = MainWindow::new()?;
+    let app = match MainWindow::new() {
+        Ok(app) => app,
+        Err(err) => {
+            log::error!("failed to initialize Slint MainWindow: {err}");
+            log::logger().flush();
+            return Err(err);
+        }
+    };
     app.set_rows(ModelRc::from(file_model));
     app.set_gallery_grid_rows(ModelRc::from(gallery_model));
     app.set_codepage_options(ModelRc::new(VecModel::from(
@@ -436,7 +492,11 @@ fn main() -> Result<(), slint::PlatformError> {
                         }
                     });
                 });
-            if spawn_res.is_err() {
+            if let Err(err) = spawn_res {
+                log::warn!(
+                    "failed to spawn background keyring loader thread: kind={:?}",
+                    err.kind()
+                );
                 state.borrow_mut().vault_unlocking_on_startup = false;
                 resume_pending_shell_task_if_ready(&app, &state);
             }
@@ -471,5 +531,10 @@ fn main() -> Result<(), slint::PlatformError> {
         st.join_exit_cleanups();
     }
     clear_ui_state();
+    match &run_result {
+        Ok(()) => log::info!("SealBox Desktop exiting cleanly"),
+        Err(err) => log::error!("Slint event loop terminated with error: {err}"),
+    }
+    log::logger().flush();
     run_result
 }

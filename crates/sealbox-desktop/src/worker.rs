@@ -27,7 +27,7 @@ pub use vault::*;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use sealbox_core::archive::{ArchiveSummary, CancelToken};
 use sealbox_core::engine::{ArchiveEngine, ArchiveSource};
@@ -50,12 +50,30 @@ where
     W: FnOnce() -> Result<T> + Send + 'static,
     C: FnOnce(Result<T>) + Send + 'static,
 {
+    let job_name = name.to_string();
+    let thread_job_name = job_name.clone();
     let callback = Arc::new(Mutex::new(Some(on_complete)));
     let thread_cb = Arc::clone(&callback);
     let spawn_res = std::thread::Builder::new()
-        .name(name.to_string())
+        .name(job_name.clone())
         .spawn(move || {
+            let started = Instant::now();
+            log::debug!("worker[{thread_job_name}] started");
             let result = work();
+            let elapsed_ms = started.elapsed().as_millis();
+            match &result {
+                Ok(_) => log::debug!("worker[{thread_job_name}] completed in {elapsed_ms}ms"),
+                Err(SealBoxError::Cancelled) => {
+                    log::debug!("worker[{thread_job_name}] cancelled after {elapsed_ms}ms")
+                }
+                Err(SealBoxError::PasswordRequired | SealBoxError::InvalidPassword) => {
+                    log::debug!("worker[{thread_job_name}] auth prompt needed ({elapsed_ms}ms)")
+                }
+                Err(err) => log::warn!(
+                    "worker[{thread_job_name}] failed after {elapsed_ms}ms: {}",
+                    crate::logging::summarize_error_for_log(err)
+                ),
+            }
             let cb = thread_cb.lock().ok().and_then(|mut g| g.take());
             if let Some(cb) = cb {
                 cb(result);
@@ -63,6 +81,10 @@ where
         });
 
     if let Err(err) = spawn_res {
+        log::error!(
+            "worker[{job_name}] thread spawn failed: kind={:?}",
+            err.kind()
+        );
         let cb = callback.lock().ok().and_then(|mut g| g.take());
         if let Some(cb) = cb {
             cb(Err(SealBoxError::Io(err)));

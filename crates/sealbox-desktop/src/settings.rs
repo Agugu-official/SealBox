@@ -165,6 +165,18 @@ pub fn default_vault_path() -> PathBuf {
     default_config_dir().join("default.sbvault")
 }
 
+/// Returns the platform-appropriate local (non-roaming) SealBox log directory using priority:
+/// 1. `SEALBOX_LOG_DIR` environment variable (if set and non-empty)
+/// 2. `SEALBOX_CONFIG_DIR` environment variable -> `<SEALBOX_CONFIG_DIR>/logs`
+/// 3. Portable mode (`<exe_dir>/portable.flag` or `<exe_dir>/sealbox.portable`) -> `<exe_dir>/data/logs`
+/// 4. Non-roaming per-user local OS log directory (with Debug build isolation):
+///    - Windows: `%LOCALAPPDATA%\SealBox[-Dev]\logs`
+///    - macOS: `~/Library/Logs/SealBox[-Dev]`
+///    - Linux / other Unix: `$XDG_STATE_HOME/sealbox[-dev]/logs` (fallback `~/.local/state/sealbox[-dev]/logs`)
+pub fn default_log_dir() -> PathBuf {
+    resolve_active_log_dir()
+}
+
 fn resolve_active_config_dir_and_mode() -> (PathBuf, ConfigStorageMode) {
     let exe_path = std::env::current_exe().ok();
     let exe_dir = exe_path.as_deref().and_then(Path::parent);
@@ -283,6 +295,128 @@ fn resolve_unix_config_dir(
     fallback_temp.join(app_dir)
 }
 
+fn resolve_active_log_dir() -> PathBuf {
+    let exe_path = std::env::current_exe().ok();
+    let exe_dir = exe_path.as_deref().and_then(Path::parent);
+    let log_env_override = std::env::var_os("SEALBOX_LOG_DIR");
+    let cfg_env_override = std::env::var_os("SEALBOX_CONFIG_DIR");
+
+    #[cfg(windows)]
+    let platform_log_dir = |is_debug: bool| {
+        resolve_windows_log_dir(
+            std::env::var_os("LOCALAPPDATA"),
+            std::env::var_os("USERPROFILE"),
+            std::env::temp_dir(),
+            is_debug,
+        )
+    };
+
+    #[cfg(target_os = "macos")]
+    let platform_log_dir = |is_debug: bool| {
+        resolve_macos_log_dir(std::env::var_os("HOME"), std::env::temp_dir(), is_debug)
+    };
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    let platform_log_dir = |is_debug: bool| {
+        resolve_unix_log_dir(
+            std::env::var_os("XDG_STATE_HOME"),
+            std::env::var_os("HOME"),
+            std::env::temp_dir(),
+            is_debug,
+        )
+    };
+
+    resolve_log_dir_with_context(
+        log_env_override,
+        cfg_env_override,
+        exe_dir,
+        platform_log_dir,
+        cfg!(debug_assertions),
+    )
+}
+
+fn resolve_log_dir_with_context(
+    log_env_override: Option<OsString>,
+    config_env_override: Option<OsString>,
+    exe_dir: Option<&Path>,
+    platform_log_dir: impl FnOnce(bool) -> PathBuf,
+    is_debug: bool,
+) -> PathBuf {
+    if let Some(override_dir) = log_env_override.filter(|v| !v.is_empty()) {
+        return PathBuf::from(override_dir);
+    }
+
+    if let Some(cfg_dir) = config_env_override.filter(|v| !v.is_empty()) {
+        return PathBuf::from(cfg_dir).join("logs");
+    }
+
+    if let Some(dir) = exe_dir.filter(|p| !p.as_os_str().is_empty()) {
+        if has_portable_marker(dir) {
+            return dir.join("data").join("logs");
+        }
+    }
+
+    platform_log_dir(is_debug)
+}
+
+#[cfg(any(windows, test))]
+fn resolve_windows_log_dir(
+    local_appdata: Option<OsString>,
+    userprofile: Option<OsString>,
+    fallback_temp: PathBuf,
+    is_debug: bool,
+) -> PathBuf {
+    let app_dir = if is_debug { "SealBox-Dev" } else { "SealBox" };
+    if let Some(dir) = local_appdata.filter(|v| !v.is_empty()) {
+        return PathBuf::from(dir).join(app_dir).join("logs");
+    }
+    if let Some(profile) = userprofile.filter(|v| !v.is_empty()) {
+        return PathBuf::from(profile)
+            .join("AppData")
+            .join("Local")
+            .join(app_dir)
+            .join("logs");
+    }
+    fallback_temp.join(app_dir).join("logs")
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn resolve_macos_log_dir(
+    home: Option<OsString>,
+    fallback_temp: PathBuf,
+    is_debug: bool,
+) -> PathBuf {
+    let app_dir = if is_debug { "SealBox-Dev" } else { "SealBox" };
+    if let Some(home_dir) = home.filter(|v| !v.is_empty()) {
+        return PathBuf::from(home_dir)
+            .join("Library")
+            .join("Logs")
+            .join(app_dir);
+    }
+    fallback_temp.join(app_dir).join("logs")
+}
+
+#[cfg(any(all(not(windows), not(target_os = "macos")), test))]
+fn resolve_unix_log_dir(
+    xdg_state_home: Option<OsString>,
+    home: Option<OsString>,
+    fallback_temp: PathBuf,
+    is_debug: bool,
+) -> PathBuf {
+    let app_dir = if is_debug { "sealbox-dev" } else { "sealbox" };
+    if let Some(xdg) = xdg_state_home.filter(|v| !v.is_empty()) {
+        return PathBuf::from(xdg).join(app_dir).join("logs");
+    }
+    if let Some(home_dir) = home.filter(|v| !v.is_empty()) {
+        return PathBuf::from(home_dir)
+            .join(".local")
+            .join("state")
+            .join(app_dir)
+            .join("logs");
+    }
+    fallback_temp.join(app_dir).join("logs")
+}
+
 impl AppSettings {
     /// Loads settings from [`default_settings_path`], falling back cleanly to defaults if the
     /// file does not exist or cannot be parsed.
@@ -293,11 +427,32 @@ impl AppSettings {
     /// Loads settings from an explicit path, falling back cleanly to [`AppSettings::default`]
     /// on missing, oversized, symlinked, or malformed files.
     pub fn load_from_path(path: &Path) -> Self {
-        let Ok(raw) = read_regular_file_to_string_bounded(path, MAX_SETTINGS_FILE_BYTES) else {
-            return Self::default();
+        let raw = match read_regular_file_to_string_bounded(path, MAX_SETTINGS_FILE_BYTES) {
+            Ok(raw) => raw,
+            Err(sealbox_core::SealBoxError::Io(ref err)) if err.kind() == ErrorKind::NotFound => {
+                return Self::default();
+            }
+            Err(sealbox_core::SealBoxError::NotFound(_)) => {
+                return Self::default();
+            }
+            Err(err) => {
+                log::warn!(
+                    "failed to read settings.json ({}); falling back to defaults",
+                    crate::logging::summarize_error_for_log(&err)
+                );
+                return Self::default();
+            }
         };
-        let Ok(mut settings) = serde_json::from_str::<Self>(&raw) else {
-            return Self::default();
+        let mut settings = match serde_json::from_str::<Self>(&raw) {
+            Ok(settings) => settings,
+            Err(err) => {
+                log::warn!(
+                    "failed to parse settings.json (line {}, col {}); falling back to defaults",
+                    err.line(),
+                    err.column()
+                );
+                return Self::default();
+            }
         };
         settings.normalize();
         settings
@@ -1011,5 +1166,142 @@ mod tests {
             let parsed: DefaultConflictMode = serde_json::from_str(alias_json).unwrap();
             assert_eq!(parsed, DefaultConflictMode::OverwriteOlder);
         }
+    }
+
+    #[test]
+    fn log_dir_resolution_uses_non_roaming_platform_locations_and_priorities() {
+        let sandbox = TempDirGuard::new("log-dir-modes");
+        let exe_dir = sandbox.path().join("bin");
+        fs::create_dir_all(&exe_dir).unwrap();
+        let fallback = PathBuf::from("fallback_tmp");
+
+        // Windows uses non-roaming LOCALAPPDATA (never Roaming APPDATA).
+        assert_eq!(
+            resolve_windows_log_dir(
+                Some(OsString::from(r"C:\Users\Alice\AppData\Local")),
+                Some(OsString::from(r"C:\Users\Alice")),
+                fallback.clone(),
+                false,
+            ),
+            PathBuf::from(r"C:\Users\Alice\AppData\Local")
+                .join("SealBox")
+                .join("logs")
+        );
+        assert_eq!(
+            resolve_windows_log_dir(
+                Some(OsString::from(r"C:\Users\Alice\AppData\Local")),
+                Some(OsString::from(r"C:\Users\Alice")),
+                fallback.clone(),
+                true,
+            ),
+            PathBuf::from(r"C:\Users\Alice\AppData\Local")
+                .join("SealBox-Dev")
+                .join("logs")
+        );
+        assert_eq!(
+            resolve_windows_log_dir(
+                Some(OsString::new()),
+                Some(OsString::from(r"C:\Users\Alice")),
+                fallback.clone(),
+                false,
+            ),
+            PathBuf::from(r"C:\Users\Alice")
+                .join("AppData")
+                .join("Local")
+                .join("SealBox")
+                .join("logs")
+        );
+
+        // macOS uses ~/Library/Logs/SealBox[-Dev].
+        assert_eq!(
+            resolve_macos_log_dir(Some(OsString::from("/Users/alice")), fallback.clone(), false),
+            PathBuf::from("/Users/alice")
+                .join("Library")
+                .join("Logs")
+                .join("SealBox")
+        );
+        assert_eq!(
+            resolve_macos_log_dir(Some(OsString::from("/Users/alice")), fallback.clone(), true),
+            PathBuf::from("/Users/alice")
+                .join("Library")
+                .join("Logs")
+                .join("SealBox-Dev")
+        );
+
+        // Linux / Unix uses $XDG_STATE_HOME/sealbox[-dev]/logs or ~/.local/state/sealbox[-dev]/logs.
+        assert_eq!(
+            resolve_unix_log_dir(
+                Some(OsString::from("/home/alice/.state")),
+                Some(OsString::from("/home/alice")),
+                fallback.clone(),
+                false,
+            ),
+            PathBuf::from("/home/alice/.state")
+                .join("sealbox")
+                .join("logs")
+        );
+        assert_eq!(
+            resolve_unix_log_dir(
+                None,
+                Some(OsString::from("/home/alice")),
+                fallback.clone(),
+                true,
+            ),
+            PathBuf::from("/home/alice")
+                .join(".local")
+                .join("state")
+                .join("sealbox-dev")
+                .join("logs")
+        );
+
+        // Priority chain: SEALBOX_LOG_DIR > SEALBOX_CONFIG_DIR/logs > Portable > Platform default.
+        let win_log = |is_debug: bool| {
+            resolve_windows_log_dir(
+                Some(OsString::from(r"C:\Users\Alice\AppData\Local")),
+                None,
+                fallback.clone(),
+                is_debug,
+            )
+        };
+
+        assert_eq!(
+            resolve_log_dir_with_context(None, None, Some(&exe_dir), win_log, true),
+            PathBuf::from(r"C:\Users\Alice\AppData\Local")
+                .join("SealBox-Dev")
+                .join("logs")
+        );
+
+        // Portable mode -> <exe_dir>/data/logs.
+        fs::write(exe_dir.join("portable.flag"), b"").unwrap();
+        assert_eq!(
+            resolve_log_dir_with_context(None, None, Some(&exe_dir), win_log, false),
+            exe_dir.join("data").join("logs")
+        );
+
+        // SEALBOX_CONFIG_DIR outranks Portable mode -> <cfg>/logs.
+        let custom_cfg = sandbox.path().join("cfg-override");
+        assert_eq!(
+            resolve_log_dir_with_context(
+                None,
+                Some(custom_cfg.as_os_str().to_os_string()),
+                Some(&exe_dir),
+                win_log,
+                false,
+            ),
+            custom_cfg.join("logs")
+        );
+
+        // SEALBOX_LOG_DIR outranks SEALBOX_CONFIG_DIR and Portable mode.
+        let custom_log = sandbox.path().join("explicit-logs");
+        assert_eq!(
+            resolve_log_dir_with_context(
+                Some(custom_log.as_os_str().to_os_string()),
+                Some(custom_cfg.as_os_str().to_os_string()),
+                Some(&exe_dir),
+                win_log,
+                false,
+            ),
+            custom_log
+        );
     }
 }
