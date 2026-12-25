@@ -22,6 +22,7 @@ use crate::win_native::apply_window_dark_mode;
 use crate::{CODEPAGES, MainWindow, RecentItem, VaultRow};
 
 /// Hard upper bound (in UTF-8 bytes) for an explicit click-read clipboard password candidate.
+#[cfg(any(windows, test))]
 pub(crate) const MAX_CLIPBOARD_PASSWORD_BYTES: usize = 4096;
 /// Common idle auto-lock presets offered in the Settings dialog (`0` = disabled).
 const AUTO_LOCK_PRESET_MINUTES: &[u32] = &[0, 5, 15, 30, 60];
@@ -205,26 +206,36 @@ pub(crate) fn touch_activity(state: &SharedState) {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClipboardPasswordError {
+    #[cfg(any(windows, test))]
     Unavailable,
+    #[cfg(any(windows, test))]
     Empty,
+    #[cfg(any(windows, test))]
     TooLarge,
+    #[cfg(any(windows, test))]
     InvalidUnicode,
-    #[cfg_attr(windows, allow(dead_code))]
+    #[cfg(any(not(windows), test))]
     UnsupportedPlatform,
 }
 
 pub(crate) fn clipboard_password_error_message(err: ClipboardPasswordError) -> &'static str {
     match err {
+        #[cfg(any(windows, test))]
         ClipboardPasswordError::Unavailable => "无法访问系统剪贴板，请稍后重试或手动输入密码。",
+        #[cfg(any(windows, test))]
         ClipboardPasswordError::Empty => "剪贴板中没有可用的纯文本密码。",
+        #[cfg(any(windows, test))]
         ClipboardPasswordError::TooLarge => "剪贴板文本超过 4096 字节上限，已拒绝作为密码尝试。",
+        #[cfg(any(windows, test))]
         ClipboardPasswordError::InvalidUnicode => "剪贴板文本不是有效的 Unicode 字符串，已拒绝尝试。",
+        #[cfg(any(not(windows), test))]
         ClipboardPasswordError::UnsupportedPlatform => {
             "当前平台暂不支持一键读取剪贴板密码，请手动粘贴到密码输入框。"
         }
     }
 }
 
+#[cfg(any(windows, test))]
 fn volatile_zero_bytes(bytes: &mut [u8]) {
     for b in bytes {
         // SAFETY: `b` is a valid aligned mutable reference inside the caller's slice.
@@ -235,6 +246,7 @@ fn volatile_zero_bytes(bytes: &mut [u8]) {
     std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
 }
 
+#[cfg(any(windows, test))]
 pub(crate) fn sanitize_clipboard_password(mut raw: String) -> Result<SecretPassword, ClipboardPasswordError> {
     // Strip ONLY trailing CR/LF line endings (never strip leading/trailing spaces, which may be
     // intentional password characters).

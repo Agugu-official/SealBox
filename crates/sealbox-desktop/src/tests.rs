@@ -332,6 +332,15 @@ fn vault_idle_auto_lock_logic_and_settings_parsing() {
     );
 }
 
+#[cfg(not(windows))]
+#[test]
+fn clipboard_password_fallback_reports_unsupported_platform() {
+    assert!(matches!(
+        crate::helpers::read_clipboard_password(),
+        Err(ClipboardPasswordError::UnsupportedPlatform)
+    ));
+}
+
 #[test]
 fn sanitize_clipboard_password_trims_crlf_and_enforces_bounds() {
     // Trims trailing CR/LF only while preserving spaces inside/around passwords.

@@ -235,19 +235,17 @@ fn resolve_config_dir_with_context(
     (platform_base_dir(is_debug), mode)
 }
 
-fn has_portable_marker(exe_dir: &Path) -> bool {
+pub(crate) fn has_portable_marker(exe_dir: &Path) -> bool {
     PORTABLE_MARKER_FILES
         .iter()
         .any(|name| is_regular_non_symlink_file(&exe_dir.join(name)))
 }
 
-fn is_regular_non_symlink_file(path: &Path) -> bool {
+/// Settings and shell registration must agree on portable markers and reject reparse points.
+pub(crate) fn is_regular_non_symlink_file(path: &Path) -> bool {
     let Ok(meta) = fs::symlink_metadata(path) else {
         return false;
     };
-    if !meta.file_type().is_file() || meta.file_type().is_symlink() {
-        return false;
-    }
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
@@ -256,7 +254,8 @@ fn is_regular_non_symlink_file(path: &Path) -> bool {
             return false;
         }
     }
-    true
+    let kind = meta.file_type();
+    kind.is_file() && !kind.is_symlink()
 }
 
 #[cfg(any(windows, test))]

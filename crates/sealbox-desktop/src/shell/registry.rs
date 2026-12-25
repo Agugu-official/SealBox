@@ -29,6 +29,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use sealbox_sdk::reject_if_symlink_or_reparse;
 use serde::{Deserialize, Serialize};
 
+use crate::settings::{has_portable_marker, is_regular_non_symlink_file};
+
 /// Canonical fixed COM CLSID shared verbatim with `sealbox_shell.dll`.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const SEALBOX_SHELL_CLSID: &str = "{A7B4E820-6C91-4D53-9F1E-5345414C424F}";
@@ -246,26 +248,6 @@ impl Default for RegisterShellOptions {
     }
 }
 
-/// Returns `true` only when `path` exists as a regular file and is NOT a symlink or Windows
-/// reparse point (matching `settings.rs` portable marker hardening).
-fn is_regular_non_symlink_file(path: &Path) -> bool {
-    let Ok(meta) = fs::symlink_metadata(path) else {
-        return false;
-    };
-    if !meta.file_type().is_file() || meta.file_type().is_symlink() {
-        return false;
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
-        if (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0 {
-            return false;
-        }
-    }
-    true
-}
-
 /// Validates that `staging_dir` and its existing parent directories up to `SealBox`
 /// (`SealBox`, `SealBox\shell`, `SealBox\shell\v1`) are not symlinks or Windows reparse points.
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -321,12 +303,12 @@ fn validate_staging_dir_chain(staging_dir: &Path) -> Result<(), String> {
 ///   marker file exists next to the exe.
 /// - Otherwise `Debug` when `cfg!(debug_assertions)` is active, else `Release`.
 pub fn current_build_flavor(exe_path: &Path) -> BuildFlavor {
-    if let Some(dir) = exe_path.parent().filter(|p| !p.as_os_str().is_empty()) {
-        if is_regular_non_symlink_file(&dir.join("portable.flag"))
-            || is_regular_non_symlink_file(&dir.join("sealbox.portable"))
-        {
-            return BuildFlavor::Portable;
-        }
+    if exe_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .is_some_and(has_portable_marker)
+    {
+        return BuildFlavor::Portable;
     }
     if cfg!(debug_assertions) {
         BuildFlavor::Debug
