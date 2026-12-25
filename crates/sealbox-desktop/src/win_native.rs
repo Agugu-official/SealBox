@@ -140,10 +140,10 @@ pub fn copy_text_to_clipboard(text: &str) -> Result<(), String> {
     platform::copy_text_to_clipboard(text)
 }
 
-/// Moves a [`SecureTempDir`] onto a detached background worker thread so closing a nested
-/// archive tab or external preview never stalls the UI thread while zero-overwriting
-/// temporary files (single shared implementation lives in [`crate::models`]).
-pub use crate::models::spawn_background_temp_cleanup;
+/// Detach the same cleanup worker used by the shutdown tracker.
+pub fn spawn_background_temp_cleanup(dir: SecureTempDir) {
+    drop(spawn_background_temp_cleanup_tracked(dir));
+}
 
 /// Variant of [`spawn_background_temp_cleanup`] returning the worker [`std::thread::JoinHandle`]
 /// so process shutdown can join in-flight shredders cleanly after hiding the window.

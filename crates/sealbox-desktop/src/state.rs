@@ -13,7 +13,9 @@ use sealbox_sdk::{
 };
 use slint::{Image, Model, ModelNotify, ModelRc, ModelTracker, VecModel};
 
-use crate::models::{ArchiveRowData, ByteCappedImageCache, CachedRgbaFrame, ExplorerNodeData, TabManager};
+use crate::models::{
+    ArchiveRowData, ByteCappedImageCache, ExplorerNodeData, TabManager, to_slint_image,
+};
 use crate::settings::AppSettings;
 use crate::shell_cli::ShellAction;
 use crate::win_native::spawn_background_temp_cleanup_tracked;
@@ -420,7 +422,7 @@ impl Model for LazyGalleryGridModel {
             let item = &inner.items[idx];
             let cached_img = tab_id
                 .and_then(|tid| cache.get((tid, item.entry_index, true)))
-                .and_then(CachedRgbaFrame::to_slint_image);
+                .and_then(to_slint_image);
 
             let (thumb, loaded) = match cached_img {
                 Some(img) => (img, true),

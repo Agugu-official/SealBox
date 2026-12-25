@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, OnceLock};
 use std::time::Instant;
 
 use rfd::FileDialog;
@@ -227,6 +227,47 @@ pub(crate) fn open_compress_dialog_with_inputs(
     app.set_compress_dialog_open(true);
 }
 
+// OLE signals start and completion once each. Keep the task ID shared between
+// the two callbacks without holding Slint state on the worker thread.
+fn virtual_file_hooks(
+    app: &MainWindow,
+    title: String,
+    detail: &'static str,
+    completed: String,
+) -> DragOutAsyncHooks {
+    let cancel = CancelToken::new();
+    let cancel_for_ui = cancel.clone();
+    let task_id = Arc::new(OnceLock::new());
+    let task_id_start = Arc::clone(&task_id);
+    let weak_start = app.as_weak();
+    let weak_end = weak_start.clone();
+    DragOutAsyncHooks {
+        cancel,
+        on_async_start: Some(Box::new(move || {
+            let _ = slint::invoke_from_event_loop(move || {
+                let (Some(app), Some(state)) = (weak_start.upgrade(), upgrade_ui_state()) else {
+                    return;
+                };
+                let id = register_task_with_token(&app, &state, title, detail, cancel_for_ui);
+                let _ = task_id_start.set(id);
+            });
+        })),
+        on_async_end: Some(Box::new(move |result| {
+            let _ = slint::invoke_from_event_loop(move || {
+                let (Some(app), Some(state)) = (weak_end.upgrade(), upgrade_ui_state()) else {
+                    return;
+                };
+                if let Some(&id) = task_id.get() {
+                    finish_task_bar(&app, &state, id);
+                }
+                app.set_status_text(match result {
+                    Ok(()) => completed.into(),
+                    Err(err) => err.into(),
+                });
+            });
+        })),
+    }
+}
 
 pub(crate) fn wire_archive_and_tab_callbacks(app: &MainWindow, state: &SharedState) {
     // open-archive()
@@ -691,57 +732,12 @@ pub(crate) fn wire_archive_and_tab_callbacks(app: &MainWindow, state: &SharedSta
             match build_clipboard_items(&st) {
                 Ok(items) => {
                     let count = items.len();
-                    let cancel = CancelToken::new();
-                    let async_task_id = Arc::new(Mutex::new(None::<u64>));
-                    let task_id_start = Arc::clone(&async_task_id);
-                    let task_id_end = Arc::clone(&async_task_id);
-                    let weak_start = app.as_weak();
-                    let weak_end = app.as_weak();
-                    let cancel_for_ui = cancel.clone();
-
-                    let hooks = DragOutAsyncHooks {
-                        cancel,
-                        on_async_start: Some(Box::new(move || {
-                            let _ = slint::invoke_from_event_loop(move || {
-                                let (Some(app), Some(state)) =
-                                    (weak_start.upgrade(), upgrade_ui_state())
-                                else {
-                                    return;
-                                };
-                                let tid = register_task_with_token(
-                                    &app,
-                                    &state,
-                                    format!("剪贴板虚拟粘贴（{count} 个文件）"),
-                                    "正在通过异步 OLE 流式解压至粘贴目标...",
-                                    cancel_for_ui,
-                                );
-                                if let Ok(mut slot) = task_id_start.lock() {
-                                    *slot = Some(tid);
-                                }
-                            });
-                        })),
-                        on_async_end: Some(Box::new(move |res| {
-                            let _ = slint::invoke_from_event_loop(move || {
-                                let (Some(app), Some(state)) =
-                                    (weak_end.upgrade(), upgrade_ui_state())
-                                else {
-                                    return;
-                                };
-                                if let Some(tid) = task_id_end.lock().ok().and_then(|mut g| g.take())
-                                {
-                                    finish_task_bar(&app, &state, tid);
-                                }
-                                match res {
-                                    Ok(()) => app.set_status_text(
-                                        format!("剪贴板虚拟文件粘贴完成（共 {count} 个文件）")
-                                            .into(),
-                                    ),
-                                    Err(err) => app.set_status_text(err.into()),
-                                }
-                            });
-                        })),
-                    };
-
+                    let hooks = virtual_file_hooks(
+                        &app,
+                        format!("剪贴板虚拟粘贴（{count} 个文件）"),
+                        "正在通过异步 OLE 流式解压至粘贴目标...",
+                        format!("剪贴板虚拟文件粘贴完成（共 {count} 个文件）"),
+                    );
                     match copy_virtual_entries_to_clipboard(items, hooks) {
                         Ok(()) => {
                             app.set_status_text(
@@ -778,57 +774,12 @@ pub(crate) fn wire_archive_and_tab_callbacks(app: &MainWindow, state: &SharedSta
             match build_drag_out_items(&st, entry_index as u32) {
                 Ok(items) => {
                     let count = items.len();
-                    let cancel = CancelToken::new();
-                    let async_task_id = Arc::new(Mutex::new(None::<u64>));
-                    let task_id_start = Arc::clone(&async_task_id);
-                    let task_id_end = Arc::clone(&async_task_id);
-                    let weak_start = app.as_weak();
-                    let weak_end = app.as_weak();
-                    let cancel_for_ui = cancel.clone();
-
-                    let hooks = DragOutAsyncHooks {
-                        cancel,
-                        on_async_start: Some(Box::new(move || {
-                            let _ = slint::invoke_from_event_loop(move || {
-                                let (Some(app), Some(state)) =
-                                    (weak_start.upgrade(), upgrade_ui_state())
-                                else {
-                                    return;
-                                };
-                                let tid = register_task_with_token(
-                                    &app,
-                                    &state,
-                                    format!("后台快速拖出（{count} 个文件）"),
-                                    "正在通过异步 OLE 流式解压至目标位置...",
-                                    cancel_for_ui,
-                                );
-                                if let Ok(mut slot) = task_id_start.lock() {
-                                    *slot = Some(tid);
-                                }
-                            });
-                        })),
-                        on_async_end: Some(Box::new(move |res| {
-                            let _ = slint::invoke_from_event_loop(move || {
-                                let (Some(app), Some(state)) =
-                                    (weak_end.upgrade(), upgrade_ui_state())
-                                else {
-                                    return;
-                                };
-                                if let Some(tid) = task_id_end.lock().ok().and_then(|mut g| g.take())
-                                {
-                                    finish_task_bar(&app, &state, tid);
-                                }
-                                match res {
-                                    Ok(()) => app.set_status_text(
-                                        format!("零临时文件异步拖出完成（共 {count} 个文件）")
-                                            .into(),
-                                    ),
-                                    Err(err) => app.set_status_text(err.into()),
-                                }
-                            });
-                        })),
-                    };
-
+                    let hooks = virtual_file_hooks(
+                        &app,
+                        format!("后台快速拖出（{count} 个文件）"),
+                        "正在通过异步 OLE 流式解压至目标位置...",
+                        format!("零临时文件异步拖出完成（共 {count} 个文件）"),
+                    );
                     match start_fast_drag_out(items, hooks) {
                         Ok(DragOutOutcome::AsyncStarted) => {
                             app.set_status_text(

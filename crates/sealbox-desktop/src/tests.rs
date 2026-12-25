@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sealbox_sdk::{
-    ArchiveEntry, ArchiveFormat, ArchiveSummary, ConflictPolicy, SfxFlavor, VaultImportFormat,
-    VaultImportReport,
+    ArchiveEntry, ArchiveFormat, ArchiveSummary, ConflictPolicy, DecodedImage, SfxFlavor,
+    VaultImportFormat, VaultImportReport,
 };
 use slint::Model;
 
@@ -17,7 +17,7 @@ use crate::helpers::{
     parse_vault_auto_lock_input, sanitize_clipboard_password, should_auto_lock_vault,
     vault_keyring_id,
 };
-use crate::models::{ByteCappedImageCache, CachedRgbaFrame, OpenArchivePayload, TabManager};
+use crate::models::{ByteCappedImageCache, OpenArchivePayload, TabManager};
 use crate::settings::{
     AppSettings, ConfigStorageMode, DefaultConflictMode, MAX_VAULT_AUTO_LOCK_MINUTES,
 };
@@ -146,7 +146,7 @@ fn lazy_gallery_grid_model_virtualizes_rows_and_bounds_on_demand_queue() {
     assert_eq!(queue.0.lock().unwrap().pending.len(), 4);
 
     // Caching a frame for entry 0 makes row 0 card 0 immediately loaded on read.
-    let frame = CachedRgbaFrame {
+    let frame = DecodedImage {
         width: 2,
         height: 2,
         original_width: 2,

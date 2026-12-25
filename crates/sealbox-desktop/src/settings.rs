@@ -121,7 +121,6 @@ impl Default for AppSettings {
 const PORTABLE_MARKER_FILES: &[&str] = &["portable.flag", "sealbox.portable"];
 
 /// Active storage mode resolved for SealBox configuration and vault files.
-#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigStorageMode {
     /// Explicit directory override via `SEALBOX_CONFIG_DIR`.
@@ -145,15 +144,8 @@ pub fn default_config_dir() -> PathBuf {
 }
 
 /// Returns the active [`ConfigStorageMode`] selected for this process.
-#[allow(dead_code)]
 pub fn active_config_mode() -> ConfigStorageMode {
     resolve_active_config_dir_and_mode().1
-}
-
-/// Returns `true` when SealBox is currently storing configuration and vault data in Portable mode.
-#[allow(dead_code)]
-pub fn is_portable_mode() -> bool {
-    active_config_mode() == ConfigStorageMode::Portable
 }
 
 /// Returns the default `settings.json` path inside [`default_config_dir`].
@@ -1103,12 +1095,10 @@ mod tests {
     #[test]
     fn active_config_mode_helpers_are_consistent() {
         let mode = active_config_mode();
-        assert_eq!(is_portable_mode(), mode == ConfigStorageMode::Portable);
-        if std::env::var_os("SEALBOX_CONFIG_DIR")
-            .filter(|v| !v.is_empty())
-            .is_none()
-            && !is_portable_mode()
-        {
+        if let Some(dir) = std::env::var_os("SEALBOX_CONFIG_DIR").filter(|v| !v.is_empty()) {
+            assert_eq!(mode, ConfigStorageMode::EnvOverride);
+            assert_eq!(default_config_dir(), PathBuf::from(dir));
+        } else if mode != ConfigStorageMode::Portable {
             let expected = if cfg!(debug_assertions) {
                 ConfigStorageMode::DebugIsolated
             } else {

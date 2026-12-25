@@ -1,27 +1,18 @@
-#![allow(dead_code)]
-//! Pure-Rust desktop data models, virtualized archive view controller, byte-capped image
-//! LRU cache, formatting helpers, and multi-tab / nested-archive stack management.
-//!
-//! Kept strictly decoupled from Slint-generated UI structs (declared in `ui/app.slint` and
-//! expanded by `slint::include_modules!()` in `main.rs`), while providing generic virtualized
-//! [`slint::Model`] adapters ([`MappedArchiveModel`] and [`ActiveTabArchiveModel`]) so
-//! 100,000+ archive entries render lazily on demand without cloning off-screen rows.
+//! Desktop view state, image cache and nested archives. Slint's lazy row models
+//! live in [`crate::state`] and read only the requested rows from the active tab.
 
-use std::any::Any;
-use std::cell::RefCell;
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use sealbox_sdk::{
-    ArchiveEntry, ArchiveFormat, ArchiveSummary, CodepageId, DecodedImage, DirTreeEntry,
-    SecretPassword, SecureTempDir, SortColumn, SortOrder, TreeNode, VirtualTree,
-    is_likely_text_ext, is_nested_archive_entry, is_supported_image_ext, list_image_entry_indices,
+    ArchiveEntry, ArchiveFormat, ArchiveSummary, CodepageId, DecodedImage, SecretPassword,
+    SecureTempDir, SortColumn, SortOrder, TreeNode, VirtualTree, is_likely_text_ext,
+    is_nested_archive_entry, is_supported_image_ext, list_image_entry_indices,
     remap_mojibake_entry_name,
 };
-use slint::{Image, Model, ModelNotify, ModelTracker, Rgba8Pixel, SharedPixelBuffer};
+use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
 
 /// Default hard memory cap for [`ByteCappedImageCache`] (32 MiB across full + thumbnails).
 pub const DEFAULT_IMAGE_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
@@ -395,15 +386,9 @@ pub struct ArchiveViewController {
 }
 
 impl ArchiveViewController {
-    /// Creates an empty controller with no entries.
-    pub fn empty() -> Self {
-        let mut controller = Self::default();
-        controller.refresh_explorer();
-        controller
-    }
-
     /// Builds a controller from raw archive entries using [`CodepageId::Auto`].
-    pub fn from_entries(entries: Vec<ArchiveEntry>) -> Self {
+    #[cfg(test)]
+    fn from_entries(entries: Vec<ArchiveEntry>) -> Self {
         Self::from_entries_with_codepage(entries, CodepageId::Auto)
     }
 
@@ -414,26 +399,12 @@ impl ArchiveViewController {
             entries,
             tree,
             codepage,
-            current_dir: String::new(),
-            filter_query: String::new(),
-            global_search: false,
-            sort_col: SortColumn::Name,
-            sort_order: SortOrder::Asc,
-            visible: VisibleRows::LocalNatural(0),
-            selected_entry_indices: BTreeSet::new(),
-            selected_dir_paths: BTreeSet::new(),
-            expanded_dirs: BTreeSet::new(),
-            active_explorer_file: None,
-            explorer: ExplorerTreeIndex::default(),
+            ..Self::default()
         };
         controller.init_default_expanded_dirs();
         controller.refresh_visible();
         controller.refresh_explorer();
         controller
-    }
-
-    pub fn entries(&self) -> &[ArchiveEntry] {
-        &self.entries
     }
 
     /// Looks up the raw [`ArchiveEntry`] by its archive `entry_index`.
@@ -445,14 +416,6 @@ impl ArchiveViewController {
             Some(candidate) if candidate.index == entry_index => Some(candidate),
             _ => self.entries.iter().find(|entry| entry.index == entry_index),
         }
-    }
-
-    pub fn tree(&self) -> &VirtualTree {
-        &self.tree
-    }
-
-    pub fn total_entries(&self) -> usize {
-        self.tree.total_entries()
     }
 
     /// Returns the codepage-remapped normalized display path for an archive entry.
@@ -474,10 +437,6 @@ impl ArchiveViewController {
 
     pub fn filter_query(&self) -> &str {
         &self.filter_query
-    }
-
-    pub fn global_search(&self) -> bool {
-        self.global_search
     }
 
     pub fn sort_col(&self) -> SortColumn {
@@ -587,16 +546,6 @@ impl ArchiveViewController {
         self.refresh_visible();
     }
 
-    /// Explicitly sets both sort column and direction.
-    pub fn set_sort(&mut self, col: SortColumn, order: SortOrder) {
-        if self.sort_col == col && self.sort_order == order {
-            return;
-        }
-        self.sort_col = col;
-        self.sort_order = order;
-        self.refresh_visible();
-    }
-
     /// Toggles selection for visible row `idx`, returning its new selected state.
     ///
     /// Selecting a directory adds its entire subtree's archive entry indices so "Extract Selected"
@@ -669,30 +618,6 @@ impl ArchiveViewController {
         true
     }
 
-    /// Selects every row currently visible in the active directory or search result view.
-    pub fn select_all_visible(&mut self) {
-        let count = self.row_count();
-        let mut dirs_to_select: Vec<(String, Option<u32>)> = Vec::new();
-
-        for visible_idx in 0..count {
-            let Some(node) = self.get_node(visible_idx) else {
-                continue;
-            };
-            if node.is_dir {
-                dirs_to_select.push((node.full_path.clone(), node.entry_index));
-            } else if let Some(entry_idx) = node.entry_index {
-                self.selected_entry_indices.insert(entry_idx);
-            }
-        }
-
-        for (dir_path, own_index) in dirs_to_select {
-            let (subtree_indices, subtree_dirs) =
-                self.collect_subtree_indices_and_dirs(&dir_path, own_index);
-            self.selected_entry_indices.extend(subtree_indices);
-            self.selected_dir_paths.extend(subtree_dirs);
-        }
-    }
-
     /// Clears all selected entries and directories.
     pub fn clear_selection(&mut self) {
         self.selected_entry_indices.clear();
@@ -746,11 +671,6 @@ impl ArchiveViewController {
     /// Returns navigation breadcrumbs `[(label, normalized_path)]` for `current_dir`.
     pub fn breadcrumbs(&self) -> Vec<(String, String)> {
         VirtualTree::breadcrumbs(&self.current_dir)
-    }
-
-    /// Returns the pre-order directory outline for rendering a collapsible folder sidebar.
-    pub fn sidebar_dirs(&self) -> Vec<DirTreeEntry> {
-        self.tree.list_dir_sidebar()
     }
 
     /// Returns the number of visible rows (dirs + files) in the Explorer tree sidebar.
@@ -1255,130 +1175,6 @@ impl ArchiveViewController {
     }
 }
 
-/// Generic virtualized [`slint::Model`] backed by a shared [`ArchiveViewController`].
-///
-/// Decoupled from generated Slint UI structs: `main.rs` supplies a mapper closure
-/// `|row_idx: usize, row: ArchiveRowData| FileRow { ... }`, and Slint's `ListView` only
-/// requests rows inside the active viewport.
-pub struct MappedArchiveModel<T, F> {
-    controller: Rc<RefCell<ArchiveViewController>>,
-    mapper: F,
-    notify: ModelNotify,
-    _marker: PhantomData<fn() -> T>,
-}
-
-impl<T, F> MappedArchiveModel<T, F> {
-    pub fn new(controller: Rc<RefCell<ArchiveViewController>>, mapper: F) -> Self {
-        Self {
-            controller,
-            mapper,
-            notify: ModelNotify::default(),
-            _marker: PhantomData,
-        }
-    }
-
-    pub fn controller(&self) -> &Rc<RefCell<ArchiveViewController>> {
-        &self.controller
-    }
-
-    /// Signals Slint to re-read row count and visible rows after navigation, sort, or filter.
-    pub fn notify_reset(&self) {
-        self.notify.reset();
-    }
-
-    /// Signals Slint that a single visible row changed (e.g. checkbox toggled).
-    pub fn notify_row_changed(&self, row: usize) {
-        self.notify.row_changed(row);
-    }
-}
-
-impl<T: 'static, F: Fn(usize, ArchiveRowData) -> T + 'static> Model for MappedArchiveModel<T, F> {
-    type Data = T;
-
-    fn row_count(&self) -> usize {
-        self.controller.borrow().row_count()
-    }
-
-    fn row_data(&self, row: usize) -> Option<Self::Data> {
-        let data = self.controller.borrow().get_row(row)?;
-        Some((self.mapper)(row, data))
-    }
-
-    fn model_tracker(&self) -> &dyn ModelTracker {
-        &self.notify
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
-/// Generic virtualized [`slint::Model`] tracking the active tab inside a shared [`TabManager`].
-///
-/// Switching tabs, pushing/popping nested archives, navigating directories, or sorting only
-/// requires mutating [`TabManager`] and calling [`Self::notify_reset`].
-pub struct ActiveTabArchiveModel<T, F> {
-    tabs: Rc<RefCell<TabManager>>,
-    mapper: F,
-    notify: ModelNotify,
-    _marker: PhantomData<fn() -> T>,
-}
-
-impl<T, F> ActiveTabArchiveModel<T, F> {
-    pub fn new(tabs: Rc<RefCell<TabManager>>, mapper: F) -> Self {
-        Self {
-            tabs,
-            mapper,
-            notify: ModelNotify::default(),
-            _marker: PhantomData,
-        }
-    }
-
-    pub fn tabs(&self) -> &Rc<RefCell<TabManager>> {
-        &self.tabs
-    }
-
-    /// Signals Slint to refresh the viewport after tab switch, navigation, sort, or filter.
-    pub fn notify_reset(&self) {
-        self.notify.reset();
-    }
-
-    /// Signals Slint that a single visible row changed in the active tab.
-    pub fn notify_row_changed(&self, row: usize) {
-        self.notify.row_changed(row);
-    }
-}
-
-impl<T: 'static, F: Fn(usize, ArchiveRowData) -> T + 'static> Model
-    for ActiveTabArchiveModel<T, F>
-{
-    type Data = T;
-
-    fn row_count(&self) -> usize {
-        self.tabs
-            .borrow()
-            .active_tab()
-            .map_or(0, |tab| tab.view.row_count())
-    }
-
-    fn row_data(&self, row: usize) -> Option<Self::Data> {
-        let data = self
-            .tabs
-            .borrow()
-            .active_tab()
-            .and_then(|tab| tab.view.get_row(row))?;
-        Some((self.mapper)(row, data))
-    }
-
-    fn model_tracker(&self) -> &dyn ModelTracker {
-        &self.notify
-    }
-
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-}
-
 fn apply_active_guide_depths(rows: &mut [ExplorerRowRef]) {
     let row_depth = |r: &ExplorerRowRef| match r {
         ExplorerRowRef::Dir { depth, .. } | ExplorerRowRef::File { depth, .. } => *depth,
@@ -1436,14 +1232,6 @@ fn remap_normalized_path(raw: &str, codepage: CodepageId) -> String {
 
 fn parent_dir_of(full_path: &str) -> &str {
     full_path.rsplit_once('/').map_or("", |(parent, _)| parent)
-}
-
-fn dir_depth(normalized_dir: &str) -> usize {
-    if normalized_dir.is_empty() {
-        0
-    } else {
-        normalized_dir.bytes().filter(|&b| b == b'/').count() + 1
-    }
 }
 
 fn cmp_lowercase_str(a: &str, b: &str) -> Ordering {
@@ -1527,73 +1315,22 @@ fn cmp_local_nodes(
 /// Cache key: `(tab_id, entry_index, is_thumbnail)`.
 pub type ImageCacheKey = (u64, u32, bool);
 
-/// Decoded RGBA8 pixel frame stored in [`ByteCappedImageCache`].
-///
-/// `Vec<u8>` is `Send + Sync`, allowing background worker threads to decode frames and hand
-/// them to the UI thread for conversion into Slint [`SharedPixelBuffer<Rgba8Pixel>`] / [`Image`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CachedRgbaFrame {
-    pub width: u32,
-    pub height: u32,
-    pub original_width: u32,
-    pub original_height: u32,
-    pub format_name: String,
-    pub rgba8: Vec<u8>,
-}
-
-impl CachedRgbaFrame {
-    /// Zero-copy conversion from [`sealbox_sdk::DecodedImage`].
-    pub fn from_decoded(decoded: DecodedImage) -> Self {
-        Self {
-            width: decoded.width,
-            height: decoded.height,
-            original_width: decoded.original_width,
-            original_height: decoded.original_height,
-            format_name: decoded.format_name,
-            rgba8: decoded.rgba8,
-        }
+/// Validate the SDK frame before copying its pixels to Slint.
+pub fn to_slint_image(frame: &DecodedImage) -> Option<Image> {
+    let bytes = u64::from(frame.width)
+        .checked_mul(u64::from(frame.height))?
+        .checked_mul(4)?;
+    if bytes == 0 || bytes != frame.rgba8.len() as u64 {
+        return None;
     }
-
-    /// Raw pixel payload size in bytes.
-    pub fn byte_len(&self) -> usize {
-        self.rgba8.len()
-    }
-
-    /// Clones pixel bytes into a `Send` Slint [`SharedPixelBuffer<Rgba8Pixel>`].
-    ///
-    /// Returns `None` if dimensions are zero or `rgba8.len() != width * height * 4`.
-    pub fn to_slint_pixel_buffer(&self) -> Option<SharedPixelBuffer<Rgba8Pixel>> {
-        if self.width == 0 || self.height == 0 {
-            return None;
-        }
-        let expected_bytes = u64::from(self.width)
-            .checked_mul(u64::from(self.height))?
-            .checked_mul(4)?;
-        if expected_bytes != self.rgba8.len() as u64 {
-            return None;
-        }
-        Some(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(
-            &self.rgba8,
-            self.width,
-            self.height,
-        ))
-    }
-
-    /// Converts this frame into a Slint [`Image`] (must be called on the UI thread).
-    pub fn to_slint_image(&self) -> Option<Image> {
-        self.to_slint_pixel_buffer().map(Image::from_rgba8)
-    }
-}
-
-impl From<DecodedImage> for CachedRgbaFrame {
-    fn from(decoded: DecodedImage) -> Self {
-        Self::from_decoded(decoded)
-    }
+    Some(Image::from_rgba8(
+        SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(&frame.rgba8, frame.width, frame.height),
+    ))
 }
 
 #[derive(Debug)]
 struct CacheSlot {
-    frame: CachedRgbaFrame,
+    frame: DecodedImage,
     last_used_tick: u64,
 }
 
@@ -1630,38 +1367,8 @@ impl ByteCappedImageCache {
         }
     }
 
-    /// Total pixel bytes currently retained across all cached frames.
-    pub fn current_bytes(&self) -> usize {
-        self.current_bytes
-    }
-
-    /// Configured hard maximum pixel byte budget.
-    pub fn max_bytes(&self) -> usize {
-        self.max_bytes
-    }
-
-    /// Number of cached frames currently held.
-    pub fn entry_count(&self) -> usize {
-        self.entries.len()
-    }
-
-    /// Returns `true` if no frames are cached.
-    pub fn is_empty(&self) -> bool {
-        self.entries.is_empty()
-    }
-
-    /// Checks whether `key` is present without modifying LRU recency.
-    pub fn contains_key(&self, key: ImageCacheKey) -> bool {
-        self.entries.contains_key(&key)
-    }
-
-    /// Reads a cached frame without updating its LRU recency.
-    pub fn peek(&self, key: ImageCacheKey) -> Option<&CachedRgbaFrame> {
-        self.entries.get(&key).map(|slot| &slot.frame)
-    }
-
     /// Fetches a cached frame and marks it as most-recently-used.
-    pub fn get(&mut self, key: ImageCacheKey) -> Option<&CachedRgbaFrame> {
+    pub fn get(&mut self, key: ImageCacheKey) -> Option<&DecodedImage> {
         let new_tick = self.bump_tick();
         let slot = self.entries.get_mut(&key)?;
         let old_tick = slot.last_used_tick;
@@ -1671,37 +1378,20 @@ impl ByteCappedImageCache {
         Some(&slot.frame)
     }
 
-    /// Inserts `frame` under `key` while strictly enforcing `current_bytes <= max_bytes`.
-    ///
-    /// - If `frame.rgba8.len() > self.max_bytes`, refuses to cache the frame and returns
-    ///   `Err(frame)` uncached so the caller can display it once without exceeding the budget.
-    ///   Any stale entry under `key` is removed, while unrelated cached frames stay intact.
-    /// - Otherwise evicts least-recently-used frames **before** inserting whenever
-    ///   `current_bytes + frame.rgba8.len() > max_bytes`, returning `Ok(&CachedRgbaFrame)`.
+    /// Return the cached frame or, when it exceeds the budget, the original frame
+    /// for one-time display. The gallery uses the evicted keys to update its rows.
     pub fn insert(
         &mut self,
         key: ImageCacheKey,
-        frame: CachedRgbaFrame,
-    ) -> Result<&CachedRgbaFrame, CachedRgbaFrame> {
-        let (res, _evicted) = self.insert_with_evictions(key, frame);
-        res
-    }
-
-    /// Inserts `frame` under `key` while strictly enforcing `current_bytes <= max_bytes`,
-    /// returning both the insert outcome and the list of any evicted [`ImageCacheKey`]s so UI
-    /// models can clear or refresh stale thumbnail references in lockstep.
-    pub fn insert_with_evictions(
-        &mut self,
-        key: ImageCacheKey,
-        frame: CachedRgbaFrame,
-    ) -> (Result<&CachedRgbaFrame, CachedRgbaFrame>, Vec<ImageCacheKey>) {
+        frame: DecodedImage,
+    ) -> (Cow<'_, DecodedImage>, Vec<ImageCacheKey>) {
         let frame_bytes = frame.rgba8.len();
         if frame_bytes > self.max_bytes {
             let mut evicted = Vec::new();
             if self.remove(key).is_some() {
                 evicted.push(key);
             }
-            return (Err(frame), evicted);
+            return (Cow::Owned(frame), evicted);
         }
 
         // Remove any previous frame stored under the same key before computing remaining budget.
@@ -1730,11 +1420,11 @@ impl ByteCappedImageCache {
             },
         );
 
-        (Ok(&self.entries[&key].frame), evicted_keys)
+        (Cow::Borrowed(&self.entries[&key].frame), evicted_keys)
     }
 
     /// Removes and returns a single cached frame if present.
-    pub fn remove(&mut self, key: ImageCacheKey) -> Option<CachedRgbaFrame> {
+    pub fn remove(&mut self, key: ImageCacheKey) -> Option<DecodedImage> {
         let slot = self.entries.remove(&key)?;
         self.lru_order.remove(&slot.last_used_tick);
         self.current_bytes = self.current_bytes.saturating_sub(slot.frame.rgba8.len());
@@ -1761,22 +1451,6 @@ impl ByteCappedImageCache {
         removed
     }
 
-    /// Updates the maximum byte budget and immediately evicts LRU frames if over the new cap.
-    pub fn set_max_bytes(&mut self, new_max_bytes: usize) {
-        self.max_bytes = new_max_bytes;
-        while self.current_bytes > self.max_bytes {
-            let Some((_tick, oldest_key)) = self.lru_order.pop_first() else {
-                break;
-            };
-            if let Some(evicted) = self.entries.remove(&oldest_key) {
-                self.current_bytes = self.current_bytes.saturating_sub(evicted.frame.rgba8.len());
-            }
-        }
-        if self.entries.is_empty() {
-            self.entries.shrink_to_fit();
-        }
-    }
-
     /// Clears all cached frames and releases backing map capacity.
     pub fn clear(&mut self) {
         self.entries.clear();
@@ -1794,34 +1468,6 @@ impl ByteCappedImageCache {
 // ============================================================================
 // 4. Multi-Tab & Nested Archive Stack State
 // ============================================================================
-
-/// Hands a single [`SecureTempDir`] to a detached background thread so its zero-overwrite
-/// shredding (default 64 MiB cap per file) never blocks the Slint UI thread.
-///
-/// If OS thread creation fails under extreme resource exhaustion, the closure drops inside
-/// `spawn`, falling back to synchronous RAII shredding so decrypted files are never leaked.
-pub fn spawn_background_temp_cleanup(temp_dir: SecureTempDir) {
-    let _ = std::thread::Builder::new()
-        .name("sealbox-tmp-clean".into())
-        .spawn(move || {
-            let _ = temp_dir.close();
-        });
-}
-
-/// Hands a batch of [`SecureTempDir`] handles to a single detached background thread for
-/// sequential zero-overwrite shredding and removal.
-pub fn spawn_background_temps_cleanup(temp_dirs: Vec<SecureTempDir>) {
-    if temp_dirs.is_empty() {
-        return;
-    }
-    let _ = std::thread::Builder::new()
-        .name("sealbox-tmp-clean".into())
-        .spawn(move || {
-            for temp_dir in temp_dirs {
-                let _ = temp_dir.close();
-            }
-        });
-}
 
 /// Inspected archive payload used to open a new tab or push a nested archive layer.
 #[derive(Debug)]
@@ -1904,11 +1550,9 @@ pub struct NestedLayer {
     pub parent_bomb_warning: Option<String>,
     pub parent_password: Option<SecretPassword>,
     pub parent_view: ArchiveViewController,
-    /// Path of the entry inside the parent archive that opened this child layer.
-    pub child_entry_path: String,
     /// Staging directory owning the extracted child archive on disk.
     pub temp_dir: SecureTempDir,
-    /// Optional additional staging directories (e.g. transparent inner `.tar` of a nested `.tar.gz`).
+    /// Inner archives and reloads can add multiple staging directories per layer.
     pub extra_temp_dirs: Vec<SecureTempDir>,
 }
 
@@ -1979,7 +1623,6 @@ impl TabEntry {
     /// child archive stored inside `temp_dir`.
     pub fn push_nested(
         &mut self,
-        child_entry_path: impl Into<String>,
         temp_dir: SecureTempDir,
         child: OpenArchivePayload,
     ) {
@@ -2006,11 +1649,6 @@ impl TabEntry {
         let parent_password = std::mem::replace(&mut self.password, child_password);
         let parent_view = std::mem::replace(&mut self.view, child_view);
 
-        let mut extra_temp_dirs = Vec::new();
-        if let Some(extra) = child_extra_temp_dir {
-            extra_temp_dirs.push(extra);
-        }
-
         self.nested_stack.push(NestedLayer {
             parent_archive_path,
             parent_display_title,
@@ -2019,9 +1657,8 @@ impl TabEntry {
             parent_bomb_warning,
             parent_password,
             parent_view,
-            child_entry_path: child_entry_path.into(),
             temp_dir,
-            extra_temp_dirs,
+            extra_temp_dirs: child_extra_temp_dir.into_iter().collect(),
         });
     }
 
@@ -2039,22 +1676,10 @@ impl TabEntry {
         self.password = layer.parent_password;
         self.view = layer.parent_view;
 
-        let mut temps = Vec::with_capacity(1 + layer.extra_temp_dirs.len());
-        temps.extend(layer.extra_temp_dirs.into_iter().rev());
+        let mut temps = layer.extra_temp_dirs;
+        temps.reverse();
         temps.push(layer.temp_dir);
         Some(temps)
-    }
-
-    /// Pops nested layers until `nested_depth() <= target_depth`, returning all discarded
-    /// [`SecureTempDir`] handles in LIFO order for background shredding.
-    pub fn pop_nested_to_depth(&mut self, target_depth: usize) -> Vec<SecureTempDir> {
-        let mut temps = Vec::new();
-        while self.nested_stack.len() > target_depth {
-            if let Some(popped) = self.pop_nested() {
-                temps.extend(popped);
-            }
-        }
-        temps
     }
 
     /// Extracts all owned [`SecureTempDir`] handles in LIFO order (innermost nested layer first,
@@ -2065,9 +1690,7 @@ impl TabEntry {
             temps.extend(layer.extra_temp_dirs.into_iter().rev());
             temps.push(layer.temp_dir);
         }
-        if let Some(root_temp) = self.root_temp_dir.take() {
-            temps.push(root_temp);
-        }
+        temps.extend(self.root_temp_dir.take());
         temps
     }
 }
@@ -2130,43 +1753,8 @@ impl TabManager {
         }
     }
 
-    /// Activates the tab at 0-based tab-bar index `index`, returning its `tab_id` if valid.
-    pub fn activate_tab_at(&mut self, index: usize) -> Option<u64> {
-        let tab_id = self.tabs.get(index)?.tab_id;
-        self.active_tab_id = Some(tab_id);
-        Some(tab_id)
-    }
-
-    /// Cycles activation to the next tab (wrapping around).
-    pub fn activate_next_tab(&mut self) -> Option<u64> {
-        if self.tabs.is_empty() {
-            return None;
-        }
-        let next_idx = match self.active_tab_index() {
-            Some(idx) => (idx + 1) % self.tabs.len(),
-            None => 0,
-        };
-        let tab_id = self.tabs[next_idx].tab_id;
-        self.active_tab_id = Some(tab_id);
-        Some(tab_id)
-    }
-
-    /// Cycles activation to the previous tab (wrapping around).
-    pub fn activate_prev_tab(&mut self) -> Option<u64> {
-        if self.tabs.is_empty() {
-            return None;
-        }
-        let prev_idx = match self.active_tab_index() {
-            Some(0) | None => self.tabs.len() - 1,
-            Some(idx) => idx - 1,
-        };
-        let tab_id = self.tabs[prev_idx].tab_id;
-        self.active_tab_id = Some(tab_id);
-        Some(tab_id)
-    }
-
     /// Closes `tab_id`, updates active focus, and returns all [`SecureTempDir`] handles owned by
-    /// the closed tab so the caller can hand them directly to [`spawn_background_temps_cleanup`].
+    /// the closed tab for cleanup after the archive handles have been released.
     ///
     /// Returns `None` if `tab_id` does not exist.
     pub fn close_tab(&mut self, tab_id: u64) -> Option<Vec<SecureTempDir>> {
@@ -2186,16 +1774,6 @@ impl TabManager {
         Some(temps)
     }
 
-    /// Convenience wrapper that closes `tab_id` and dispatches any owned temporary directories
-    /// straight to [`spawn_background_temps_cleanup`].
-    pub fn close_tab_and_cleanup(&mut self, tab_id: u64) -> bool {
-        let Some(temps) = self.close_tab(tab_id) else {
-            return false;
-        };
-        spawn_background_temps_cleanup(temps);
-        true
-    }
-
     /// Closes every open tab and returns all owned [`SecureTempDir`] handles for background cleanup.
     pub fn close_all_tabs(&mut self) -> Vec<SecureTempDir> {
         let mut all_temps = Vec::new();
@@ -2204,26 +1782,6 @@ impl TabManager {
         }
         self.active_tab_id = None;
         all_temps
-    }
-
-    /// Pushes a nested archive layer inside the currently active tab.
-    ///
-    /// Returns `false` (and drops `temp_dir` via background cleanup) if no tab is active.
-    pub fn push_nested_in_active(
-        &mut self,
-        child_entry_path: impl Into<String>,
-        temp_dir: SecureTempDir,
-        child: OpenArchivePayload,
-    ) -> bool {
-        let Some(active) = self.active_tab_mut() else {
-            spawn_background_temp_cleanup(temp_dir);
-            if let Some(extra) = child.root_temp_dir {
-                spawn_background_temp_cleanup(extra);
-            }
-            return false;
-        };
-        active.push_nested(child_entry_path, temp_dir, child);
-        true
     }
 
     /// Pops one nested archive layer from the active tab, returning discarded [`SecureTempDir`]
@@ -2236,19 +1794,12 @@ impl TabManager {
         self.active_tab_id
     }
 
-    pub fn active_tab_index(&self) -> Option<usize> {
-        let active_id = self.active_tab_id?;
-        self.tabs.iter().position(|tab| tab.tab_id == active_id)
-    }
-
     pub fn active_tab(&self) -> Option<&TabEntry> {
-        let active_id = self.active_tab_id?;
-        self.tabs.iter().find(|tab| tab.tab_id == active_id)
+        self.tab(self.active_tab_id?)
     }
 
     pub fn active_tab_mut(&mut self) -> Option<&mut TabEntry> {
-        let active_id = self.active_tab_id?;
-        self.tabs.iter_mut().find(|tab| tab.tab_id == active_id)
+        self.tab_mut(self.active_tab_id?)
     }
 
     pub fn tab(&self, tab_id: u64) -> Option<&TabEntry> {
@@ -2261,14 +1812,6 @@ impl TabManager {
 
     pub fn tabs(&self) -> &[TabEntry] {
         &self.tabs
-    }
-
-    pub fn tab_count(&self) -> usize {
-        self.tabs.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.tabs.is_empty()
     }
 
     /// Builds lightweight [`TabSummary`] rows for rendering the desktop tab bar.
@@ -2336,8 +1879,8 @@ mod tests {
         }
     }
 
-    fn make_frame(byte_len: usize, width: u32, height: u32, fill: u8) -> CachedRgbaFrame {
-        CachedRgbaFrame {
+    fn make_frame(byte_len: usize, width: u32, height: u32, fill: u8) -> DecodedImage {
+        DecodedImage {
             width,
             height,
             original_width: width,
@@ -2494,10 +2037,10 @@ mod tests {
         ];
 
         let mut ctrl = ArchiveViewController::from_entries(entries);
-        assert_eq!(ctrl.total_entries(), 8);
+        assert_eq!(ctrl.tree.total_entries(), 8);
         assert_eq!(ctrl.current_dir(), "");
         assert_eq!(ctrl.breadcrumbs(), vec![("/".into(), "".into())]);
-        assert_eq!(ctrl.sidebar_dirs().len(), 3); // "", "docs", "docs/sub"
+        assert_eq!(ctrl.tree.list_dir_sidebar().len(), 3); // "", "docs", "docs/sub"
 
         // Symlinked .png must NOT be listed as a previewable image.
         assert_eq!(ctrl.image_entry_indices(), vec![2, 4]);
@@ -2513,9 +2056,12 @@ mod tests {
         ];
         for col in all_cols {
             for order in [SortOrder::Asc, SortOrder::Desc] {
-                ctrl.set_sort(col, order);
+                if ctrl.sort_col() != col || ctrl.sort_order() != order {
+                    ctrl.toggle_sort(col);
+                }
+                assert_eq!((ctrl.sort_col(), ctrl.sort_order()), (col, order));
                 let expected: Vec<&str> = ctrl
-                    .tree()
+                    .tree
                     .list_dir_filtered_sorted("", "", col, order, false)
                     .into_iter()
                     .map(|n| n.full_path.as_str())
@@ -2529,7 +2075,7 @@ mod tests {
         }
 
         // Reset to Name Asc and inspect row metadata fields.
-        ctrl.set_sort(SortColumn::Name, SortOrder::Asc);
+        ctrl.toggle_sort(SortColumn::Name);
         let dir_row = ctrl.get_row(0).expect("docs dir row");
         assert_eq!(dir_row.name, "docs");
         assert!(dir_row.is_dir);
@@ -2583,12 +2129,12 @@ mod tests {
         assert!(!ctrl.navigate_up());
         assert!(!ctrl.get_row(0).unwrap().selected);
 
-        // Global search + select_all_visible selects only matching entries.
+        // Selecting the global result uses its original archive index.
         ctrl.clear_selection();
         ctrl.set_filter("photo", true);
         assert_eq!(ctrl.row_count(), 1);
         assert_eq!(ctrl.get_row(0).unwrap().full_path, "docs/sub/photo.PNG");
-        ctrl.select_all_visible();
+        assert!(ctrl.toggle_select(0));
         assert_eq!(ctrl.selected_indices_vec(), vec![2]);
 
         // Toggle sort flips order on same column and resets to Asc on new column.
@@ -2670,16 +2216,17 @@ mod tests {
         }
 
         let mut ctrl = ArchiveViewController::from_entries(entries);
-        assert_eq!(ctrl.total_entries(), TOTAL as usize);
+        assert_eq!(ctrl.tree.total_entries(), TOTAL as usize);
         assert_eq!(ctrl.row_count(), FOLDERS as usize);
-        assert_eq!(ctrl.sidebar_dirs().len(), FOLDERS as usize + 1);
+        assert_eq!(ctrl.tree.list_dir_sidebar().len(), FOLDERS as usize + 1);
         assert_eq!(ctrl.image_entry_indices().len(), (TOTAL / 4) as usize);
 
         // Enter a 10,000-entry directory and sort by Size descending without cloning off-screen rows.
         assert!(ctrl.navigate_to("folder_05"));
         assert_eq!(ctrl.row_count(), PER_FOLDER as usize);
 
-        ctrl.set_sort(SortColumn::Size, SortOrder::Desc);
+        ctrl.toggle_sort(SortColumn::Size);
+        ctrl.toggle_sort(SortColumn::Size);
         assert_eq!(ctrl.row_count(), PER_FOLDER as usize);
         let first = ctrl.get_row(0).unwrap();
         let mid = ctrl.get_row(PER_FOLDER as usize / 2).unwrap();
@@ -2703,101 +2250,84 @@ mod tests {
     #[test]
     fn byte_capped_image_cache_enforces_lru_oversize_rejection_and_purge_tab() {
         fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<CachedRgbaFrame>();
+        assert_send_sync::<DecodedImage>();
 
         let default_cache = ByteCappedImageCache::default();
-        assert_eq!(default_cache.max_bytes(), 32 * 1024 * 1024);
-        assert_eq!(default_cache.current_bytes(), 0);
-        assert_eq!(default_cache.entry_count(), 0);
-        assert!(default_cache.is_empty());
+        assert_eq!(default_cache.max_bytes, 32 * 1024 * 1024);
+        assert_eq!(default_cache.current_bytes, 0);
+        assert!(default_cache.entries.is_empty());
 
         let mut cache = ByteCappedImageCache::new(1_000);
 
         // Insert A (400 B) and B (400 B) for tab 1.
-        assert!(
-            cache
-                .insert((1, 10, true), make_frame(400, 10, 10, 1))
-                .is_ok()
-        );
-        assert!(
-            cache
-                .insert((1, 20, false), make_frame(400, 10, 10, 2))
-                .is_ok()
-        );
-        assert_eq!(cache.current_bytes(), 800);
-        assert_eq!(cache.entry_count(), 2);
+        assert!(matches!(
+            cache.insert((1, 10, true), make_frame(400, 10, 10, 1)).0,
+            Cow::Borrowed(_)
+        ));
+        assert!(matches!(
+            cache.insert((1, 20, false), make_frame(400, 10, 10, 2)).0,
+            Cow::Borrowed(_)
+        ));
+        assert_eq!(cache.current_bytes, 800);
+        assert_eq!(cache.entries.len(), 2);
 
         // Touch A so B becomes least-recently-used.
         assert_eq!(cache.get((1, 10, true)).unwrap().rgba8[0], 1);
 
         // Inserting C (400 B) for tab 2 must evict B before insertion, leaving A + C = 800 B.
-        assert!(
-            cache
-                .insert((2, 30, true), make_frame(400, 10, 10, 3))
-                .is_ok()
-        );
-        assert_eq!(cache.current_bytes(), 800);
-        assert_eq!(cache.entry_count(), 2);
-        assert!(cache.contains_key((1, 10, true)));
-        assert!(!cache.contains_key((1, 20, false)));
-        assert!(cache.contains_key((2, 30, true)));
+        assert!(matches!(
+            cache.insert((2, 30, true), make_frame(400, 10, 10, 3)).0,
+            Cow::Borrowed(_)
+        ));
+        assert_eq!(cache.current_bytes, 800);
+        assert_eq!(cache.entries.len(), 2);
+        assert!(cache.entries.contains_key(&(1, 10, true)));
+        assert!(!cache.entries.contains_key(&(1, 20, false)));
+        assert!(cache.entries.contains_key(&(2, 30, true)));
 
         // Single frame exceeding max_bytes (1001 > 1000) is returned uncached without evicting A/C.
-        let oversized = cache
-            .insert((2, 99, false), make_frame(1_001, 1, 1, 9))
-            .expect_err("oversized frame must be rejected from cache");
+        let (oversized, _) = cache.insert((2, 99, false), make_frame(1_001, 1, 1, 9));
+        assert!(matches!(oversized, Cow::Owned(_)));
         assert_eq!(oversized.rgba8.len(), 1_001);
-        assert_eq!(cache.current_bytes(), 800);
-        assert_eq!(cache.entry_count(), 2);
+        assert_eq!(cache.current_bytes, 800);
+        assert_eq!(cache.entries.len(), 2);
 
         // Replacing an existing key with an oversized frame clears stale key but keeps others.
-        let replaced_err = cache
-            .insert((1, 10, true), make_frame(1_001, 1, 1, 8))
-            .expect_err("oversized replacement must be rejected");
+        let (replaced_err, _) = cache.insert((1, 10, true), make_frame(1_001, 1, 1, 8));
+        assert!(matches!(replaced_err, Cow::Owned(_)));
         assert_eq!(replaced_err.rgba8[0], 8);
-        assert!(!cache.contains_key((1, 10, true)));
-        assert_eq!(cache.current_bytes(), 400);
+        assert!(!cache.entries.contains_key(&(1, 10, true)));
+        assert_eq!(cache.current_bytes, 400);
 
         // Add two more frames to tab 1 and verify purge_tab frees only tab 1.
-        assert!(
-            cache
-                .insert((1, 1, true), make_frame(200, 5, 10, 4))
-                .is_ok()
-        );
-        assert!(
-            cache
-                .insert((1, 2, false), make_frame(300, 5, 15, 5))
-                .is_ok()
-        );
-        assert_eq!(cache.current_bytes(), 900);
+        assert!(matches!(
+            cache.insert((1, 1, true), make_frame(200, 5, 10, 4)).0,
+            Cow::Borrowed(_)
+        ));
+        assert!(matches!(
+            cache.insert((1, 2, false), make_frame(300, 5, 15, 5)).0,
+            Cow::Borrowed(_)
+        ));
+        assert_eq!(cache.current_bytes, 900);
         assert_eq!(cache.purge_tab(1), 2);
-        assert_eq!(cache.current_bytes(), 400);
-        assert_eq!(cache.entry_count(), 1);
-        assert!(cache.contains_key((2, 30, true)));
+        assert_eq!(cache.current_bytes, 400);
+        assert_eq!(cache.entries.len(), 1);
+        assert!(cache.entries.contains_key(&(2, 30, true)));
 
-        // Shrinking max_bytes immediately evicts frames over the new ceiling.
-        cache.set_max_bytes(200);
-        assert_eq!(cache.current_bytes(), 0);
-        assert!(cache.is_empty());
+        cache.clear();
+        assert_eq!(cache.current_bytes, 0);
+        assert!(cache.entries.is_empty());
+        assert!(cache.lru_order.is_empty());
 
-        // Valid RGBA8 frame converts cleanly to Slint pixel buffer & Image; malformed returns None.
-        let valid_2x2 = make_frame(16, 2, 2, 0xAA);
-        let buf = valid_2x2
-            .to_slint_pixel_buffer()
-            .expect("valid 2x2 RGBA8 buffer");
-        assert_eq!(buf.width(), 2);
-        assert_eq!(buf.height(), 2);
-        assert!(valid_2x2.to_slint_image().is_some());
-
-        let malformed = make_frame(12, 2, 2, 0xAA);
-        assert!(malformed.to_slint_pixel_buffer().is_none());
-        assert!(malformed.to_slint_image().is_none());
+        let image = to_slint_image(&make_frame(16, 2, 2, 0xAA)).unwrap();
+        assert_eq!((image.size().width, image.size().height), (2, 2));
+        assert!(to_slint_image(&make_frame(12, 2, 2, 0xAA)).is_none());
     }
 
     #[test]
     fn tab_manager_nested_stack_lifecycle_and_background_cleanup() {
         let mut mgr = TabManager::new();
-        assert!(mgr.is_empty());
+        assert!(mgr.tabs().is_empty());
 
         let outer_entries = vec![
             make_entry(0, "sub/inner.zip", false, 512, 256, None, None),
@@ -2832,8 +2362,8 @@ mod tests {
         ));
         assert_eq!(tab2, 2);
         assert_eq!(mgr.active_tab_id(), Some(tab2));
-        assert_eq!(mgr.activate_prev_tab(), Some(tab1));
-        assert_eq!(mgr.activate_next_tab(), Some(tab2));
+        assert!(!mgr.activate_tab(u64::MAX));
+        assert_eq!(mgr.active_tab_id(), Some(tab2));
         assert!(mgr.activate_tab(tab1));
 
         // Navigate inside outer tab before pushing nested layers so we verify full state restoration.
@@ -2850,7 +2380,9 @@ mod tests {
             make_summary(1, false),
             vec![make_entry(0, "deep.rar", false, 128, 64, None, None)],
         );
-        assert!(mgr.push_nested_in_active("sub/inner.zip", temp_l1, inner_payload));
+        mgr.active_tab_mut()
+            .unwrap()
+            .push_nested(temp_l1, inner_payload);
 
         // Push nested layer 2: deep.rar
         let temp_l2 = SecureTempDir::with_prefix("test-nested-l2").expect("create l2 temp dir");
@@ -2863,7 +2395,9 @@ mod tests {
             make_summary(1, false),
             vec![make_entry(0, "leaf.txt", false, 16, 16, None, None)],
         );
-        assert!(mgr.push_nested_in_active("deep.rar", temp_l2, deep_payload));
+        mgr.active_tab_mut()
+            .unwrap()
+            .push_nested(temp_l2, deep_payload);
 
         {
             let active = mgr.active_tab().unwrap();
@@ -2898,7 +2432,9 @@ mod tests {
         assert_eq!(mgr.active_tab().unwrap().display_title, "inner.zip");
         assert_eq!(mgr.active_tab().unwrap().nested_depth(), 1);
 
-        spawn_background_temps_cleanup(popped_l2);
+        popped_l2
+            .into_iter()
+            .for_each(crate::win_native::spawn_background_temp_cleanup);
         assert!(
             wait_until_removed(&temp_l2_path),
             "background cleanup should remove popped l2 temp dir"
@@ -2925,7 +2461,9 @@ mod tests {
         }
         assert!(mgr.pop_nested_in_active().is_none());
 
-        spawn_background_temps_cleanup(popped_l1);
+        popped_l1
+            .into_iter()
+            .for_each(crate::win_native::spawn_background_temp_cleanup);
         assert!(
             wait_until_removed(&temp_l1_path),
             "background cleanup should remove popped l1 temp dir"
@@ -2938,18 +2476,19 @@ mod tests {
         let temp_close_path = temp_close.path().to_path_buf();
         let close_child_path = temp_close_path.join("child.zip");
         fs::write(&close_child_path, b"mock-close-child").expect("write child.zip");
-        assert!(mgr.push_nested_in_active(
-            "sub/inner.zip",
+        mgr.active_tab_mut().unwrap().push_nested(
             temp_close,
             OpenArchivePayload::new(close_child_path, make_summary(0, false), Vec::new()),
-        ));
+        );
 
         let closed_temps = mgr.close_tab(tab1).expect("close tab1");
         assert_eq!(closed_temps.len(), 1);
         assert_eq!(mgr.active_tab_id(), Some(tab2));
-        assert_eq!(mgr.tab_count(), 1);
+        assert_eq!(mgr.tabs().len(), 1);
 
-        spawn_background_temps_cleanup(closed_temps);
+        closed_temps
+            .into_iter()
+            .for_each(crate::win_native::spawn_background_temp_cleanup);
         assert!(
             wait_until_removed(&temp_close_path),
             "background cleanup should remove closed tab's temp dir"
@@ -2957,90 +2496,60 @@ mod tests {
     }
 
     #[test]
-    fn virtualized_slint_models_project_rows_lazily() {
-        #[derive(Debug, PartialEq, Eq)]
-        struct MockSlintRow {
-            row_index: usize,
-            name: String,
-            badge: &'static str,
-            selected: bool,
-        }
+    fn lazy_file_table_tracks_selection_and_active_tab() {
+        use crate::state::LazyFileTableModel;
+        use slint::Model;
+        use std::cell::RefCell;
+        use std::rc::Rc;
 
-        fn map_mock_row(row_index: usize, row: ArchiveRowData) -> MockSlintRow {
-            MockSlintRow {
-                row_index,
-                name: row.name,
-                badge: row.badge,
-                selected: row.selected,
-            }
-        }
-
-        let entries = vec![
-            make_entry(0, "cover.png", false, 2_048, 2_000, None, None),
-            make_entry(1, "notes.txt", false, 512, 256, None, None),
-        ];
-
-        let ctrl = Rc::new(RefCell::new(ArchiveViewController::from_entries(
-            entries.clone(),
-        )));
-        let mapped: MappedArchiveModel<MockSlintRow, fn(usize, ArchiveRowData) -> MockSlintRow> =
-            MappedArchiveModel::new(Rc::clone(&ctrl), map_mock_row);
-
-        assert_eq!(mapped.row_count(), 2);
-        assert_eq!(
-            mapped.row_data(0),
-            Some(MockSlintRow {
-                row_index: 0,
-                name: "cover.png".into(),
-                badge: "IMG",
-                selected: false,
-            })
-        );
-        assert_eq!(mapped.row_data(2), None);
-        assert!(
-            mapped
-                .as_any()
-                .is::<MappedArchiveModel<MockSlintRow, fn(usize, ArchiveRowData) -> MockSlintRow>>(
-                )
-        );
-
-        ctrl.borrow_mut().toggle_select(0);
-        mapped.notify_row_changed(0);
-        assert!(mapped.row_data(0).unwrap().selected);
-
-        // ActiveTabArchiveModel tracks tab switches transparently.
         let tabs = Rc::new(RefCell::new(TabManager::new()));
-        let active_model =
-            ActiveTabArchiveModel::new(Rc::clone(&tabs), |_row_idx, row: ArchiveRowData| row.name);
-        assert_eq!(active_model.row_count(), 0);
+        let model = LazyFileTableModel::new(Rc::clone(&tabs));
+        assert_eq!(model.row_count(), 0);
 
-        let t1 = tabs.borrow_mut().open_tab(OpenArchivePayload::new(
+        let first = tabs.borrow_mut().open_tab(OpenArchivePayload::new(
             PathBuf::from("a.zip"),
             make_summary(2, false),
-            entries,
+            vec![
+                make_entry(0, "cover.png", false, 2_048, 2_000, None, None),
+                make_entry(1, "notes.txt", false, 512, 256, None, None),
+            ],
         ));
-        active_model.notify_reset();
-        assert_eq!(active_model.row_count(), 2);
-        assert_eq!(active_model.row_data(1), Some("notes.txt".to_string()));
+        model.notify_reset();
+        assert_eq!(model.row_count(), 2);
+        let row = model.row_data(0).unwrap();
+        assert_eq!((row.row_index, row.entry_index), (0, 0));
+        assert_eq!(row.name.as_str(), "cover.png");
+        assert_eq!(row.badge.as_str(), "IMG");
+        assert!(!row.selected);
+        assert_eq!(model.row_data(1).unwrap().name.as_str(), "notes.txt");
+        assert!(model.row_data(2).is_none());
+        tabs.borrow_mut()
+            .active_tab_mut()
+            .unwrap()
+            .view
+            .toggle_select(0);
+        model.notify_row_changed(0);
+        assert!(model.row_data(0).unwrap().selected);
 
-        let _t2 = tabs.borrow_mut().open_tab(OpenArchivePayload::new(
+        tabs.borrow_mut().open_tab(OpenArchivePayload::new(
             PathBuf::from("b.zip"),
             make_summary(1, false),
             vec![make_entry(0, "second.7z", false, 100, 90, None, None)],
         ));
-        active_model.notify_reset();
-        assert_eq!(active_model.row_count(), 1);
-        assert_eq!(active_model.row_data(0), Some("second.7z".to_string()));
-
-        tabs.borrow_mut().activate_tab(t1);
-        active_model.notify_reset();
-        assert_eq!(active_model.row_count(), 2);
+        model.notify_reset();
+        assert_eq!(model.row_count(), 1);
+        assert_eq!(model.row_data(0).unwrap().name.as_str(), "second.7z");
+        assert!(!model.row_data(0).unwrap().selected);
+        assert!(tabs.borrow_mut().activate_tab(first));
+        model.notify_reset();
+        assert_eq!(model.row_count(), 2);
+        assert!(model.row_data(0).unwrap().selected);
     }
 
     #[test]
     fn byte_capped_image_cache_reports_evictions_and_handles_max_usize_cap() {
         let mut cache = ByteCappedImageCache::new(64);
-        let mk = |tag: u8, bytes: usize| CachedRgbaFrame {
+        let mk = |tag: u8, bytes: usize| DecodedImage {
             width: 1,
             height: (bytes / 4) as u32,
             original_width: 1,
@@ -3049,30 +2558,30 @@ mod tests {
             rgba8: vec![tag; bytes],
         };
 
-        let (res1, ev1) = cache.insert_with_evictions((1, 0, true), mk(1, 32));
-        assert!(res1.is_ok());
+        let (res1, ev1) = cache.insert((1, 0, true), mk(1, 32));
+        assert!(matches!(res1, Cow::Borrowed(_)));
         assert!(ev1.is_empty());
 
-        let (res2, ev2) = cache.insert_with_evictions((1, 1, true), mk(2, 32));
-        assert!(res2.is_ok());
+        let (res2, ev2) = cache.insert((1, 1, true), mk(2, 32));
+        assert!(matches!(res2, Cow::Borrowed(_)));
         assert!(ev2.is_empty());
-        assert_eq!(cache.current_bytes(), 64);
+        assert_eq!(cache.current_bytes, 64);
 
         // Touch key (1, 0, true) so (1, 1, true) becomes LRU.
         assert!(cache.get((1, 0, true)).is_some());
 
-        let (res3, ev3) = cache.insert_with_evictions((1, 2, true), mk(3, 32));
-        assert!(res3.is_ok());
+        let (res3, ev3) = cache.insert((1, 2, true), mk(3, 32));
+        assert!(matches!(res3, Cow::Borrowed(_)));
         assert_eq!(ev3, vec![(1, 1, true)]);
-        assert_eq!(cache.current_bytes(), 64);
-        assert!(!cache.contains_key((1, 1, true)));
+        assert_eq!(cache.current_bytes, 64);
+        assert!(!cache.entries.contains_key(&(1, 1, true)));
 
         // Overflow-safe check when `max_bytes == usize::MAX`.
         let mut unbounded = ByteCappedImageCache::new(usize::MAX);
-        let (res_max, ev_max) = unbounded.insert_with_evictions((9, 0, false), mk(9, 16));
-        assert!(res_max.is_ok());
+        let (res_max, ev_max) = unbounded.insert((9, 0, false), mk(9, 16));
+        assert!(matches!(res_max, Cow::Borrowed(_)));
         assert!(ev_max.is_empty());
-        assert_eq!(unbounded.current_bytes(), 16);
+        assert_eq!(unbounded.current_bytes, 16);
     }
 
     #[test]
@@ -3238,7 +2747,7 @@ mod tests {
     #[test]
     fn explorer_tree_mixed_dirs_files_compact_folders_and_guides() {
         // Empty controller emits zero tree rows (archive root lives in the pane header).
-        let empty = ArchiveViewController::empty();
+        let empty = ArchiveViewController::from_entries(Vec::new());
         assert_eq!(empty.explorer_row_count(), 0);
 
         // Single-wrapper nested tree with files, compactable chains, and semantic icons.

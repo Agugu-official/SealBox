@@ -131,18 +131,13 @@ pub(crate) fn start_open_archive(
                             // Reload an existing tab in place (e.g. after update or smart probe).
                             let mut tm = st.tabs.borrow_mut();
                             if let Some(tab) = tm.tab_mut(existing_id) {
-                                let prev_archive_path = tab.archive_path.clone();
-                                let prev_display_title = tab.display_title.clone();
-                                let old_temp = tab.root_temp_dir.take();
-
-                                tab.archive_path = payload.archive_path;
-                                // Preserve the user-facing outer title (e.g. `foo.tar.gz`) when
-                                // reloading an already-unwrapped temp `.tar` in place.
-                                if tab.archive_path == prev_archive_path && !prev_display_title.is_empty() {
-                                    tab.display_title = prev_display_title;
-                                } else {
+                                // Keep the outer title when reloading an unwrapped .tar in place.
+                                if tab.archive_path != payload.archive_path
+                                    || tab.display_title.is_empty()
+                                {
                                     tab.display_title = payload.display_title;
                                 }
+                                tab.archive_path = payload.archive_path;
                                 tab.summary = payload.summary;
                                 tab.comment = payload.comment;
                                 tab.bomb_warning = payload.bomb_warning;
@@ -155,38 +150,20 @@ pub(crate) fn start_open_archive(
                                     let _ = tab.view.navigate_to(dir);
                                 }
 
-                                // CRITICAL: Never shred `old_temp` if it still backs either the
-                                // newly loaded `tab.archive_path` (e.g. smart probe on unwrapped
-                                // `.tar`) or any parent layer in `tab.nested_stack`!
-                                let old_temp_still_needed = old_temp.as_ref().is_some_and(|old_t| {
-                                    tab.archive_path.starts_with(old_t.path())
-                                        || tab
-                                            .nested_stack
-                                            .iter()
-                                            .any(|l| l.parent_archive_path.starts_with(old_t.path()))
-                                });
-
-                                let mut temp_to_shred: Option<SecureTempDir> = None;
-                                if old_temp_still_needed {
-                                    tab.root_temp_dir = old_temp;
-                                    if let Some(new_t) = payload.root_temp_dir {
-                                        if let Some(last_layer) = tab.nested_stack.last_mut() {
-                                            last_layer.extra_temp_dirs.push(new_t);
-                                        } else {
-                                            temp_to_shred = Some(new_t);
-                                        }
-                                    }
-                                } else if tab.is_nested() {
-                                    tab.root_temp_dir = old_temp;
-                                    if let Some(new_t) = payload.root_temp_dir {
-                                        if let Some(last_layer) = tab.nested_stack.last_mut() {
-                                            last_layer.extra_temp_dirs.push(new_t);
-                                        }
-                                    }
+                                // Nested reloads keep the root and all parent backing files alive.
+                                let temp_to_shred = if let Some(layer) = tab.nested_stack.last_mut()
+                                {
+                                    layer.extra_temp_dirs.extend(payload.root_temp_dir);
+                                    None
+                                } else if tab
+                                    .root_temp_dir
+                                    .as_ref()
+                                    .is_some_and(|dir| tab.archive_path.starts_with(dir.path()))
+                                {
+                                    payload.root_temp_dir
                                 } else {
-                                    tab.root_temp_dir = payload.root_temp_dir;
-                                    temp_to_shred = old_temp;
-                                }
+                                    std::mem::replace(&mut tab.root_temp_dir, payload.root_temp_dir)
+                                };
 
                                 drop(tm);
                                 st.image_cache.borrow_mut().purge_tab(existing_id);
@@ -417,33 +394,21 @@ pub(crate) fn start_nested_open(
                     .with_bomb_warning(loaded.bomb_warning)
                     .with_password(loaded.used_password);
 
-                    let pushed = {
+                    {
                         let mut st = state.borrow_mut();
-                        let tab_exists = st.tabs.borrow().tab(tab_id).is_some();
-                        if tab_exists {
-                            if let Some(tab) = st.tabs.borrow_mut().tab_mut(tab_id) {
-                                tab.push_nested(
-                                    entry_label.clone(),
-                                    temp_dir,
-                                    child_payload,
-                                );
-                            }
-                            if let Some(stack) = st.sessions.get_mut(&tab_id) {
-                                stack.push_nested(session);
-                            }
-                            st.image_cache.borrow_mut().purge_tab(tab_id);
-                            true
-                        } else {
-                            // Drop `session` FIRST so Windows releases the archive handle BEFORE
-                            // background shredding starts on `temp_dir`!
+                        let mut tabs = st.tabs.borrow_mut();
+                        let Some(tab) = tabs.tab_mut(tab_id) else {
+                            // Release the archive handle before cleaning up on Windows.
                             drop(session);
                             spawn_background_temp_cleanup(temp_dir);
-                            false
+                            return;
+                        };
+                        tab.push_nested(temp_dir, child_payload);
+                        drop(tabs);
+                        if let Some(stack) = st.sessions.get_mut(&tab_id) {
+                            stack.push_nested(session);
                         }
-                    };
-
-                    if !pushed {
-                        return;
+                        st.image_cache.borrow_mut().purge_tab(tab_id);
                     }
 
                     invalidate_preview(&app, &state);

@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sealbox_sdk::{
-    ArchiveEntry, CancelToken, PreviewContent, PreviewLimits, SealBoxError, SortOrder,
-    is_nested_archive_entry, is_supported_image_ext, sanitize_archive_path,
+    ArchiveEntry, CancelToken, DecodedImage, PreviewContent, PreviewLimits, SealBoxError,
+    SortOrder, is_nested_archive_entry, is_supported_image_ext, sanitize_archive_path,
 };
 use slint::ComponentHandle;
 
@@ -14,7 +14,7 @@ use crate::helpers::{
     codepage_from_idx, format_hex_dump, invalidate_gallery, invalidate_preview, sort_col_from_idx,
     sort_col_to_idx,
 };
-use crate::models::{CachedRgbaFrame, format_bytes};
+use crate::models::{format_bytes, to_slint_image};
 use crate::state::{GalleryItemMeta, SharedState, new_gallery_queue, upgrade_ui_state};
 use crate::ui_sync::{sync_selection_badges, sync_tabs_and_active_view};
 use crate::win_native::{DragOutItem, shell_open_path, spawn_background_temp_cleanup};
@@ -29,6 +29,15 @@ const GALLERY_THUMB_MAX_DIM: u32 = 256;
 // ============================================================================
 // Quick Look Preview & Gallery Thumbnail Async Loader
 // ============================================================================
+
+fn preview_image(frame: &DecodedImage) -> Option<(slint::Image, String)> {
+    let image = to_slint_image(frame)?;
+    let dimensions = format!(
+        "{} × {} · {}",
+        frame.original_width, frame.original_height, frame.format_name
+    );
+    Some((image, dimensions))
+}
 
 fn preview_error_message(err: &SealBoxError, image: bool) -> String {
     if image
@@ -104,17 +113,7 @@ fn open_preview_for_entry(
             st.image_cache
                 .borrow_mut()
                 .get((tab_id, entry.index, false))
-                .and_then(|frame| {
-                    frame.to_slint_image().map(|img| {
-                        (
-                            img,
-                            format!(
-                                "{} × {} · {}",
-                                frame.original_width, frame.original_height, frame.format_name
-                            ),
-                        )
-                    })
-                })
+                .and_then(preview_image)
         } else {
             None
         };
@@ -176,24 +175,14 @@ fn open_preview_for_entry(
                     app.set_preview_title(title.into());
                     match preview_res.content {
                         PreviewContent::Image(decoded) => {
-                            let frame = CachedRgbaFrame::from_decoded(decoded);
-                            let dims = format!(
-                                "{} × {} · {}",
-                                frame.original_width, frame.original_height, frame.format_name
-                            );
-                            let slint_img = {
+                            let preview = {
                                 let st = state.borrow();
                                 let mut cache = st.image_cache.borrow_mut();
-                                let (ins_res, _evicted) = cache.insert_with_evictions(
-                                    (tab_id, preview_res.entry_index, false),
-                                    frame,
-                                );
-                                match ins_res {
-                                    Ok(cached) => cached.to_slint_image(),
-                                    Err(uncached) => uncached.to_slint_image(),
-                                }
+                                let (frame, _) =
+                                    cache.insert((tab_id, preview_res.entry_index, false), decoded);
+                                preview_image(&frame)
                             };
-                            if let Some(img) = slint_img {
+                            if let Some((img, dims)) = preview {
                                 app.set_preview_image(img);
                                 app.set_preview_image_dims(dims.into());
                                 app.set_preview_mode("image".into());
@@ -337,7 +326,6 @@ pub(crate) fn load_gallery_for_active_tab(app: &MainWindow, state: &SharedState)
             }
         },
         move |entry_index, image| {
-            let decoded_frame = image.map(CachedRgbaFrame::from_decoded);
             let weak_ui = weak.clone();
             let _ = slint::invoke_from_event_loop(move || {
                 let (Some(_app), Some(state)) = (weak_ui.upgrade(), upgrade_ui_state()) else {
@@ -353,26 +341,20 @@ pub(crate) fn load_gallery_for_active_tab(app: &MainWindow, state: &SharedState)
                     {
                         return;
                     }
-                    let mut evicted_entries = Vec::new();
-                    if let Some(frame) = decoded_frame {
-                        let mut cache = st.image_cache.borrow_mut();
-                        let (_, evicted) =
-                            cache.insert_with_evictions((tab_id, entry_index, true), frame);
-                        for (ev_tid, ev_idx, ev_is_thumb) in evicted {
-                            if ev_tid == tab_id && ev_is_thumb && ev_idx != entry_index {
-                                evicted_entries.push(ev_idx);
-                            }
-                        }
-                    } else {
-                        // A fresh repaint must not submit the same corrupt file forever.
+                    let Some(frame) = image else {
+                        // Avoid repeatedly requesting a corrupt thumbnail on repaint.
                         st.gallery_model.mark_thumbnail_unavailable(entry_index);
                         return;
-                    }
-                    (Rc::clone(&st.gallery_model), evicted_entries)
+                    };
+                    let mut cache = st.image_cache.borrow_mut();
+                    let (_, evicted) = cache.insert((tab_id, entry_index, true), frame);
+                    (Rc::clone(&st.gallery_model), evicted)
                 };
                 gallery_model.notify_entry_updated(entry_index);
-                for ev_idx in evicted_entries {
-                    gallery_model.notify_entry_updated(ev_idx);
+                for (ev_tab, ev_idx, is_thumb) in evicted_entries {
+                    if ev_tab == tab_id && is_thumb && ev_idx != entry_index {
+                        gallery_model.notify_entry_updated(ev_idx);
+                    }
                 }
             });
         },
