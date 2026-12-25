@@ -15,20 +15,16 @@ function Get-ArtifactDigest([string]$Path) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
 }
 
-$dllHash = Get-ArtifactDigest $NativeDll
-if ($Flavor -eq "foss") {
-    $full = Join-Path $PSScriptRoot "..\build\native\win-x64\7z.dll"
-    if ((Test-Path -LiteralPath $full -PathType Leaf) -and ($dllHash -eq (Get-ArtifactDigest $full))) {
-        throw "The FOSS DLL matches the full DLL. Rebuild with scripts/build-7z.ps1 -Foss."
-    }
-}
-
+$native = Split-Path -Parent $NativeDll
 $stamp = Join-Path $BinDir ".sealbox-build.sha256"
 $record = @(
     $Flavor
+    (Get-ArtifactDigest (Join-Path $PSScriptRoot "core-release.json"))
     (Get-ArtifactDigest (Join-Path $BinDir "sealbox-desktop.exe"))
-    (Get-ArtifactDigest (Join-Path $BinDir "sealbox.exe"))
-    $dllHash
+    (Get-ArtifactDigest (Join-Path $native "sealbox.exe"))
+    (Get-ArtifactDigest $NativeDll)
+    (Get-ArtifactDigest (Join-Path $native "7z.sfx"))
+    (Get-ArtifactDigest (Join-Path $native "7zCon.sfx"))
 ) -join " "
 if ($SkipBuild) {
     if (-not (Test-Path -LiteralPath $stamp -PathType Leaf) -or

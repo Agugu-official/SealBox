@@ -2,7 +2,7 @@
 
 # SealBox Android Client (Stage 5)
 
-Android 端采用 **Kotlin 2.1 + Jetpack Compose Material 3** 薄壳 UI + **Rust UniFFI (`crates/sealbox-ffi`, `uniffi 0.33.0`)** + **NDK 编译 `lib7z.so`**。全部重状态（`VirtualTree` 虚拟目录树、并发试密池、密码本 SQLite + Argon2id + AES-256-GCM、图像/文本/Hex 内存预览解码）留驻 Rust，UI 仅按可视窗口分页读取，瞄准 `arm64-v8a` 独立 APK **6–10 MB** 体积预算。
+Android 端采用 **Kotlin 2.1 + Jetpack Compose Material 3** 薄壳 UI + **Rust UniFFI ([sealbox-ffi](https://github.com/Agugu-official/sealbox-core/tree/v0.1.0/crates/sealbox-ffi), `uniffi 0.33.0`)** + **NDK 编译 `lib7z.so`**。全部重状态（`VirtualTree` 虚拟目录树、并发试密池、密码本 SQLite + Argon2id + AES-256-GCM、图像/文本/Hex 内存预览解码）留驻 Rust，UI 仅按可视窗口分页读取，瞄准 `arm64-v8a` 独立 APK **6–10 MB** 体积预算。
 
 ## 工程结构
 
@@ -23,7 +23,7 @@ android/
         │   ├── java/                # uniffi-bindgen 自动生成的 uniffi/sealbox_ffi/sealbox_ffi.kt 落盘目录
         │   ├── kotlin/dev/sealbox/android/
         │   │   ├── config/FlavorConfig.kt                 # full/foss (SEALBOX_ENABLE_UNRAR) 格式能力矩阵
-        │   │   ├── ffi/SealBoxFfiGateway.kt               # 与 crates/sealbox-ffi 1:1 对齐的类型安全适配层
+        │   │   ├── ffi/SealBoxFfiGateway.kt               # 与内核仓 sealbox-ffi 1:1 对齐的类型安全适配层
         │   │   ├── saf/SafFdBridge.kt                     # SAF ParcelFileDescriptor 零拷贝透传 + 文件名消毒
         │   │   ├── security/BiometricVaultKeystore.kt     # Android Keystore AES-256-GCM + BiometricPrompt + finally 擦零
         │   │   ├── sync/VaultSyncCoordinator.kt           # SAF 目录树 (Syncthing) + 零依赖 HttpURLConnection WebDAV 同步
@@ -45,7 +45,7 @@ android/
 ## 核心安全与架构约束
 
 1. **SAF 零拷贝 `fd` 生命周期零泄漏**（`SafFdBridge.kt`）：
-   - C++ `FileInStream::from_dup_fd`（`engine/sealbox-engine-7z/src/streams.cpp`）立即以 `fcntl(raw_fd, F_DUPFD_CLOEXEC, 0)` 复制句柄并仅拥有复制出的 fd。
+   - C++ `FileInStream::from_dup_fd`（[内核 streams.cpp](https://github.com/Agugu-official/sealbox-core/blob/v0.1.0/engine/sealbox-engine-7z/src/streams.cpp)）立即以 `fcntl(raw_fd, F_DUPFD_CLOEXEC, 0)` 复制句柄并仅拥有复制出的 fd。
    - Kotlin 侧严格传递 `pfd.fd`（绝不调用 `detachFd()`）并包在 `pfd.use { ... }` 内，确保返回、异常或取消均确定性关闭 `ParcelFileDescriptor`，零泄漏、零二次关闭。
 2. **Biometric + Android Keystore 内存零残留**（`BiometricVaultKeystore.kt`）：
    - 使用 `AndroidKeyStore` 的 `AES/GCM/NoPadding`（256-bit、`setUserAuthenticationRequired(true)`、API 30+ `AUTH_BIOMETRIC_STRONG` 单次授权）包裹 32 字节 `.sbvault` 主密钥。
@@ -66,6 +66,8 @@ android/
 - Rust 目标：`rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android`
 - 工具：`cargo install cargo-ndk` 及匹配 `uniffi = 0.33.0` 的 `uniffi-bindgen`
 - Gradle 8.10+（或使用 Android Studio 打开 `android/` 目录）
+
+在产品仓根运行脚本。先将 [sealbox-core](https://github.com/Agugu-official/sealbox-core) 克隆到产品仓同级，选择与 `scripts/core-release.json` 一致的提交。路径优先级为 `-CoreRepoDir` 参数、`SEALBOX_CORE_DIR` 环境变量、产品仓同级的 `sealbox-core`。脚本在内核仓的 `vendor/7zip` 与 Rust 工作区构建，绑定配置、JNI 输出和 Kotlin 源码均保留在本产品仓。切换版本后重新生成绑定。
 
 ### 1. 编译原生 `.so` 并生成 UniFFI Kotlin 绑定
 

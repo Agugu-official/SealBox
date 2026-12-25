@@ -2,7 +2,8 @@ param(
     [switch]$Foss,
     [switch]$SkipBuild,
     [switch]$StrictBudget,
-    [string]$OutDir = "dist"
+    [string]$OutDir = "dist",
+    [string]$LocalCoreDir
 )
 
 $ErrorActionPreference = "Stop"
@@ -31,30 +32,21 @@ $baseTargetDir = if ($env:CARGO_TARGET_DIR) {
 }
 $cargoTargetDir = if ($Foss) { Join-Path $baseTargetDir "foss" } else { $baseTargetDir }
 $desktopExePath = Join-Path $cargoTargetDir "release\sealbox-desktop.exe"
-$cliExePath = Join-Path $cargoTargetDir "release\sealbox.exe"
 $shellSrcDir = Join-Path $repoRoot "platform\windows-shell"
 $shellBuildDir = Join-Path $repoRoot "build\windows-shell"
 
-if ($Foss) {
-    $sevenZipDllPath = Join-Path $repoRoot "build\native\win-x64-foss\7z.dll"
-    $sevenZipBuildHint = "powershell -ExecutionPolicy Bypass -File scripts/build-7z.ps1 -Foss"
-} else {
-    $sevenZipDllPath = Join-Path $repoRoot "build\native\win-x64\7z.dll"
-    $sevenZipBuildHint = "powershell -ExecutionPolicy Bypass -File scripts/build-7z.ps1"
-}
-
 Write-Host "=== SealBox Windows x64 Portable Packager ($flavor) ==="
 
-# 1. Verify native 7z.dll early before spending time on Release builds
-if (-not (Test-Path -LiteralPath $sevenZipDllPath)) {
-    throw "Missing native 7z.dll at '$sevenZipDllPath'. Build it first with: $sevenZipBuildHint"
-}
+# Verify the version and both Windows library flavors before building.
+$nativeDir = & (Join-Path $PSScriptRoot "get-core-native.ps1") -Foss:$Foss -LocalCoreDir $LocalCoreDir
+$cliExePath = Join-Path $nativeDir "sealbox.exe"
+$sevenZipDllPath = Join-Path $nativeDir "7z.dll"
 
 # 1b. Verify mandatory license/compliance documents (mirrors release.yml Linux/macOS tarballs)
 $complianceDocs = @(
     @{ Name = "LICENSE";                Path = (Join-Path $repoRoot "LICENSE") },
-    @{ Name = "LICENSE-APACHE";         Path = (Join-Path $repoRoot "LICENSE-APACHE") },
-    @{ Name = "LICENSE-MIT";            Path = (Join-Path $repoRoot "LICENSE-MIT") },
+    @{ Name = "LICENSE-APACHE";         Path = (Join-Path $nativeDir "LICENSE-APACHE") },
+    @{ Name = "LICENSE-MIT";            Path = (Join-Path $nativeDir "LICENSE-MIT") },
     @{ Name = "THIRD_PARTY_NOTICES.md"; Path = (Join-Path $repoRoot "THIRD_PARTY_NOTICES.md") }
 )
 foreach ($doc in $complianceDocs) {
@@ -68,27 +60,10 @@ if (-not $SkipBuild) {
     $prevUnrar = $env:SEALBOX_ENABLE_UNRAR
     Push-Location $repoRoot
     try {
-        if ($Foss) {
-            $env:SEALBOX_ENABLE_UNRAR = "OFF"
-            $cargoArgs = @(
-                "build", "--release",
-                "--target-dir", $cargoTargetDir,
-                "-p", "sealbox-desktop",
-                "-p", "sealbox-cli",
-                "--features", "sealbox-desktop/foss,sealbox-cli/foss"
-            )
-            Write-Host "Building Rust release binaries (FOSS, SEALBOX_ENABLE_UNRAR=OFF, target-dir=$cargoTargetDir)..."
-        } else {
-            $env:SEALBOX_ENABLE_UNRAR = "ON"
-            $cargoArgs = @(
-                "build", "--release",
-                "--target-dir", $cargoTargetDir,
-                "-p", "sealbox-desktop",
-                "-p", "sealbox-cli"
-            )
-            Write-Host "Building Rust release binaries (Full, SEALBOX_ENABLE_UNRAR=ON, target-dir=$cargoTargetDir)..."
-        }
-
+        $env:SEALBOX_ENABLE_UNRAR = if ($Foss) { "OFF" } else { "ON" }
+        $cargoArgs = @("build", "--locked", "--release", "--target-dir", $cargoTargetDir, "-p", "sealbox-desktop")
+        if ($Foss) { $cargoArgs += @("--features", "foss") }
+        Write-Host "Building Rust release binary ($flavor, target-dir=$cargoTargetDir)..."
         & cargo @cargoArgs
         if ($LASTEXITCODE -ne 0) {
             throw "cargo build failed with exit code $LASTEXITCODE"
@@ -154,12 +129,26 @@ foreach ($bin in $requiredBinaries) {
     }
 }
 
-# 4. Prepare clean staging directory
-New-Item -ItemType Directory -Force -Path $resolvedOutDir | Out-Null
+# 4. A previous portable run may have left a private data/ folder here.
+# Preserve it and only write the named build outputs. Never zip the directory wholesale.
+$payload = @($requiredBinaries + $complianceDocs | ForEach-Object { $_.Name })
+$payload += @("portable.flag", "Register-ContextMenu.cmd", "Unregister-ContextMenu.cmd", "README-Portable.txt")
 if (Test-Path -LiteralPath $stageDir) {
-    Remove-Item -LiteralPath $stageDir -Recurse -Force
+    $existing = Get-Item -LiteralPath $stageDir -Force
+    if (!$existing.PSIsContainer -or ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "Expected a normal staging directory at '$stageDir'."
+    }
 }
 New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
+$destinations = @($payload | ForEach-Object { Join-Path $stageDir $_ }) + @($zipPath)
+foreach ($path in $destinations) {
+    if (Test-Path -LiteralPath $path) {
+        $item = Get-Item -LiteralPath $path -Force
+        if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Expected a normal output file at '$path'."
+        }
+    }
+}
 
 foreach ($bin in $requiredBinaries) {
     Copy-Item -LiteralPath $bin.Path -Destination (Join-Path $stageDir $bin.Name) -Force
@@ -258,75 +247,90 @@ $readmeLines = @(
 $readmePath = Join-Path $stageDir "README-Portable.txt"
 [System.IO.File]::WriteAllText($readmePath, ($readmeLines -join "`r`n") + "`r`n", $utf8NoBom)
 
-# 5. Compress staging directory into portable ZIP
-if (Test-Path -LiteralPath $zipPath) {
-    Remove-Item -LiteralPath $zipPath -Force
-}
-
+# 5. Publish a complete archive only after the requested budget checks pass.
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-[System.IO.Compression.ZipFile]::CreateFromDirectory(
-    $stageDir,
-    $zipPath,
-    [System.IO.Compression.CompressionLevel]::Optimal,
-    $true
-)
-
-# 6. Print exact size breakdown table and verify budgets
-$stagedFiles = Get-ChildItem -LiteralPath $stageDir -File | Sort-Object Name
-$totalUncompressedBytes = 0L
-
-Write-Host ""
-Write-Host "Size Breakdown ($packageName):"
-Write-Host ("{0,-28} {1,12} {2,10}" -f "File", "KB", "MiB")
-Write-Host ("{0,-28} {1,12} {2,10}" -f ("-" * 28), ("-" * 12), ("-" * 10))
-
-foreach ($file in $stagedFiles) {
-    $totalUncompressedBytes += $file.Length
-    $kb = $file.Length / 1KB
-    $mib = $file.Length / 1MB
-    Write-Host ("{0,-28} {1,12:N2} {2,10:N3}" -f $file.Name, $kb, $mib)
+# PowerShell 7 supports the densest standard Deflate level. Windows PowerShell
+# 5.1 runs on .NET Framework and exposes Optimal as its highest level.
+$compression = if ([Enum]::GetNames([IO.Compression.CompressionLevel]) -contains "SmallestSize") {
+    [IO.Compression.CompressionLevel]::SmallestSize
+} else {
+    [IO.Compression.CompressionLevel]::Optimal
 }
+$stagedFiles = @($payload | Sort-Object | ForEach-Object { Get-Item -LiteralPath (Join-Path $stageDir $_) })
+$pendingZip = "$zipPath.$([guid]::NewGuid().ToString('N')).tmp"
+try {
+    $archive = [IO.Compression.ZipFile]::Open($pendingZip, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($file in $stagedFiles) {
+            $entry = "$packageName/$($file.Name)"
+            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $archive, $file.FullName, $entry, $compression)
+        }
+    } finally {
+        $archive.Dispose()
+    }
 
-$zipItem = Get-Item -LiteralPath $zipPath
-$totalKb = $totalUncompressedBytes / 1KB
-$totalMib = $totalUncompressedBytes / 1MB
-$zipKb = $zipItem.Length / 1KB
-$zipMib = $zipItem.Length / 1MB
+    # 6. Report both DLL sizes and the ZIP size in bytes before rounding.
+    $totalUncompressedBytes = 0L
 
-Write-Host ("{0,-28} {1,12} {2,10}" -f ("-" * 28), ("-" * 12), ("-" * 10))
-Write-Host ("{0,-28} {1,12:N2} {2,10:N3}" -f "TOTAL (uncompressed)", $totalKb, $totalMib)
-Write-Host ("{0,-28} {1,12:N2} {2,10:N3}" -f $zipItem.Name, $zipKb, $zipMib)
-Write-Host ""
+    Write-Host ""
+    Write-Host "Size Breakdown ($packageName):"
+    Write-Host ("{0,-28} {1,12} {2,10}" -f "File", "KB", "MiB")
+    Write-Host ("{0,-28} {1,12} {2,10}" -f ("-" * 28), ("-" * 12), ("-" * 10))
 
-# Budget checks
-$shellLimitBytes = 100 * 1024
-$zipBudgetBytes = 12 * 1024 * 1024
+    foreach ($file in $stagedFiles) {
+        $totalUncompressedBytes += $file.Length
+        $kb = $file.Length / 1KB
+        $mib = $file.Length / 1MB
+        Write-Host ("{0,-28} {1,12:N2} {2,10:N3}" -f $file.Name, $kb, $mib)
+    }
 
-$budgetOk = $true
-foreach ($dllName in @("sealbox_shell.dll", "sealbox_thumb.dll")) {
-    $stagedDllInfo = Get-Item -LiteralPath (Join-Path $stageDir $dllName)
-    if ($stagedDllInfo.Length -lt $shellLimitBytes) {
-        Write-Host ("[PASS] {0} size: {1:N2} KB (< 100.00 KB budget)" -f $dllName, ($stagedDllInfo.Length / 1KB)) -ForegroundColor Green
+    $zipItem = Get-Item -LiteralPath $pendingZip
+    $totalKb = $totalUncompressedBytes / 1KB
+    $totalMib = $totalUncompressedBytes / 1MB
+    $zipKb = $zipItem.Length / 1KB
+    $zipMib = $zipItem.Length / 1MB
+
+    Write-Host ("{0,-28} {1,12} {2,10}" -f ("-" * 28), ("-" * 12), ("-" * 10))
+    Write-Host ("{0,-28} {1,12:N2} {2,10:N3}" -f "TOTAL (uncompressed)", $totalKb, $totalMib)
+    Write-Host ("{0,-28} {1,12:N2} {2,10:N3}" -f "$packageName.zip", $zipKb, $zipMib)
+    Write-Host ""
+
+    # Budget checks
+    $shellLimitBytes = 100 * 1024
+    $zipBudgetBytes = 12 * 1024 * 1024
+
+    $budgetOk = $true
+    foreach ($dllName in @("sealbox_shell.dll", "sealbox_thumb.dll")) {
+        $stagedDllInfo = Get-Item -LiteralPath (Join-Path $stageDir $dllName)
+        if ($stagedDllInfo.Length -lt $shellLimitBytes) {
+            Write-Host ("[PASS] {0} size: {1:N2} KB (< 100.00 KB budget)" -f $dllName, ($stagedDllInfo.Length / 1KB)) -ForegroundColor Green
+        } else {
+            Write-Warning ("[OVER BUDGET] {0} size: {1:N2} KB (>= 100.00 KB budget)" -f $dllName, ($stagedDllInfo.Length / 1KB))
+            $budgetOk = $false
+        }
+    }
+
+    if ($zipItem.Length -le $zipBudgetBytes) {
+        Write-Host ("[PASS] Portable ZIP size: {0:N2} MiB (<= 12.00 MiB budget)" -f $zipMib) -ForegroundColor Green
     } else {
-        Write-Warning ("[OVER BUDGET] {0} size: {1:N2} KB (>= 100.00 KB budget)" -f $dllName, ($stagedDllInfo.Length / 1KB))
+        Write-Warning ("[OVER BUDGET] Portable ZIP size: {0:N2} MiB (> 12.00 MiB budget)" -f $zipMib)
         $budgetOk = $false
     }
-}
 
-if ($zipItem.Length -le $zipBudgetBytes) {
-    Write-Host ("[PASS] Portable ZIP size: {0:N2} MiB (<= 12.00 MiB budget)" -f $zipMib) -ForegroundColor Green
-} else {
-    Write-Warning ("[OVER BUDGET] Portable ZIP size: {0:N2} MiB (> 12.00 MiB budget)" -f $zipMib)
-    $budgetOk = $false
+    Write-Host ""
+    if (-not $budgetOk) {
+        if ($StrictBudget) {
+            throw "StrictBudget enabled: one or more size budgets were exceeded. Inspect the breakdown above."
+        }
+        Write-Warning "One or more size budgets were exceeded. Inspect the breakdown above."
+    }
+    Move-Item -LiteralPath $pendingZip -Destination $zipPath -Force
+} finally {
+    if (Test-Path -LiteralPath $pendingZip -PathType Leaf) {
+        Remove-Item -LiteralPath $pendingZip -Force
+    }
 }
-
-Write-Host ""
 Write-Host "Staged folder: $stageDir"
 Write-Host "Portable ZIP:  $zipPath"
-
-if (-not $budgetOk) {
-    if ($StrictBudget) {
-        throw "StrictBudget enabled: one or more size budgets were exceeded. Inspect the breakdown above."
-    }
-    Write-Warning "One or more size budgets were exceeded. Inspect the breakdown above."
-}

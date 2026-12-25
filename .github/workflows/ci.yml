@@ -1,483 +1,91 @@
-name: CI
+name: Desktop CI
 
 on:
   push:
     branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
-      - 'LICENSE'
-      - 'LICENSE-APACHE'
-      - 'LICENSE-MIT'
-      - 'THIRD_PARTY_NOTICES.md'
-      - '.agents/**'
-      - '.editorconfig'
-      - '.gitignore'
-      - 'android/**'
-      - '.github/workflows/release.yml'
-      - 'platform/linux/**'
-      - 'platform/macos/**'
-      - 'crates/sealbox-core/tests/macos_quarantine_e2e.rs'
   pull_request:
     branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - '**/*.md'
-      - 'LICENSE'
-      - 'LICENSE-APACHE'
-      - 'LICENSE-MIT'
-      - 'THIRD_PARTY_NOTICES.md'
-      - '.agents/**'
-      - '.editorconfig'
-      - '.gitignore'
-      - 'android/**'
-      - '.github/workflows/release.yml'
-      - 'platform/linux/**'
-      - 'platform/macos/**'
-      - 'crates/sealbox-core/tests/macos_quarantine_e2e.rs'
   workflow_dispatch:
     inputs:
       include_macos:
-        description: 'Run the optional macOS build and tests'
+        description: Run the optional macOS desktop checks
         type: boolean
         default: false
 
 permissions:
   contents: read
 
-# Cancel superseded PR runs immediately (PR diff covers base...head), while giving
-# each push to main its own group so rapid disjoint commits never skip untested paths.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  group: desktop-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_INCREMENTAL: "0"
-  CARGO_PROFILE_DEV_DEBUG: line-tables-only
-  CMAKE_BUILD_PARALLEL_LEVEL: "4"
-
 jobs:
-  changes:
-    name: Detect Changed Scope & Script Checks
+  scripts:
     runs-on: ubuntu-latest
-    outputs:
-      cpp_engine: ${{ steps.filter.outputs.cpp_engine }}
-      win_shell: ${{ steps.filter.outputs.win_shell }}
-      scripts: ${{ steps.filter.outputs.scripts }}
-      rust_core_win: ${{ steps.filter.outputs.rust_core_win }}
-      rust_core_linux: ${{ steps.filter.outputs.rust_core_linux }}
-      desktop_win: ${{ steps.filter.outputs.desktop_win }}
-      desktop_unix: ${{ steps.filter.outputs.desktop_unix }}
     steps:
       - uses: actions/checkout@v6
-        with:
-          fetch-depth: 0
-
-      - name: Classify changed paths (fail-open)
-        id: filter
-        shell: bash
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          PUSH_BEFORE: ${{ github.event.before }}
-          PUSH_AFTER: ${{ github.sha }}
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Validate Cargo.lock, SDK boundary and Git helpers
         run: |
-          set -euo pipefail
-
-          ZERO_SHA="0000000000000000000000000000000000000000"
-          FORCE_ALL="false"
-          CHANGED_FILES=""
-
-          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            FORCE_ALL="true"
-            echo "workflow_dispatch triggered -> running full CI matrix."
-          elif [[ "$EVENT_NAME" == "pull_request" ]]; then
-            if [[ -n "$PR_BASE" && -n "$PR_HEAD" ]] && git cat-file -e "${PR_BASE}^{commit}" 2>/dev/null; then
-              CHANGED_FILES="$(git -c core.quotepath=false diff --name-only --no-renames "${PR_BASE}...${PR_HEAD}")"
-            else
-              FORCE_ALL="true"
-              echo "PR base commit unavailable -> fail-open to full CI matrix."
-            fi
-          elif [[ "$EVENT_NAME" == "push" ]]; then
-            if [[ -n "$PUSH_BEFORE" && "$PUSH_BEFORE" != "$ZERO_SHA" ]] && git cat-file -e "${PUSH_BEFORE}^{commit}" 2>/dev/null; then
-              CHANGED_FILES="$(git -c core.quotepath=false diff --name-only --no-renames "$PUSH_BEFORE" "$PUSH_AFTER")"
-            else
-              FORCE_ALL="true"
-              echo "Initial push or rewritten/orphaned before SHA -> fail-open to full CI matrix."
-            fi
-          else
-            FORCE_ALL="true"
-            echo "Unhandled event '$EVENT_NAME' -> fail-open to full CI matrix."
-          fi
-
-          cpp_engine="false"
-          win_shell="false"
-          scripts="false"
-          rust_core_win="false"
-          rust_core_linux="false"
-          desktop_win="false"
-          desktop_unix="false"
-
-          if [[ "$FORCE_ALL" == "true" ]]; then
-            cpp_engine="true"
-            win_shell="true"
-            scripts="true"
-            rust_core_win="true"
-            rust_core_linux="true"
-            desktop_win="true"
-            desktop_unix="true"
-          else
-            echo "Changed files:"
-            printf '%s\n' "$CHANGED_FILES"
-            while IFS= read -r file; do
-              [[ -z "$file" ]] && continue
-              case "$file" in
-                .github/workflows/ci.yml)
-                  cpp_engine="true"
-                  win_shell="true"
-                  scripts="true"
-                  rust_core_win="true"
-                  rust_core_linux="true"
-                  desktop_win="true"
-                  desktop_unix="true"
-                  ;;
-                Cargo.toml|Cargo.lock|crates/sealbox-7z-sys/*)
-                  rust_core_win="true"
-                  rust_core_linux="true"
-                  desktop_win="true"
-                  desktop_unix="true"
-                  ;;
-                engine/sealbox-engine-7z/*)
-                  cpp_engine="true"
-                  rust_core_win="true"
-                  rust_core_linux="true"
-                  desktop_win="true"
-                  desktop_unix="true"
-                  ;;
-                crates/sealbox-core/tests/sevenzip_e2e.rs|crates/sealbox-core/tests/sevenzip_e2e/*)
-                  rust_core_win="true"
-                  ;;
-                crates/sealbox-core/tests/*)
-                  rust_core_win="true"
-                  rust_core_linux="true"
-                  ;;
-                crates/sealbox-core/*|crates/sealbox-sdk/*)
-                  rust_core_win="true"
-                  rust_core_linux="true"
-                  desktop_win="true"
-                  desktop_unix="true"
-                  ;;
-                crates/sealbox-cli/*|crates/sealbox-ffi/*)
-                  rust_core_win="true"
-                  rust_core_linux="true"
-                  ;;
-                crates/sealbox-desktop/sealbox-desktop.rc|crates/sealbox-desktop/sealbox-desktop.exe.manifest|crates/sealbox-desktop/assets/sealbox.ico)
-                  desktop_win="true"
-                  ;;
-                crates/sealbox-desktop/*)
-                  desktop_win="true"
-                  desktop_unix="true"
-                  ;;
-                platform/windows-shell/*)
-                  win_shell="true"
-                  ;;
-                scripts/build-7z.ps1)
-                  rust_core_win="true"
-                  ;;
-                scripts/stage-app.ps1|scripts/package-win-portable.ps1|scripts/verify-win-artifacts.ps1)
-                  desktop_win="true"
-                  ;;
-                scripts/build-7z.sh|scripts/safe-git.mjs|scripts/safe-git.test.mjs)
-                  scripts="true"
-                  ;;
-              esac
-            done <<< "$CHANGED_FILES"
-          fi
-
-          {
-            echo "cpp_engine=$cpp_engine"
-            echo "win_shell=$win_shell"
-            echo "scripts=$scripts"
-            echo "rust_core_win=$rust_core_win"
-            echo "rust_core_linux=$rust_core_linux"
-            echo "desktop_win=$desktop_win"
-            echo "desktop_unix=$desktop_unix"
-          } >> "$GITHUB_OUTPUT"
-
-          {
-            echo "### CI Scope Selection"
-            echo "| Target | Run? |"
-            echo "| --- | --- |"
-            echo "| \`cpp_engine\` | \`$cpp_engine\` |"
-            echo "| \`win_shell\` | \`$win_shell\` |"
-            echo "| \`scripts\` | \`$scripts\` |"
-            echo "| \`rust_core_win\` | \`$rust_core_win\` |"
-            echo "| \`rust_core_linux\` | \`$rust_core_linux\` |"
-            echo "| \`desktop_win\` | \`$desktop_win\` |"
-            echo "| \`desktop_unix\` | \`$desktop_unix\` |"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Validate Unix build script & safe-git tests
-        if: steps.filter.outputs.scripts == 'true'
-        run: |
-          bash -n scripts/build-7z.sh
+          node scripts/check-core-lock.mjs
           node --test scripts/safe-git.test.mjs
-
-  windows-shell-check:
-    name: Windows Shell Extension (windows-latest)
-    needs: changes
-    if: needs.changes.outputs.win_shell == 'true'
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Configure Windows shell CMake
-        run: cmake -S platform/windows-shell -B build/windows-shell
-
-      - name: Build Windows shell extension (Release)
-        run: cmake --build build/windows-shell --config Release --parallel
-
-      - name: Run Windows shell CTest
-        run: ctest --test-dir build/windows-shell -C Release --output-on-failure
-
-      - name: Verify shell & thumbnail DLL size budgets (< 100 KB each)
+      - name: Check Windows and Android build script syntax
         shell: pwsh
         run: |
-          foreach ($name in @("sealbox_shell.dll", "sealbox_thumb.dll")) {
-            $dll = "build/windows-shell/Release/$name"
-            if (-not (Test-Path -LiteralPath $dll)) {
-              Write-Error "Missing expected artifact: $dll"
-              exit 1
-            }
-            $size = (Get-Item -LiteralPath $dll).Length
-            Write-Host "$name size: $size bytes (budget: < 102400 bytes)"
-            if ($size -ge 102400) {
-              Write-Error "$name exceeds 100 KB budget ($size >= 102400 bytes)"
-              exit 1
-            }
+          Get-ChildItem -Path scripts/*.ps1,android/scripts/*.ps1 | ForEach-Object {
+              $null = [scriptblock]::Create((Get-Content -Raw -LiteralPath $_.FullName))
           }
 
-  cpp-engine-windows:
-    name: C++ Engine (windows-latest)
-    needs: changes
-    if: needs.changes.outputs.cpp_engine == 'true'
-    runs-on: windows-latest
+  desktop:
+    name: Desktop (${{ matrix.os }})
+    needs: scripts
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.include_macos && '["windows-latest","ubuntu-latest","macos-15"]' || '["windows-latest","ubuntu-latest"]') }}
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
-
-      - name: Configure & build C++ static library (full)
-        run: |
-          cmake -S engine/sealbox-engine-7z -B build/engine
-          cmake --build build/engine --config Release --parallel
-
-      - name: Configure & build C++ static library (FOSS / UnRAR disabled)
-        run: |
-          cmake -S engine/sealbox-engine-7z -B build/engine-foss -DSEALBOX_ENABLE_UNRAR=OFF
-          cmake --build build/engine-foss --config Release --parallel
-
-  cpp-engine-linux:
-    name: C++ Engine (ubuntu-latest)
-    needs: changes
-    if: needs.changes.outputs.cpp_engine == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Configure & build C++ static library (full)
-        run: |
-          cmake -S engine/sealbox-engine-7z -B build/engine
-          cmake --build build/engine --config Release --parallel
-
-      - name: Configure & build C++ static library (FOSS / UnRAR disabled)
-        run: |
-          cmake -S engine/sealbox-engine-7z -B build/engine-foss -DSEALBOX_ENABLE_UNRAR=OFF
-          cmake --build build/engine-foss --config Release --parallel
-
-  rust-core-windows:
-    name: Rust Core, SDK, CLI & FFI (windows-latest)
-    needs: changes
-    if: needs.changes.outputs.rust_core_win == 'true'
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: core-win
-
-      - name: Clippy lint check
-        run: cargo clippy -p sealbox-core -p sealbox-sdk -p sealbox-cli -p sealbox-ffi --all-targets -- -D warnings
-
-      - name: Build both 7-Zip libraries and SFX modules
-        shell: pwsh
-        run: |
-          & ./scripts/build-7z.ps1 -BuildSfx
-          & ./scripts/build-7z.ps1 -Foss -BuildSfx
-
-      - name: Test core, SDK, CLI and FFI with real full and FOSS engines
-        shell: bash
-        run: |
-          set -euo pipefail
-          for flavor in full foss; do
-            flags=()
-            if [[ "$flavor" == foss ]]; then flags+=(--features foss); fi
-            log="$RUNNER_TEMP/sealbox-$flavor.log"
-            cargo test -p sealbox-core -p sealbox-sdk -p sealbox-cli -p sealbox-ffi "${flags[@]}" -- --nocapture 2>&1 | tee "$log"
-            if grep -Fq 'Skipping' "$log"; then
-              echo "Missing native fixtures for $flavor" >&2
-              exit 1
-            fi
-            for suite in Core SDK CLI FFI; do
-              grep -Fq "$suite E2E engine:" "$log"
-            done
-          done
-
-      - name: Check independent FOSS feature chains
-        shell: bash
-        run: |
-          cargo check -p sealbox-sdk --features foss
-          cargo check -p sealbox-cli --features foss
-          cargo check -p sealbox-ffi --features foss
-
-  rust-core-linux:
-    name: Rust Core, SDK, CLI & FFI (ubuntu-latest)
-    needs: changes
-    if: needs.changes.outputs.rust_core_linux == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: core-linux
-
-      - name: Clippy lint check
-        run: cargo clippy -p sealbox-core -p sealbox-sdk -p sealbox-cli -p sealbox-ffi --all-targets -- -D warnings
-
-      - name: Test core, SDK, CLI and FFI
-        run: cargo test -p sealbox-core -p sealbox-sdk -p sealbox-cli -p sealbox-ffi
-
-      - name: Check independent FOSS feature chains
-        run: |
-          cargo check -p sealbox-sdk --features foss
-          cargo check -p sealbox-cli --features foss
-          cargo check -p sealbox-ffi --features foss
-
-      - name: Check sealbox-cli release profile
-        run: cargo check -p sealbox-cli --release
-
-  desktop-windows:
-    name: Desktop UI (windows-latest)
-    needs: changes
-    if: needs.changes.outputs.desktop_win == 'true'
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: desktop-win
-
-      - name: Verify desktop dependency boundary and package scripts
-        shell: pwsh
-        run: |
-          $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
-          if ($LASTEXITCODE) { throw "cargo metadata failed" }
-          $desktop = $metadata.packages | Where-Object name -eq 'sealbox-desktop'
-          $deps = @($desktop.dependencies.name | Where-Object { $_ -like 'sealbox-*' })
-          if ($deps.Count -ne 1 -or $deps[0] -ne 'sealbox-sdk') { throw "Desktop must only depend on the SDK" }
-          foreach ($script in 'stage-app', 'package-win-portable', 'verify-win-artifacts') {
-            $null = [scriptblock]::Create((Get-Content -Raw "scripts/$script.ps1"))
-          }
-
-      - name: Clippy lint check (sealbox-desktop)
-        run: cargo clippy -p sealbox-desktop --all-targets -- -D warnings
-
-      - name: Test sealbox-desktop
-        run: cargo test -p sealbox-desktop
-
-      - name: Check desktop FOSS flavor
-        run: cargo check -p sealbox-desktop --features foss
-
-  desktop-linux:
-    name: Desktop UI (ubuntu-latest)
-    needs: changes
-    if: needs.changes.outputs.desktop_unix == 'true'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Install minimal Linux Slint fontconfig dependency
+      - name: Install Slint build dependencies
+        if: runner.os == 'Linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends pkg-config libfontconfig1-dev
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
-        with:
-          key: desktop-linux
-
-      - name: Check sealbox-desktop build
-        run: |
-          cargo check -p sealbox-desktop
-          cargo check -p sealbox-desktop --features foss
-
-  ci-macos:
-    name: macOS (manual only)
-    if: github.event_name == 'workflow_dispatch' && inputs.include_macos
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@v6
-
-      - name: Configure & build C++ static library (full & FOSS)
-        run: |
-          cmake -S engine/sealbox-engine-7z -B build/engine
-          cmake --build build/engine --config Release --parallel
-          cmake -S engine/sealbox-engine-7z -B build/engine-foss -DSEALBOX_ENABLE_UNRAR=OFF
-          cmake --build build/engine-foss --config Release --parallel
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-
-      - name: Cache Cargo artifacts
-        uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
         with:
-          key: macos-manual
-
-      - name: Clippy, test & FOSS check (core, sdk, cli, ffi)
+          key: desktop-${{ matrix.os }}
+      - name: Check both native packages and run the bundled CLI
+        if: runner.os != 'macOS'
+        shell: pwsh
         run: |
-          cargo clippy -p sealbox-core -p sealbox-sdk -p sealbox-cli -p sealbox-ffi --all-targets -- -D warnings
-          cargo test -p sealbox-core -p sealbox-sdk -p sealbox-cli -p sealbox-ffi
-          cargo check -p sealbox-sdk --features foss
-          cargo check -p sealbox-cli --features foss
-          cargo check -p sealbox-ffi --features foss
+          $target = if ($IsWindows) { 'win-x64' } else { 'linux-x64' }
+          $cli = if ($IsWindows) { 'sealbox.exe' } else { 'sealbox' }
+          $lib = if ($IsWindows) { '7z.dll' } else { '7z.so' }
+          foreach ($foss in @($false, $true)) {
+              $native = & ./scripts/get-core-native.ps1 -Target $target -Foss:$foss
+              & (Join-Path $native $cli) --sevenzip-lib (Join-Path $native $lib) info
+              if ($LASTEXITCODE) { throw "Cannot load Core native package" }
+          }
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo check -p sealbox-desktop --features foss --locked
+      - run: git diff --exit-code -- Cargo.lock
 
-      - name: Check sealbox-desktop build
+  windows-shell-check:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+      - run: cmake -S platform/windows-shell -B build/windows-shell
+      - run: cmake --build build/windows-shell --config Release --parallel
+      - run: ctest --test-dir build/windows-shell -C Release --output-on-failure
+      - name: Check both shell DLLs are under 100 KiB each
+        shell: pwsh
         run: |
-          cargo check -p sealbox-desktop
-          cargo check -p sealbox-desktop --features foss
+          foreach ($name in @("sealbox_shell.dll", "sealbox_thumb.dll")) {
+              $size = (Get-Item -LiteralPath "build/windows-shell/Release/$name").Length
+              Write-Host "$name size = $size bytes"
+              if ($size -ge 102400) { throw "$name exceeds its size budget" }
+          }

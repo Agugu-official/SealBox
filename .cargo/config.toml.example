@@ -1,0 +1,4 @@
+# Copy this file to .cargo/config.toml only while developing the SDK locally.
+# Cargo resolves this path from the product workspace root.
+[patch."https://github.com/Agugu-official/sealbox-core.git"]
+sealbox-sdk = { path = "../sealbox-core/crates/sealbox-sdk" }

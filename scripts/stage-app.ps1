@@ -18,6 +18,7 @@
         sealbox.portable): it would disable BuildFlavor::DebugIsolated config isolation and the
         HKCU shell-overwrite protection.
 
+    Use -LocalCoreDir ../sealbox-core to use matching local libraries and release CLI.
     Cargo target dirs follow scripts/package-win-portable.ps1: <repo>\target (full) and
     <repo>\target\foss (FOSS). When CARGO_TARGET_DIR is set, <CARGO_TARGET_DIR> and
     <CARGO_TARGET_DIR>\foss are used instead.
@@ -33,7 +34,8 @@ param(
     [switch]$Foss,
     [switch]$WithShell,
     [switch]$SkipBuild,
-    [switch]$Run
+    [switch]$Run,
+    [string]$LocalCoreDir
 )
 
 $ErrorActionPreference = "Stop"
@@ -46,18 +48,8 @@ function ConvertFrom-UnicodeEscape([string]$Text) {
 
 $repoRoot = [System.IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 $profileDir = $Config.ToLowerInvariant()
-$fullNativeDir = Join-Path $repoRoot "build\native\win-x64"
-if ($Foss) {
-    $flavor = "foss"
-    $stageName = "$profileDir-foss"
-    $nativeDir = Join-Path $repoRoot "build\native\win-x64-foss"
-    $sevenZipBuildHint = "powershell -ExecutionPolicy Bypass -File scripts/build-7z.ps1 -Foss"
-} else {
-    $flavor = "full"
-    $stageName = $profileDir
-    $nativeDir = $fullNativeDir
-    $sevenZipBuildHint = "powershell -ExecutionPolicy Bypass -File scripts/build-7z.ps1"
-}
+$flavor = if ($Foss) { "foss" } else { "full" }
+$stageName = if ($Foss) { "$profileDir-foss" } else { $profileDir }
 
 $outRoot = Join-Path $repoRoot "out"
 $stageDir = Join-Path $outRoot $stageName
@@ -123,7 +115,10 @@ function Remove-DebugPortableMarkers {
         $markerPath = Join-Path $stageDir $marker
         if (Test-Path -LiteralPath $markerPath) {
             Write-Warning "Removing '$markerPath': Debug stage dirs must never be portable (it would disable DebugIsolated config isolation and HKCU shell-overwrite protection)."
-            Remove-Item -LiteralPath $markerPath -Recurse -Force
+            if (-not (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
+                throw "Expected a marker file, found a directory at '$markerPath'."
+            }
+            Remove-Item -LiteralPath $markerPath -Force
         }
     }
 }
@@ -147,24 +142,22 @@ Write-Host "=== SealBox stage-app ($Config / $flavor) -> $stageDir ==="
 # 1. Fail fast if a staged SealBox process is still running from the target dir
 Assert-StageDirNotInUse
 
+$nativeDir = & (Join-Path $PSScriptRoot "get-core-native.ps1") -Foss:$Foss -LocalCoreDir $LocalCoreDir
 $sevenZipSrc = Join-Path $nativeDir "7z.dll"
-if (-not (Test-Path -LiteralPath $sevenZipSrc -PathType Leaf)) {
-    throw "Native 7z.dll missing at '$sevenZipSrc'. Build it with: $sevenZipBuildHint"
-}
 
 # 2. Build binaries unless -SkipBuild
 if (-not $SkipBuild) {
     $prevUnrar = $env:SEALBOX_ENABLE_UNRAR
     Push-Location $repoRoot
     try {
-        $cargoArgs = @("build")
+        $cargoArgs = @("build", "--locked")
         if ($Config -eq "Release") {
             $cargoArgs += "--release"
         }
-        $cargoArgs += @("--target-dir", $cargoTargetDir, "-p", "sealbox-desktop", "-p", "sealbox-cli")
+        $cargoArgs += @("--target-dir", $cargoTargetDir, "-p", "sealbox-desktop")
         if ($Foss) {
             $env:SEALBOX_ENABLE_UNRAR = "OFF"
-            $cargoArgs += @("--features", "sealbox-desktop/foss,sealbox-cli/foss")
+            $cargoArgs += @("--features", "foss")
         } else {
             $env:SEALBOX_ENABLE_UNRAR = "ON"
         }
@@ -202,21 +195,9 @@ if (-not $SkipBuild) {
 
 # 3. Resolve sources
 $files = New-Object System.Collections.Generic.List[object]
-foreach ($exe in @("sealbox-desktop.exe", "sealbox.exe")) {
-    $src = Join-Path $binDir $exe
-    $files.Add(@{ Name = $exe; Path = $src })
-}
-
-$files.Add(@{ Name = "7z.dll"; Path = $sevenZipSrc })
-
-# SFX stubs carry 7z decoders only (no UnRAR code): prefer the flavor dir, fall back to full.
-foreach ($stub in @("7z.sfx", "7zCon.sfx")) {
-    $stubSrc = @((Join-Path $nativeDir $stub), (Join-Path $fullNativeDir $stub)) |
-        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } |
-        Select-Object -First 1
-    if ($stubSrc) {
-        $files.Add(@{ Name = $stub; Path = $stubSrc })
-    }
+$files.Add(@{ Name = "sealbox-desktop.exe"; Path = (Join-Path $binDir "sealbox-desktop.exe") })
+foreach ($name in @("sealbox.exe", "7z.dll", "7z.sfx", "7zCon.sfx")) {
+    $files.Add(@{ Name = $name; Path = (Join-Path $nativeDir $name) })
 }
 
 foreach ($dll in @("sealbox_shell.dll", "sealbox_thumb.dll")) {
@@ -232,7 +213,8 @@ foreach ($dll in @("sealbox_shell.dll", "sealbox_thumb.dll")) {
 
 $complianceDocs = @("LICENSE", "LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md")
 foreach ($doc in $complianceDocs) {
-    $docSrc = Join-Path $repoRoot $doc
+    $docRoot = if ($doc -like "LICENSE-*") { $nativeDir } else { $repoRoot }
+    $docSrc = Join-Path $docRoot $doc
     if (-not (Test-Path -LiteralPath $docSrc -PathType Leaf)) {
         throw "Missing mandatory compliance document '$doc' at '$docSrc'."
     }
@@ -241,14 +223,17 @@ foreach ($doc in $complianceDocs) {
 
 # 4. Re-check locks, then clean stale binaries (user data such as .\data\ is preserved)
 Assert-StageDirNotInUse
+if ((Test-Path -LiteralPath $stageDir) -and
+    ((Get-Item -LiteralPath $stageDir -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw "Expected a normal staging directory at '$stageDir'."
+}
 New-Item -ItemType Directory -Force -Path $stageDir | Out-Null
-$staleExtensions = @(".exe", ".dll", ".sfx", ".pdb")
-foreach ($existing in @(Get-ChildItem -LiteralPath $stageDir -File -Force)) {
-    if (-not $existing) { continue }
-    $isStale = ($staleExtensions -contains $existing.Extension.ToLowerInvariant()) -or
-        ($complianceDocs -contains $existing.Name)
-    if ($isStale) {
-        Remove-StaleStageFile $existing
+$managed = @("sealbox.exe", "sealbox-desktop.exe", "7z.dll", "7z.sfx", "7zCon.sfx",
+    "sealbox_shell.dll", "sealbox_thumb.dll", "sealbox.pdb", "sealbox_desktop.pdb") + $complianceDocs
+foreach ($name in $managed) {
+    $path = Join-Path $stageDir $name
+    if (Test-Path -LiteralPath $path -PathType Leaf) {
+        Remove-StaleStageFile (Get-Item -LiteralPath $path -Force)
     }
 }
 Remove-DebugPortableMarkers
@@ -259,9 +244,10 @@ foreach ($f in $files) {
     Copy-Item -LiteralPath $f.Path -Destination (Join-Path $stageDir $f.Name) -Force
 }
 
-$stagedDll = Join-Path $stageDir "7z.dll"
-if ((Get-FileSha256 $stagedDll) -ne (Get-FileSha256 $sevenZipSrc)) {
-    throw "Staged '$stagedDll' does not match $flavor source '$sevenZipSrc'."
+foreach ($f in $files) {
+    if ((Get-FileSha256 (Join-Path $stageDir $f.Name)) -ne (Get-FileSha256 $f.Path)) {
+        throw "Staged '$($f.Name)' does not match its $flavor input."
+    }
 }
 Assert-NoDebugPortableMarkers
 

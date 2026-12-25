@@ -1,6 +1,8 @@
 # SealBox 研发路线图与功能边界（Roadmap）
 
-本路线图在 [架构设计文档](ARCHITECTURE.md) 既定的分层与性能/体积红线（分发包 `6–12 MB`、冷启动 `< 250 ms`、静默内存 `15–35 MB`、零广告纯原生）及 [历史坑点防御矩阵](HISTORICAL_PITFALLS.md) 的安全边界约束下，规划 SealBox 从阶段 1 内核迈向全平台旗舰归档软件的演进路径。
+本路线图在 [架构设计文档](ARCHITECTURE.md) 既定的分层与性能/体积红线（分发包 `6–12 MB`、冷启动 `< 250 ms`、静默内存 `15–35 MB`、零广告纯原生）及 [历史坑点防御矩阵](https://github.com/Agugu-official/sealbox-core/blob/v0.1.0/docs/HISTORICAL_PITFALLS.md) 的安全边界约束下，规划 SealBox 从阶段 1 内核迈向全平台旗舰归档软件的演进路径。
+
+[产品仓](../README.md)维护 Slint、平台集成、Android 与产品分发。[内核仓](https://github.com/Agugu-official/sealbox-core)维护下文的 `engine/`、`crates/sealbox-{7z-sys,core,sdk,cli,ffi}` 和原生库构建。早期阶段记录的是功能演进，跨仓验证以两仓各自的 `AGENTS.md` 为准。
 
 ---
 
@@ -23,20 +25,26 @@
 ## 二、分阶段路线图
 
 ### 阶段 0 & 阶段 1（已完成）
-- Monorepo 骨架、Rust Workspace、纯 C ABI v1 边界与基础 CI。
+- 初始单仓骨架、Rust Workspace、纯 C ABI v1 边界与基础 CI。
 - 原生 `7-Zip-zstd` COM 引擎（动态格式发现、浏览、解压、压缩、纯内存并发试密）。
 - `rusqlite(bundled)` + Argon2id + AES-256-GCM 本地加密密码本、智能排序、`VirtualTree`、编码检测、Zip-Slip 防御、`sealbox-cli` 与全链路 E2E 测试。
 
 ---
 
+### 内核与产品分工
+
+- [x] 桌面仅依赖 `sealbox-sdk`。内核侧的 `foss` 特性逐层透传到原生适配器。
+- [x] 产品通过 HTTPS 标签与锁文件固定内核提交，原生包使用同一版本的 SHA-256 清单。Windows 和 Linux 持续验证两轨，macOS 仅手动预览。
+- [x] Android 从同级内核仓或显式指定目录构建 UniFFI 与 `lib7z.so`，客户端保留 Kotlin 与 JNI 输出。
+
 ### 阶段 2A：C++ 原生引擎 C ABI v3（`engine/sealbox-engine-7z` & `crates/sealbox-7z-sys`）（已完成）
-> **完成标准**：[sealbox_7z.h](../engine/sealbox-engine-7z/include/sealbox_7z.h)、`engine/sealbox-engine-7z/src/` 与 `sealbox-7z-sys` 同步锁步升级至 ABI v3（`SEALBOX_7Z_ABI_VERSION = 3u`，含 `SbConflictPolicy`、`SB_EXTRACT_PRESERVE_PATHS` 与 `SB_UNSAFE_PATH`），全链路 `sevenzip_e2e` 实测通过（无跳过）。
+> **完成标准**：[sealbox_7z.h](https://github.com/Agugu-official/sealbox-core/blob/v0.1.0/engine/sealbox-engine-7z/include/sealbox_7z.h)、`engine/sealbox-engine-7z/src/` 与 `sealbox-7z-sys` 同步锁步升级至 ABI v3（`SEALBOX_7Z_ABI_VERSION = 3u`，含 `SbConflictPolicy`、`SB_EXTRACT_PRESERVE_PATHS` 与 `SB_UNSAFE_PATH`），全链路 `sevenzip_e2e` 实测通过（无跳过）。
 
 - [x] **单条目纯内存提取**（`sb_archive_extract_entry_to_mem`）：支持最大字节上限保护与取消回调，供包内预览与看图零落盘读取。
 - [x] **完整性校验测试**（`sb_archive_test_archive`）：零磁盘写入校验归档全部条目 CRC/MAC 与密码正确性。
 - [x] **原位增量编辑**（`sb_archive_update`）：基于 7-Zip `IOutArchive::UpdateItems` 支持免全量重压增/删/重命名条目。
 - [x] **分卷压缩与多卷流式读取**：压缩支持指定分卷体积，打开支持 `IArchiveOpenVolumeCallback` 自动识别 `.001` / `.part1.rar` / `.z01` 多卷序列。
-- [x] **高级压缩参数与 SFX 自解压**：扩展字典大小、词长、归档注释、ZIP 加密算法（AES-256 / ZipCrypto）；通过 `scripts/build-7z.ps1` 复用 `vendor/7zip/CPP/7zip/Bundles/SFXWin|SFXCon` 构建轻量自解压 stub（`7z.sfx` / `7zCon.sfx`），支持生成 `.exe` 自解压包（当前自动化 E2E 已实测验证 `7zCon.sfx` 发现、校验、封装与运行解压；GUI `7z.sfx` 交互体验随阶段 3–4 桌面集成验证）。
+- [x] **高级压缩参数与 SFX 自解压**：扩展字典大小、词长、归档注释、ZIP 加密算法（AES-256 / ZipCrypto）；通过内核仓的 [build-7z.ps1](https://github.com/Agugu-official/sealbox-core/blob/v0.1.0/scripts/build-7z.ps1) 复用 `vendor/7zip/CPP/7zip/Bundles/SFXWin|SFXCon` 构建轻量自解压 stub（`7z.sfx` / `7zCon.sfx`），支持生成 `.exe` 自解压包（当前自动化 E2E 已实测验证 `7zCon.sfx` 发现、校验、封装与运行解压；GUI `7z.sfx` 交互体验随阶段 3–4 桌面集成验证）。
 
 ---
 
@@ -77,8 +85,8 @@
   - 落地 `sealbox_shell.dll`（`IContextMenu` 动态菜单 + 右拖 `DragDropHandlers`）与可选 `sealbox_thumb.dll`（归档/漫画封面 `IThumbnailProvider`），双 DLL 均受 CI `windows-shell-check` 与 [package-win-portable.ps1](../scripts/package-win-portable.ps1) 严格门禁 `< 100 KB`；架构、CLSID、防串味单指针规范与注册命令以 [platform/windows-shell/README.md](../platform/windows-shell/README.md) 及 [README.md](../README.md) 为单一真源。
   - 落地 `HKCU` `UserChoice` 合规文件关联（`crates/sealbox-desktop/src/shell/{registry,registry_win32}.rs`）、便携版 ZIP 组装（含 `LICENSE`/`THIRD_PARTY_NOTICES.md` 与 `full`/`foss` 双轨）以及 `.github/workflows/{ci,release}.yml` 自动化校验与发版流水线。
 - [ ] **Windows 安装包与可选签名扩展（按需）**：传统安装包（MSI / Inno Setup）及签名/Microsoft Store 渠道的 `IExplorerCommand` 适配。
-- [ ] **macOS（`platform/macos/`）**：`scripts/build-7z.sh` 与 `release.yml` 已构建 `arm64`/`x64` `7z.dylib` 与 `.tar.gz`，待实机补齐 Finder AppleEvent 打开、Keychain 托管、Universal `.dmg` 签名公证与 Homebrew Cask 接入（详见 [platform/macos/README.md](../platform/macos/README.md)）。
-- [ ] **Linux（`platform/linux/`）**：`scripts/build-7z.sh` 与 `release.yml` 已构建 `7z.so` 与 `.tar.gz`，待实机校验 `.desktop`/AppStream/KDE ServiceMenu 模板并补齐 Secret Service 托管、AppImage 与 Flatpak 分发（详见 [platform/linux/README.md](../platform/linux/README.md)）。
+- [ ] **macOS（`platform/macos/`）**：仅通过 `include_macos` 手动预览 `arm64` / `x64` 产物，待实机补齐 Finder AppleEvent 打开、Keychain 托管、Universal `.dmg` 签名公证与 Homebrew Cask 接入（详见 [platform/macos/README.md](../platform/macos/README.md)）。
+- [ ] **Linux（`platform/linux/`）**：产品发行流程复用内核发行包中的 `7z.so` 和 CLI，待实机校验 `.desktop`/AppStream/KDE ServiceMenu 模板并补齐 Secret Service 托管、AppImage 与 Flatpak 分发（详见 [platform/linux/README.md](../platform/linux/README.md)）。
 
 ---
 

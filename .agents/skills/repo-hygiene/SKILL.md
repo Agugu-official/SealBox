@@ -86,9 +86,9 @@ description: >-
 ### Step 4：强制验证门禁（Verification Gate）
 
 每次落盘修改后，按改动范围执行对应验证并如实汇报：
-1. **Rust / Workspace**：`cargo test -p sealbox-core -p sealbox-cli -p sealbox-ffi` 与 `cargo check --workspace`。
-2. **C++ 引擎**：`cmake -S engine/sealbox-engine-7z -B build/engine` 与 `cmake --build build/engine --config Release`。
-3. **原生 E2E 真实执行核验**（改动路径/引擎/构建链时必跑）：确认 `cargo test -p sealbox-core --test sevenzip_e2e -- --nocapture` 未输出 `Skipping E2E`。
+1. **前端工作区**：禁用联调覆盖后执行 `node scripts/check-core-lock.mjs`、`cargo test --workspace --locked` 和 `cargo check -p sealbox-desktop --features foss --locked`。
+2. **产品集成**：按改动范围执行 Windows Shell 的 CMake/CTest、两轨组装与 `-StrictBudget` 打包，入口见 `AGENTS.md`。
+3. **内核验证**：涉及 ABI、原生库或业务层时，在独立内核仓依其 `AGENTS.md` 构建两个变体、用真实动态库执行带 `--nocapture` 的 E2E 并检查无 `Skipping`。
 4. **可发现性与洁癖收尾**：
    - 改动 `AGENTS.md` 或 Skill `description`/路由后，用**日常换词问法 + 负向边界场景**复核能否 1 跳直达目标且不误触发，并保留 **≥1 道未参与调优的不泄露路径新问法**防过拟合（重大导航重组时，可派 1 个干净上下文只读走查，确认无漏读红线）。
    - 涉及高危 ABI / 安全 / 壳集成改动收尾时，按需用干净上下文做**双向反例走查**（各找「漏报 / 失效」与「误杀 / 破坏」反例）。

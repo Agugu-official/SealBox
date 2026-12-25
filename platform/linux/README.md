@@ -1,8 +1,8 @@
-> Status: TEMPLATES ONLY (Stage 4) | Native Build/Release CI: WIRED (`scripts/build-7z.sh`, `ci.yml`, `release.yml`) | Templates Wired/Runtime Verified: NO
+> 状态　仅提供集成模板。Linux x64 产品包复用内核 Release，模板仍待实机验收。
 
 # Linux Desktop Integration Templates (Stage 4)
 
-`scripts/build-7z.sh` 与 `.github/workflows/{ci,release}.yml` 已打通 Linux 侧编译校验及 `7z.so` + CLI/桌面二进制 `.tar.gz` 打包；本目录维护可静态核验、零额外运行时的 FreeDesktop / AppStream / KDE Plasma 6 声明式集成模板（尚未接入 `release.yml`，也未经 Linux 桌面实机运行验证），需要实机实测的 Flatpak / AppImage、GNOME Nautilus 扩展与 Secret Service 钥匙串适配将在 Linux 真机闭环后补齐。
+[SealBox Core](https://github.com/Agugu-official/sealbox-core) 构建 Linux x64 的 `7z.so` 和 CLI。产品仓校验版本与哈希后，将它们与桌面程序打包为 `.tar.gz`。本目录维护 FreeDesktop、AppStream 和 KDE Plasma 6 集成模板，尚未接入发行流程。
 
 ## 文件清单
 
@@ -75,5 +75,5 @@ update-desktop-database ~/.local/share/applications
 
 - **无 Linux 桌面运行实测**：尽管 `.github/workflows/ci.yml` 与 `.github/workflows/release.yml` 已在 `ubuntu-latest` 上编译 Rust/C++ 工程并归档 `7z.so` 与 `sealbox`/`sealbox-desktop` 二进制，本仓库尚未在 Linux（X11 / Wayland）实机运行桌面 GUI，`StartupWMClass=sealbox-desktop` 与窗口匹配尚未经实机验证。
 - **未执行 Linux 校验工具链**：尚未在 Linux 环境下运行 `desktop-file-validate io.github.sealbox.SealBox.desktop` 与 `appstreamcli validate --no-net io.github.sealbox.SealBox.metainfo.xml`（注：`desktop-file-validate` 仅校验标准应用 `.desktop`，不适用于 KDE `Type=Service` 菜单文件），也未在 KDE Plasma 6 Dolphin 中实测右键菜单触发。
-- **模板尚未接入发版流程与图标资产待补**：`scripts/build-7z.sh` 与 `release.yml` 已构建并打包 Linux x64 `7z.so` 及二进制 `.tar.gz`，但本目录 `.desktop`/AppStream/ServiceMenu 模板尚未纳入 `release.yml`；`Icon=io.github.sealbox.SealBox` 对应的 SVG / hicolor PNG 图标尚未入库；AppStream 的 `<releases>` 与 `<screenshots>` 待正式 Linux 桌面包就绪后补齐。
+- **模板尚未接入发版流程与图标资产待补**：两仓发行流程分工构建并打包 Linux x64 `7z.so` 及二进制 `.tar.gz`，但本目录 `.desktop`/AppStream/ServiceMenu 模板尚未纳入 `release.yml`；`Icon=io.github.sealbox.SealBox` 对应的 SVG / hicolor PNG 图标尚未入库；AppStream 的 `<releases>` 与 `<screenshots>` 待正式 Linux 桌面包就绪后补齐。
 - **刻意延后项**：GNOME Nautilus 扩展、FreeDesktop Secret Service 钥匙串集成、Flatpak YAML 清单与 AppImage 打包脚本均延后至完成 Linux 桌面实机验证后再行落地。

@@ -1,8 +1,8 @@
 # SealBox 竞品亮点补强规划（Post-UI Enhancement Plan）
 
-> 历史规划快照（锚点：`2026-12-22` / commit `661b3df`）：本文档保留阶段 3 开发前立项评审时的原始瓶颈描述与方案取舍。第一部分（`SevenZipSession` 会话复用、32 MiB 字节封顶 LRU 看图、带 MotW 传递的嵌套直开、手动输密去重入库）以及第二部分中的递归解压核心（`crates/sealbox-core/src/recursive.rs`）等项均已在后续主干落地，请勿将下文“现状瓶颈”误读为当前缺口；最新进度以 [README.md](../README.md) 与 [ROADMAP.md](ROADMAP.md) 为准。
+> 历史规划快照（锚点：`2026-12-22` / commit `661b3df`）：本文档保留阶段 3 开发前立项评审时的原始瓶颈描述与方案取舍。第一部分（`SevenZipSession` 会话复用、32 MiB 字节封顶 LRU 看图、带 MotW 传递的嵌套直开、手动输密去重入库）以及第二部分中的递归解压核心（[内核递归解压](https://github.com/Agugu-official/sealbox-core/blob/v0.1.0/crates/sealbox-core/src/recursive.rs)）等项均已在后续主干落地，请勿将下文“现状瓶颈”误读为当前缺口；最新进度以 [README.md](../README.md) 与 [ROADMAP.md](ROADMAP.md) 为准。
 
-本文档记录经 ROI 与安全红线评审后筛选出的开源竞品高价值特性借鉴方案（来源参考 `Mano3Viewer`、`MacPacker`、`OnlyUnzip`、`Complex-Unzip-Tool`、`ArchivePasswordTestTool`、`Keka`、`NanaZip`），按实施时机拆分为**阶段 3 随桌面端一并落地项**与**界面可用后的阶段 3.5 补强包**，避免在桌面 UI 成型前过早堆砌内核边缘能力。与 [架构设计文档](ARCHITECTURE.md)、[研发路线图](ROADMAP.md) 及 [历史坑点防御矩阵](HISTORICAL_PITFALLS.md) 配套使用。
+本文档记录经 ROI 与安全红线评审后筛选出的开源竞品高价值特性借鉴方案（来源参考 `Mano3Viewer`、`MacPacker`、`OnlyUnzip`、`Complex-Unzip-Tool`、`ArchivePasswordTestTool`、`Keka`、`NanaZip`），按实施时机拆分为**阶段 3 随桌面端一并落地项**与**界面可用后的阶段 3.5 补强包**，避免在桌面 UI 成型前过早堆砌内核边缘能力。与 [架构设计文档](ARCHITECTURE.md)、[研发路线图](ROADMAP.md) 及 [历史坑点防御矩阵](https://github.com/Agugu-official/sealbox-core/blob/v0.1.0/docs/HISTORICAL_PITFALLS.md) 配套使用。
 
 ---
 
@@ -51,6 +51,6 @@
 ## 三、明确拒绝的低 ROI / 越线做法
 
 1. **永久拒绝 C++ 链式内存流打开大嵌套归档**：多数压缩流不支持随机 `Seek`，实质等价整包入内存，击穿桌面 15–35 MB 静默内存预算。
-2. **永久拒绝在 Rust 侧自研 ZipCrypto / WinZip AES 密码预筛器**：违反 [历史坑点防御矩阵](HISTORICAL_PITFALLS.md)“不自研解析器”红线；除 ZipCrypto 1/256 误报外，ZIP64 / Data Descriptor 解析差异存在**假阴性静默漏掉真密码**风险。
+2. **永久拒绝在 Rust 侧自研 ZipCrypto / WinZip AES 密码预筛器**：违反 [历史坑点防御矩阵](https://github.com/Agugu-official/sealbox-core/blob/v0.1.0/docs/HISTORICAL_PITFALLS.md)“不自研解析器”红线；除 ZipCrypto 1/256 误报外，ZIP64 / Data Descriptor 解析差异存在**假阴性静默漏掉真密码**风险。
 3. **永久拒绝默认全格式魔数递归与静默删除中间包**：极易破坏 Office 文档、APK 及多卷归档。
 4. **永久拒绝自动轮询剪贴板与无确认自动写入密码本**：存在隐私风险并污染 `.sbvault` 拖慢慢速 KDF 试密。

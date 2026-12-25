@@ -1,21 +1,15 @@
-# SealBox 架构设计文档
+# SealBox 产品架构
 
-## 1. 分层原则
+## 1. 前端与内核的职责
 
-1. **引擎边界纯 C ABI（`engine/sealbox-engine-7z/include/sealbox_7z.h`）**
-   - 直接薄封装 7-Zip v23+ 原生 COM 虚表接口（不绑死第三方高层枚举），启动时通过 `GetNumberOfFormats` + `GetHandlerProperty2` 动态发现所有格式、扩展名与魔数签名；天然支持 `mcmilk/7-Zip-zstd` 的 Zstd / Brotli / LZ4 / LZ5 / Lizard / Fast-LZMA2，也可零代码改动切回官方 7-Zip。
-   - 任何 C++ 异常严禁跨越 FFI 边界，必须在边界统一转换为 `SbStatus` 错误码。
-   - 严禁在热路径使用 `std::iostream` 或整包读入内存；桌面走 Win32 `HANDLE` / POSIX 底层流，Android 通过 `sb_archive_open_fd` 直连 SAF `ParcelFileDescriptor`。
-2. **Core 持有全部重状态（`crates/sealbox-core`）**
-   - 十万级压缩包条目索引通过 `VirtualTree` 驻留 Rust 堆内存，桌面 Slint 与 Android Kotlin 仅按可视窗口分页读取，避免跨语言拷贝大数组。
-   - 敏感密码一律封装在 `SecretPassword`（`ZeroizeOnDrop`）中，防止内存残留和误打印日志。
-3. **SDK 负责与界面无关的业务编排（`crates/sealbox-sdk`）**
-   - `sealbox-desktop → sealbox-sdk → sealbox-core → sealbox-7z-sys`。SDK 执行开包、压缩、解压、预览、工具箱与密码本任务。普通压缩和隐私打包共用输入校验、密钥派生、取消和输出统计。
-   - SDK 按需公开领域值对象和会话句柄，复用核心类型。进度和结果通过回调传递。工作线程不能依赖 Slint、平台窗口或桌面配置目录。错误日志统一使用 `summarize_error_for_log`。
-   - CLI 与 UniFFI 各自直接依赖核心。Android 的接口类型及 Kotlin 绑定由 `sealbox-ffi` 负责。
-4. **前端负责展示和平台适配**
-   - **桌面端（Win/macOS/Linux）** 使用 Slint 管理交互、可见行、窗口和系统集成，只经 SDK 访问归档业务。回调需投递到事件循环并确认标签页和任务仍有效。
-   - **Android 端**：`android/` 使用 Kotlin 原生 UI 通过 UniFFI 调用 `sealbox-ffi`，获得最佳体积、内存控制及系统能力集成（SAF、Foreground Service、通知栏进度）。
+本仓维护产品界面和平台集成。[内核仓](https://github.com/Agugu-official/sealbox-core)维护 C++17 适配层、Rust 绑定、Core、SDK、CLI、UniFFI 和原生库构建。[内核架构](https://github.com/Agugu-official/sealbox-core/blob/v0.1.0/docs/ARCHITECTURE.md)与[历史坑点](https://github.com/Agugu-official/sealbox-core/blob/v0.1.0/docs/HISTORICAL_PITFALLS.md)记录 ABI 和安全约束。
+
+- **桌面**　`sealbox-desktop → sealbox-sdk → sealbox-core → sealbox-7z-sys`。Slint 模型只保留可见分页、选择及窗口状态。后台任务、取消、进度与脱敏错误摘要由 SDK 编排。归档会话、虚拟树和密码本留在 Core。
+- **Android**　Kotlin 通过 UniFFI 调用内核仓的 `sealbox-ffi`。SAF 传递文件描述符，FFI 侧复制并持有副本。`-CoreRepoDir` 或 `SEALBOX_CORE_DIR` 指定构建源码，JNI 和 Kotlin 文件输出到本仓。
+- **桌面集成**　`platform/windows-shell` 是资源管理器进程内的两个轻型 COM DLL。主程序内的平台胶水在 `crates/sealbox-desktop/src/{shell,win_native}`。原生包提供独立 CLI，桌面通过 SDK 调用内核。
+- **跨仓升级**　先核验内核标签和 Release 清单。将 HTTPS tag 写入根 `Cargo.toml`，更新 `Cargo.lock` 和 `scripts/core-release.json`。三个内核包必须指向同一个提交。`node scripts/check-core-lock.mjs` 拒绝本地覆盖、`path+file://`、`[[patch.unused]]` 和缺少 Git 来源的锁项。
+- **原生包**　`get-core-native.ps1` 校验固定的 `SHA256SUMS.txt` 哈希和目标压缩包哈希，再写入 `build/native/<target>[-foss]`。Windows 同时对照另一轨的 DLL，组装记录覆盖桌面、CLI、动态库、SFX 和版本锁。`-LocalCoreDir` 仅供本地联调。
+- **编译配置**　产品根保留体积优化、Fat LTO、密码学和归档热路径的 `opt-level = 3`、Debug Argon2 优化及 `release-small`。升级 SDK 时同时检查这两类预算。
 
 ## 2. 性能与体积预算
 
@@ -33,7 +27,7 @@
 3. **统计口径诚实**：严禁对多轮 P95/P99 取算术平均，或将分阶段中位数与不同条件提速百分比直接相加；严格区分单操作耗时与端到端墙钟、尝试速率与有效吞吐。
 4. **缺口显性化与审慎归因**：不手改原始统计；基线或采样缺失标明未知 / `unavailable`，不臆测补零或下“无瓶颈”结论；掉速归因须交叉核对 I/O、线程池与引擎层。
 
-## 3. 并发试密架构
+## 3. 内核侧并发试密约束
 
 - **无子进程开销**：所有试密通过进程内 `7z.dll` / `7z.so` 执行。
 - **双模式快速探测**：
@@ -49,5 +43,5 @@
   - `foss` 发行版：仅含 OSI 纯开源编解码器（适配 F-Droid 等纯开源渠道）。
 - **Windows**：便携版 ZIP + 安装包（规划中）+ 独立轻量 C++ COM 扩展（`sealbox_shell.dll` 负责 `IContextMenu` 右键菜单与右拖 `DragDropHandlers`、`sealbox_thumb.dll` 负责可选归档封面 `IThumbnailProvider`，单 DLL 严格 `< 100 KB`、纯 `HKCU` 零签名优先，源码预留 `IExplorerCommand` 扩展边界，绝不在资源管理器进程内拉起大运行时；详见 [platform/windows-shell/README.md](../platform/windows-shell/README.md)）。
 - **macOS**　CI 和预览包仅在手动选择 `include_macos` 时运行。签名公证与 Homebrew Cask 属于后续工作。
-- **Linux**：AppImage + Flatpak + `.desktop` 文件管理器右键动作。
+- **Linux**　常规发行 x64 压缩包。桌面集成模板、AppImage 与 Flatpak 分发进度见[路线图](ROADMAP.md)。
 - **Android**：按 ABI 拆分 APK/AAB（主力 `arm64-v8a`），内置 NDK 编译的 `lib7z.so` 与 `libsealbox_ffi.so`。

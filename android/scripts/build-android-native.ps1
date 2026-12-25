@@ -36,7 +36,9 @@ param(
 
     [switch]$SkipBindgen,
 
-    [switch]$VerifyElf
+    [switch]$VerifyElf,
+
+    [string]$CoreRepoDir = $env:SEALBOX_CORE_DIR
 )
 
 $ErrorActionPreference = "Stop"
@@ -49,8 +51,16 @@ foreach ($abi in $Abis) {
 }
 
 $androidRoot = Split-Path -Parent $PSScriptRoot
-$repoRoot = Split-Path -Parent $androidRoot
-$vendorDir = Join-Path $repoRoot "vendor\7zip"
+if ([string]::IsNullOrWhiteSpace($CoreRepoDir)) {
+    $CoreRepoDir = Join-Path $androidRoot "..\..\sealbox-core"
+}
+$coreRoot = (Resolve-Path -LiteralPath $CoreRepoDir -ErrorAction Stop).ProviderPath
+foreach ($required in @("Cargo.toml", "Cargo.lock", "crates\sealbox-ffi\Cargo.toml", "engine\sealbox-engine-7z\CMakeLists.txt")) {
+    if (-not (Test-Path -LiteralPath (Join-Path $coreRoot $required) -PathType Leaf)) {
+        throw "Invalid SealBox Core checkout: $required missing under '$coreRoot'. Set -CoreRepoDir or SEALBOX_CORE_DIR."
+    }
+}
+$vendorDir = Join-Path $coreRoot "vendor\7zip"
 $uniffiConfig = Join-Path $androidRoot "uniffi.toml"
 $kotlinOutDir = Join-Path $androidRoot "app\src\main\java"
 $jniLibsBase = Join-Path $androidRoot ("app\src\" + $Edition + "\jniLibs")
@@ -296,7 +306,7 @@ if (-not $SkipRust) {
                 "-t", $abi,
                 "-p", "$ApiLevel",
                 "-o", $jniLibsBase,
-                "build",
+                "build", "--locked",
                 "-p", "sealbox-ffi"
             )
             if ($Profile -ne "debug") {
@@ -307,7 +317,7 @@ if (-not $SkipRust) {
             }
 
             Write-Host "Building libsealbox_ffi.so ($Edition / $abi / $Profile)..."
-            Push-Location $repoRoot
+            Push-Location $coreRoot
             $previousUnrar = $env:SEALBOX_ENABLE_UNRAR
             try {
                 $env:SEALBOX_ENABLE_UNRAR = $enableUnrar
