@@ -1381,13 +1381,20 @@ mod tests {
 
     #[test]
     fn derive_extract_folder_name_handles_compound_split_and_edge_cases() {
+        let downloads = Path::new(if cfg!(windows) { r"C:\dl" } else { "/dl" });
         assert_eq!(
-            derive_extract_folder_name(Path::new(r"C:\dl\release.tar.gz")),
+            derive_extract_folder_name(&downloads.join("release.tar.gz")),
             "release"
         );
         assert_eq!(
-            derive_extract_folder_name(Path::new(r"C:\dl\backup.TAR.ZST")),
+            derive_extract_folder_name(&downloads.join("backup.TAR.ZST")),
             "backup"
+        );
+        // On Unix a backslash is part of the file name, which must fail the folder safety check.
+        #[cfg(unix)]
+        assert_eq!(
+            derive_extract_folder_name(Path::new(r"C:\dl\release.tar.gz")),
+            "extracted"
         );
         assert_eq!(
             derive_extract_folder_name(Path::new("src.tar.xz")),
