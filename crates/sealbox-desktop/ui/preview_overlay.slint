@@ -35,6 +35,9 @@ export component PreviewOverlay {
     in property <bool> truncated: false;
     in property <string> error-text: "";
 
+    // A failed image is still part of the sequence. Never show stale dimensions or zoom controls.
+    private property <bool> failed-image: root.mode == "error" && (root.can-prev || root.can-next);
+
     // Use decoded pixels for 1:1, including on scaled displays. Fit large images by default.
     private property <length> pixel-width: root.preview-image.width * 1phx;
     private property <length> pixel-height: root.preview-image.height * 1phx;
@@ -61,7 +64,7 @@ export component PreviewOverlay {
                 root.close();
                 return accept;
             }
-            if (root.mode == "image" || root.mode == "loading") {
+            if (root.mode == "image" || root.mode == "loading" || root.failed-image) {
                 if (event.text == Key.LeftArrow) {
                     if (root.can-prev) { root.prev-image(); }
                     return accept;
@@ -289,7 +292,7 @@ export component PreviewOverlay {
                         }
                     }
 
-                    if root.mode == "image" : VerticalLayout {
+                    if root.mode == "image" || root.failed-image : VerticalLayout {
                         Divider {}
                         HorizontalLayout {
                             height: 44px;
@@ -302,7 +305,7 @@ export component PreviewOverlay {
                                 min-width: 0px;
                                 horizontal-stretch: 1;
                                 Text {
-                                    text: root.image-dims;
+                                    text: root.failed-image ? "" : root.image-dims;
                                     color: Theme.text-dim;
                                     font-family: Theme.mono;
                                     font-size: Theme.font-xs;
@@ -329,8 +332,8 @@ export component PreviewOverlay {
                                 horizontal-stretch: 1;
                                 alignment: end;
                                 spacing: 2px;
-                                PreviewAction { icon: "minus"; label: "缩小"; enabled: root.zoom-percent > 25; clicked => { root.zoom-out(); } }
-                                VerticalLayout {
+                                if root.mode == "image" : PreviewAction { icon: "minus"; label: "缩小"; enabled: root.zoom-percent > 25; clicked => { root.zoom-out(); } }
+                                if root.mode == "image" : VerticalLayout {
                                     alignment: center;
                                     horizontal-stretch: 0;
                                     FlatBtn {
@@ -341,7 +344,7 @@ export component PreviewOverlay {
                                         clicked => { root.zoom-reset(); }
                                     }
                                 }
-                                PreviewAction { icon: "add"; label: "放大"; enabled: root.zoom-percent < 400; clicked => { root.zoom-in(); } }
+                                if root.mode == "image" : PreviewAction { icon: "add"; label: "放大"; enabled: root.zoom-percent < 400; clicked => { root.zoom-in(); } }
                             }
                         }
                     }

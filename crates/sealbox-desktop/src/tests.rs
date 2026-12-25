@@ -388,3 +388,57 @@ fn vault_import_summary_formats_counts_without_secrets() {
     assert!(summary.contains("空白/注释跳过 3"));
     assert!(summary.contains("无效行 2"));
 }
+
+#[test]
+fn preview_arrows_keep_working_after_an_image_error() {
+    use std::cell::Cell;
+
+    use slint::platform::software_renderer::{MinimalSoftwareWindow, RepaintBufferType};
+    use slint::platform::{Key, Platform, PlatformError, WindowAdapter, WindowEvent};
+    use slint::{ComponentHandle, PhysicalSize};
+
+    // Exercise the real MainWindow key handlers without a desktop or GPU on CI.
+    struct PreviewPlatform(Rc<MinimalSoftwareWindow>);
+    impl Platform for PreviewPlatform {
+        fn create_window_adapter(&self) -> Result<Rc<dyn WindowAdapter>, PlatformError> {
+            Ok(self.0.clone())
+        }
+    }
+
+    let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
+    slint::platform::set_platform(Box::new(PreviewPlatform(window.clone()))).unwrap();
+    let ui = crate::MainWindow::new().unwrap();
+    ui.show().unwrap();
+    window.set_size(PhysicalSize::new(640, 720));
+    let page = Rc::new(Cell::new(1));
+    let next = page.clone();
+    ui.on_preview_next(move || next.set(next.get() + 1));
+    let prev = page.clone();
+    ui.on_preview_prev(move || prev.set(prev.get() - 1));
+    let press = |key: Key| {
+        ui.window()
+            .dispatch_event(WindowEvent::KeyPressed { text: key.into() });
+        ui.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: key.into() });
+    };
+
+    ui.set_preview_open(true);
+    ui.set_preview_mode("image".into());
+    ui.set_preview_can_next(true);
+    press(Key::RightArrow);
+    assert_eq!(page.get(), 2);
+    ui.set_preview_mode("error".into());
+    ui.set_preview_image_index_text("2 / 3".into());
+    ui.set_preview_can_prev(true);
+    press(Key::RightArrow);
+    assert_eq!(page.get(), 3);
+    ui.set_preview_can_next(false);
+    press(Key::RightArrow);
+    assert_eq!(page.get(), 3);
+    press(Key::LeftArrow);
+    assert_eq!(page.get(), 2);
+    ui.set_preview_mode("text".into());
+    press(Key::LeftArrow);
+    assert_eq!(page.get(), 2);
+    ui.hide().unwrap();
+}

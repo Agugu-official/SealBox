@@ -1732,7 +1732,8 @@ export component MainWindow inherits Window {
             }
 
             if (root.preview-open && !root.password-prompt-open && !root.rename-dialog-open && !root.extract-dialog-open) {
-                if (root.preview-mode == "image" || root.preview-mode == "loading") {
+                if (root.preview-mode == "image" || root.preview-mode == "loading"
+                    || (root.preview-mode == "error" && (root.preview-can-prev || root.preview-can-next))) {
                     if (event.text == Key.LeftArrow) {
                         if (root.preview-can-prev) { root.preview-prev(); }
                         return accept;

@@ -30,6 +30,18 @@ const GALLERY_THUMB_MAX_DIM: u32 = 256;
 // Quick Look Preview & Gallery Thumbnail Async Loader
 // ============================================================================
 
+fn preview_error_message(err: &SealBoxError, image: bool) -> String {
+    if image
+        && matches!(
+            err,
+            SealBoxError::UnsupportedFormat(_) | SealBoxError::CorruptArchive(_)
+        )
+    {
+        return "无法解码这张图片，文件可能已损坏或格式不受支持。".into();
+    }
+    err.to_string()
+}
+
 fn open_preview_for_entry(
     app: &MainWindow,
     state: &SharedState,
@@ -65,6 +77,7 @@ fn open_preview_for_entry(
         )
     };
 
+    let image_preview = !force_hex && is_supported_image_ext(&entry.path);
     let current_image_pos = image_indices.iter().position(|&idx| idx == entry.index);
     let can_prev = current_image_pos.is_some_and(|pos| pos > 0);
     let can_next = current_image_pos.is_some_and(|pos| pos + 1 < image_indices.len());
@@ -87,7 +100,7 @@ fn open_preview_for_entry(
         st.preview.zoom_percent = 100;
 
         // Avoid transient full-frame RGBA clone: build Slint Image directly from cached borrow.
-        let hit = if !force_hex && is_supported_image_ext(&entry.path) {
+        let hit = if image_preview {
             st.image_cache
                 .borrow_mut()
                 .get((tab_id, entry.index, false))
@@ -221,7 +234,7 @@ fn open_preview_for_entry(
                 }
                 Err(SealBoxError::Cancelled) => {}
                 Err(err) => {
-                    app.set_preview_error_text(err.to_string().into());
+                    app.set_preview_error_text(preview_error_message(&err, image_preview).into());
                     app.set_preview_mode("error".into());
                 }
             }
@@ -1341,5 +1354,19 @@ pub(crate) fn wire_preview_callbacks(app: &MainWindow, state: &SharedState) {
                 });
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn image_errors_distinguish_decoding_from_archive_or_password_problems() {
+        let invalid = SealBoxError::UnsupportedFormat("invalid image".into());
+        assert!(preview_error_message(&invalid, true).contains("图片"));
+        assert_eq!(preview_error_message(&invalid, false), invalid.to_string());
+        let password = SealBoxError::PasswordRequired;
+        assert_eq!(preview_error_message(&password, true), password.to_string());
     }
 }
