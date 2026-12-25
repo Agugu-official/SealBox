@@ -16,9 +16,14 @@ int apply_compress_properties(
     bool has_pwd,
     bool inherit_encrypt_headers
 ) {
+    // Only these writers configure encryption. Other handlers can silently ignore
+    // a supplied password. Reject them before either create or update opens output.
+    if (has_pwd && fmt_lower != "7z" && fmt_lower != "zip") {
+        return SB_UNSUPPORTED_FORMAT;
+    }
     ComPtr<ISetProperties> set_props;
     if (out_arc->QueryInterface(kIidISetProperties, reinterpret_cast<void**>(set_props.put())) != S_OK || !set_props) {
-        return SB_OK;
+        return has_pwd ? SB_UNSUPPORTED_FORMAT : SB_OK;
     }
 
     struct PropVariantListGuard {

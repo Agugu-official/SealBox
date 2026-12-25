@@ -24,6 +24,61 @@ use crate::common::{
 };
 
 #[test]
+fn e2e_reject_password_for_unencrypted_output_before_creating_or_replacing_files() {
+    let Some(engine) = load_native_engine() else {
+        return;
+    };
+    let work = make_temp_dir("unsupported_encryption");
+    let source = work.join("note.txt");
+    std::fs::write(&source, b"compression test").unwrap();
+    let items = collect_compress_items(&[source]).unwrap();
+    let cancel = CancelToken::new();
+    for (format, ext) in [(ArchiveFormat::Tar, "tar"), (ArchiveFormat::Zstd, "zst")] {
+        let output = work.join(format!("test.{ext}"));
+        let mut options = CompressOptions {
+            format,
+            password: Some(SecretPassword::new("fixture")),
+            ..CompressOptions::default()
+        };
+        let result = engine.compress(&output, &items, &options, &cancel, &|_| {});
+        assert!(
+            matches!(result, Err(SealBoxError::UnsupportedFormat(_))),
+            "{ext}: {result:?}"
+        );
+        assert!(!output.exists(), "unexpected output for {ext}");
+
+        options.password = None;
+        engine
+            .compress(&output, &items, &options, &cancel, &|_| {})
+            .unwrap();
+        let original = std::fs::read(&output).unwrap();
+        assert!(!original.is_empty());
+        if ext == "tar" {
+            // In-place updates take their real format from the open archive.
+            let update = CompressOptions {
+                password: Some(SecretPassword::new("fixture")),
+                ..CompressOptions::default()
+            };
+            let result = engine.update_archive(
+                &output,
+                &output,
+                None,
+                &[UpdateOperation::Keep(0)],
+                &update,
+                &cancel,
+                &|_| {},
+            );
+            assert!(
+                matches!(result, Err(SealBoxError::UnsupportedFormat(_))),
+                "{result:?}"
+            );
+            assert_eq!(std::fs::read(&output).unwrap(), original);
+        }
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
 fn e2e_self_hosted_compress_zstd_flzma2_lz4_zip_and_parallel_vault_probing() {
     let dll = workspace_native_dll();
     if !dll.is_file() {

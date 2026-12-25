@@ -339,6 +339,8 @@ pub enum CliAuthHint {
     None,
     /// Reference an encrypted `.sbvault` file via `--vault <path>`.
     Vault(PathBuf),
+    /// Reference a keyfile, optionally in combination with a password placeholder.
+    Keyfile { path: PathBuf, with_password: bool },
     /// Emit a non-secret placeholder flag (`--vault '<VAULT_PATH>'` or `--password '<PASSWORD>'`).
     Placeholder,
 }
@@ -615,11 +617,16 @@ pub fn export_cli_command_with_auth(
             }
             if *exclude_os_junk {
                 parts.push("--exclude-os-junk".to_string());
+            } else {
+                // The CLI defaults to filtering even when no preset is given.
+                parts.push("--exclude-junk".to_string());
+                parts.push("false".to_string());
             }
-            // `sealbox compress` does not accept `--vault` (vaults are for read-side
-            // probing), so always emit a non-secret password placeholder when encryption
-            // or auth is requested.
-            if *encrypt_headers || !matches!(auth, CliAuthHint::None) {
+            // A keyfile can encrypt headers on its own. Adding a password would
+            // change the derived key. Vaults only apply to read-side operations.
+            if let CliAuthHint::Keyfile { path, with_password } = auth {
+                append_keyfile_flags(&mut parts, path, *with_password, dialect);
+            } else if *encrypt_headers || !matches!(auth, CliAuthHint::None) {
                 parts.push("--password".to_string());
                 parts.push(escape_shell_arg("<PASSWORD>", dialect));
             }
@@ -662,9 +669,26 @@ pub fn export_cli_command_with_auth(
     }
 }
 
+fn append_keyfile_flags(
+    parts: &mut Vec<String>,
+    path: &Path,
+    with_password: bool,
+    dialect: ShellDialect,
+) {
+    parts.push("--keyfile".to_string());
+    parts.push(escape_path(path, dialect));
+    if with_password {
+        parts.push("--password".to_string());
+        parts.push(escape_shell_arg("<PASSWORD>", dialect));
+    }
+}
+
 fn append_read_auth_flags(parts: &mut Vec<String>, auth: &CliAuthHint, dialect: ShellDialect) {
     match auth {
         CliAuthHint::None => {}
+        CliAuthHint::Keyfile { path, with_password } => {
+            append_keyfile_flags(parts, path, *with_password, dialect);
+        }
         CliAuthHint::Vault(vault_path) => {
             parts.push("--vault".to_string());
             parts.push(escape_path(vault_path, dialect));
@@ -2260,6 +2284,37 @@ mod tests {
             export_cli_command(&test_spec, ShellDialect::PowerShell),
             "sealbox test ./-check.zip"
         );
+    }
+
+    #[test]
+    fn export_compression_preserves_disabled_junk_filter_and_keyfile_mode() {
+        let spec = TaskSpec::Compress {
+            output: PathBuf::from("out.7z"),
+            inputs: vec![PathBuf::from("src")],
+            format: ArchiveFormat::SevenZip,
+            method: CompressionMethod::Lzma2,
+            level: 5,
+            solid: true,
+            encrypt_headers: true,
+            threads: 0,
+            volume_size_bytes: None,
+            high_speed: false,
+            exclude_os_junk: false,
+        };
+        for dialect in [ShellDialect::PowerShell, ShellDialect::PosixSh] {
+            for with_password in [false, true] {
+                let auth = CliAuthHint::Keyfile {
+                    path: PathBuf::from("keys/team key.sbkey"),
+                    with_password,
+                };
+                let cmd = export_cli_command_with_auth(&spec, dialect, &auth);
+                assert!(cmd.contains("--exclude-junk false"));
+                assert!(!cmd.contains("--exclude-os-junk"));
+                assert!(cmd.contains("--keyfile 'keys/team key.sbkey'"));
+                assert_eq!(cmd.contains("--password"), with_password);
+                assert_eq!(cmd.contains("'<PASSWORD>'"), with_password);
+            }
+        }
     }
 
     #[test]
