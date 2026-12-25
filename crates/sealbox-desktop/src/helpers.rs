@@ -206,29 +206,29 @@ pub(crate) fn touch_activity(state: &SharedState) {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ClipboardPasswordError {
-    #[cfg(any(windows, test))]
+    #[cfg(windows)]
     Unavailable,
     #[cfg(any(windows, test))]
     Empty,
     #[cfg(any(windows, test))]
     TooLarge,
-    #[cfg(any(windows, test))]
+    #[cfg(windows)]
     InvalidUnicode,
-    #[cfg(any(not(windows), test))]
+    #[cfg(not(windows))]
     UnsupportedPlatform,
 }
 
 pub(crate) fn clipboard_password_error_message(err: ClipboardPasswordError) -> &'static str {
     match err {
-        #[cfg(any(windows, test))]
+        #[cfg(windows)]
         ClipboardPasswordError::Unavailable => "无法访问系统剪贴板，请稍后重试或手动输入密码。",
         #[cfg(any(windows, test))]
         ClipboardPasswordError::Empty => "剪贴板中没有可用的纯文本密码。",
         #[cfg(any(windows, test))]
         ClipboardPasswordError::TooLarge => "剪贴板文本超过 4096 字节上限，已拒绝作为密码尝试。",
-        #[cfg(any(windows, test))]
+        #[cfg(windows)]
         ClipboardPasswordError::InvalidUnicode => "剪贴板文本不是有效的 Unicode 字符串，已拒绝尝试。",
-        #[cfg(any(not(windows), test))]
+        #[cfg(not(windows))]
         ClipboardPasswordError::UnsupportedPlatform => {
             "当前平台暂不支持一键读取剪贴板密码，请手动粘贴到密码输入框。"
         }

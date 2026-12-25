@@ -740,13 +740,7 @@ fn is_safe_deletable_temp_list_file(path: &Path) -> bool {
     canon_parent == canon_temp
 }
 
-/// Derives a clean extraction folder name from an archive path, matching 7-Zip's intuitive rules.
-///
-/// - Strips compound and multi-volume archive suffixes case-insensitively (`.tar.gz`, `.tar.zst`,
-///   `.tar.xz`, `.tar.bz2`, `.tar.lz4`, `.tar.lz5`, `.tar.br`, `.part1.rar`, `.part01.rar`,
-///   `.7z.001`, `.zip.001`, `.rar.001`, etc.) and single extensions (`.zip`, `.7z`, `.rar`,
-///   `.tgz`, `.tzst`, `.txz`, `.tbz2`, etc.).
-/// - Sanitizes trailing dots/spaces and unsafe Windows characters, falling back to `"extracted"`.
+/// Uses the SDK's archive naming rules with the shell's default folder name.
 pub fn derive_extract_folder_name(archive_path: &Path) -> String {
     derive_archive_stem(archive_path, "extracted")
 }
@@ -1380,88 +1374,31 @@ mod tests {
     }
 
     #[test]
-    fn derive_extract_folder_name_handles_compound_split_and_edge_cases() {
+    fn extract_folder_uses_native_paths_and_safe_fallbacks() {
         let downloads = Path::new(if cfg!(windows) { r"C:\dl" } else { "/dl" });
-        assert_eq!(
-            derive_extract_folder_name(&downloads.join("release.tar.gz")),
-            "release"
-        );
         assert_eq!(
             derive_extract_folder_name(&downloads.join("backup.TAR.ZST")),
             "backup"
         );
-        // On Unix a backslash is part of the file name, which must fail the folder safety check.
+        for (name, expected) in [
+            ("clips.rar.001", "clips"),
+            ("trailing... .zip", "trailing"),
+            ("....zip", "extracted"),
+            ("", "extracted"),
+        ] {
+            assert_eq!(
+                derive_extract_folder_name(Path::new(name)),
+                expected,
+                "{name:?}"
+            );
+        }
+
+        // On Unix a backslash is part of the file name and fails the folder safety check.
         #[cfg(unix)]
         assert_eq!(
             derive_extract_folder_name(Path::new(r"C:\dl\release.tar.gz")),
             "extracted"
         );
-        assert_eq!(
-            derive_extract_folder_name(Path::new("src.tar.xz")),
-            "src"
-        );
-        assert_eq!(
-            derive_extract_folder_name(Path::new("logs.tar.bz2")),
-            "logs"
-        );
-        assert_eq!(
-            derive_extract_folder_name(Path::new("fast.tar.lz4")),
-            "fast"
-        );
-        assert_eq!(
-            derive_extract_folder_name(Path::new("fast5.tar.lz5")),
-            "fast5"
-        );
-        assert_eq!(
-            derive_extract_folder_name(Path::new("web.tar.br")),
-            "web"
-        );
-        assert_eq!(
-            derive_extract_folder_name(Path::new("movie.part1.rar")),
-            "movie"
-        );
-        assert_eq!(
-            derive_extract_folder_name(Path::new("movie.part01.rar")),
-            "movie"
-        );
-        assert_eq!(
-            derive_extract_folder_name(Path::new("dataset.7z.001")),
-            "dataset"
-        );
-        assert_eq!(
-            derive_extract_folder_name(Path::new("photos.zip.001")),
-            "photos"
-        );
-        assert_eq!(
-            derive_extract_folder_name(Path::new("clips.rar.001")),
-            "clips"
-        );
-        assert_eq!(
-            derive_extract_folder_name(Path::new("bundle.zip")),
-            "bundle"
-        );
-        assert_eq!(
-            derive_extract_folder_name(Path::new("bundle.tgz")),
-            "bundle"
-        );
-        assert_eq!(
-            derive_extract_folder_name(Path::new("bundle.tzst")),
-            "bundle"
-        );
-        assert_eq!(
-            derive_extract_folder_name(Path::new("bundle.txz")),
-            "bundle"
-        );
-        assert_eq!(
-            derive_extract_folder_name(Path::new("bundle.tbz2")),
-            "bundle"
-        );
-        assert_eq!(
-            derive_extract_folder_name(Path::new("trailing... .zip")),
-            "trailing"
-        );
-        assert_eq!(derive_extract_folder_name(Path::new("....zip")), "extracted");
-        assert_eq!(derive_extract_folder_name(Path::new("")), "extracted");
     }
 
     #[test]

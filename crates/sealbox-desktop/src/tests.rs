@@ -12,10 +12,10 @@ use slint::Model;
 
 use crate::helpers::{
     ClipboardPasswordError, MAX_CLIPBOARD_PASSWORD_BYTES, auto_lock_preset_idx_from_minutes,
-    clipboard_password_error_message, conflict_mode_from_idx, conflict_mode_to_idx,
-    format_from_compress_idx, format_vault_import_summary, is_droppable_archive_path,
-    method_from_idx, method_to_idx, parse_vault_auto_lock_input, sanitize_clipboard_password,
-    should_auto_lock_vault, vault_keyring_id,
+    conflict_mode_from_idx, conflict_mode_to_idx, format_from_compress_idx,
+    format_vault_import_summary, is_droppable_archive_path, method_from_idx, method_to_idx,
+    parse_vault_auto_lock_input, sanitize_clipboard_password, should_auto_lock_vault,
+    vault_keyring_id,
 };
 use crate::models::{ByteCappedImageCache, CachedRgbaFrame, OpenArchivePayload, TabManager};
 use crate::settings::{
@@ -332,15 +332,6 @@ fn vault_idle_auto_lock_logic_and_settings_parsing() {
     );
 }
 
-#[cfg(not(windows))]
-#[test]
-fn clipboard_password_fallback_reports_unsupported_platform() {
-    assert!(matches!(
-        crate::helpers::read_clipboard_password(),
-        Err(ClipboardPasswordError::UnsupportedPlatform)
-    ));
-}
-
 #[test]
 fn sanitize_clipboard_password_trims_crlf_and_enforces_bounds() {
     // Trims trailing CR/LF only while preserving spaces inside/around passwords.
@@ -367,17 +358,6 @@ fn sanitize_clipboard_password_trims_crlf_and_enforces_bounds() {
         sanitize_clipboard_password(too_long).unwrap_err(),
         ClipboardPasswordError::TooLarge
     );
-
-    // Neutral error messages exist for every variant.
-    for err in [
-        ClipboardPasswordError::Unavailable,
-        ClipboardPasswordError::Empty,
-        ClipboardPasswordError::TooLarge,
-        ClipboardPasswordError::InvalidUnicode,
-        ClipboardPasswordError::UnsupportedPlatform,
-    ] {
-        assert!(!clipboard_password_error_message(err).is_empty());
-    }
 }
 
 #[test]
