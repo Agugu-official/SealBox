@@ -556,7 +556,8 @@ pub(crate) struct RecoverArgs {
     /// Worker threads (0 = auto).
     #[arg(short = 't', long, default_value_t = 0)]
     pub(crate) threads: usize,
-    /// Suppress progress output and redact the recovered password on stdout.
+    /// Suppress progress and hide the result even on a terminal.
+    /// Redirected and piped output is always redacted.
     #[arg(short = 'q', long, default_value_t = false)]
     pub(crate) quiet: bool,
 }

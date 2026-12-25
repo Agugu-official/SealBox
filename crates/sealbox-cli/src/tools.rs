@@ -1,5 +1,5 @@
 use std::fs;
-use std::io;
+use std::io::{self, IsTerminal};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -358,16 +358,14 @@ pub(crate) fn cmd_recover(lib_override: Option<&Path>, args: RecoverArgs) -> Res
     })?;
 
     if let Some(secret) = outcome.found_password {
-        if quiet {
-            println!(
-                "Recovered password: [REDACTED (len={})] ({} attempts in {} ms)",
-                secret.expose().chars().count(),
-                outcome.attempts,
-                outcome.elapsed_ms
-            );
-        } else {
-            // Explicit final recovered result line requested by the user.
+        // Only show the result directly to an interactive user. Pipes, redirected
+        // files and CI captures must not receive the secret or even its length.
+        if !quiet && io::stdout().is_terminal() {
             println!("Recovered password: {}", secret.expose());
+        } else {
+            println!("Recovered password: [REDACTED]");
+        }
+        if !quiet {
             eprintln!(
                 "Completed in {} attempt(s) ({} ms, resumed_from={})",
                 outcome.attempts, outcome.elapsed_ms, outcome.resumed_from

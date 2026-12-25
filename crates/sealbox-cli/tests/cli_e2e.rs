@@ -784,7 +784,10 @@ fn cli_e2e_engine_full_stage2_workflow() {
         "stderr: {}",
         stderr_str(&rec_norm)
     );
-    assert!(stdout_str(&rec_norm).contains("Recovered password: 73"));
+    // Child output is captured through a pipe, even when this test runs in a terminal.
+    assert!(stdout_str(&rec_norm).contains("Recovered password: [REDACTED]"));
+    assert!(!stdout_str(&rec_norm).contains("Recovered password: 73"));
+    assert!(!stderr_str(&rec_norm).contains("Recovered password: 73"));
 
     let rec_quiet = run_cli_with_lib(
         &lib,
@@ -799,9 +802,8 @@ fn cli_e2e_engine_full_stage2_workflow() {
     assert!(rec_quiet.status.success());
     let q_out = stdout_str(&rec_quiet);
     let q_err = stderr_str(&rec_quiet);
-    assert!(q_out.contains("[REDACTED (len=2)]"), "got: {q_out}");
-    assert!(!q_out.contains("73"), "quiet mode leaked password in stdout!");
-    assert!(!q_err.contains("73"), "quiet mode leaked password in stderr!");
+    assert!(q_out.trim() == "Recovered password: [REDACTED]");
+    assert!(q_err.is_empty(), "quiet mode wrote to stderr");
 
     let locked_dict = ws.path().join("locked_dict.zip");
     let ld = run_cli_with_lib(
@@ -839,7 +841,9 @@ fn cli_e2e_engine_full_stage2_workflow() {
         "stderr: {}",
         stderr_str(&rec_dict)
     );
-    assert!(stdout_str(&rec_dict).contains("Recovered password: 534lb0x"));
+    assert!(stdout_str(&rec_dict).trim() == "Recovered password: [REDACTED]");
+    assert!(!stdout_str(&rec_dict).contains("534lb0x"));
+    assert!(!stderr_str(&rec_dict).contains("534lb0x"));
 
     // 13. Compress with --preset, --volume-size, --dict-size, --word-size
     let split_7z = ws.path().join("split.7z");
