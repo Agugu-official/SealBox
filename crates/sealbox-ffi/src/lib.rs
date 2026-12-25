@@ -19,6 +19,7 @@ use sealbox_core::{
 };
 
 mod callbacks;
+mod cancel_progress;
 mod engine;
 mod error;
 mod tree;
@@ -728,7 +729,7 @@ mod tests {
         });
         let listener: Arc<dyn FfiProgressListener> = recorder.clone();
         // Large interval ensures throttling is driven deterministically by the 1% delta + completion rule.
-        let cb = engine::make_throttled_progress_cb(Some(listener), Duration::from_secs(60));
+        let cb = cancel_progress::make_throttled_progress_cb(Some(listener), Duration::from_secs(60));
 
         let total = 10_000u64;
         for i in 1..=total {
@@ -744,7 +745,7 @@ mod tests {
             calls <= 105,
             "expected <= 105 throttled callbacks for 10k events, got {calls}"
         );
-        assert!(calls >= 2, "expected at least first + completion callbacks");
+        assert!(calls >= 100, "expected every 1% step and completion");
         assert_eq!(recorder.last_bytes.load(Ordering::Relaxed), total);
     }
 

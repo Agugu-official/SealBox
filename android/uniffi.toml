@@ -1,5 +1,5 @@
 # UniFFI Kotlin code generation configuration for crates/sealbox-ffi (uniffi 0.33.0)
-[bindings.kotlin]
+[crates.sealbox_ffi.bindings.kotlin]
 package_name = "uniffi.sealbox_ffi"
 cdylib_name = "sealbox_ffi"
 android = true

@@ -1,11 +1,10 @@
 use std::fmt;
 use std::path::Path;
-use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, RwLock};
 
 use sealbox_core::{
     SealBoxError,
-    archive::{ArchiveEntry, ArchiveSummary, ExtractOptions, ProgressEvent},
+    archive::{ArchiveEntry, ArchiveSummary, ExtractOptions},
     engine::{ArchiveEngine, ArchiveSource},
     password::{PasswordVault, RankingContext, SecretPassword},
     preview::{
@@ -21,6 +20,7 @@ use sealbox_core::{
 
 use crate::{
     callbacks::{FfiCancelToken, FfiProgressListener},
+    cancel_progress::make_progress_cb,
     error::FfiError,
     tree::{
         build_breadcrumbs, read_tree_dir_len, read_tree_dir_page, read_tree_filtered_count,
@@ -33,11 +33,6 @@ use crate::{
     },
     vault::FfiPasswordVault,
 };
-
-/// Minimum interval between forwarded JNI/FFI progress callbacks to avoid callback storms.
-const PROGRESS_THROTTLE_INTERVAL: Duration = Duration::from_millis(100);
-/// Minimum progress delta (in per-mille, 10 = 1%) that bypasses the time throttle.
-const PROGRESS_THROTTLE_MIN_PER_MILLE_DELTA: u32 = 10;
 
 pub(crate) fn build_fd_source(fd: i32, display_name: String) -> Result<ArchiveSource, FfiError> {
     #[cfg(unix)]
@@ -70,70 +65,6 @@ fn extract_extension(path: &str) -> String {
         .rsplit_once('.')
         .map(|(_, ext)| ext.to_ascii_lowercase())
         .unwrap_or_default()
-}
-
-struct ProgressThrottleState {
-    last_emitted_at: Option<Instant>,
-    last_per_mille: Option<u32>,
-}
-
-pub(crate) fn make_throttled_progress_cb(
-    listener: Option<Arc<dyn FfiProgressListener>>,
-    min_interval: Duration,
-) -> Box<dyn Fn(ProgressEvent) + Send + Sync> {
-    match listener {
-        Some(cb) => {
-            let state = Mutex::new(ProgressThrottleState {
-                last_emitted_at: None,
-                last_per_mille: None,
-            });
-            Box::new(move |event: ProgressEvent| {
-                let is_complete =
-                    event.total_bytes > 0 && event.completed_bytes >= event.total_bytes;
-                let per_mille = if event.total_bytes > 0 {
-                    let ratio = (event.completed_bytes.min(event.total_bytes) as u128)
-                        .saturating_mul(1_000)
-                        / (event.total_bytes as u128);
-                    ratio as u32
-                } else {
-                    0
-                };
-
-                let should_emit = {
-                    let now = Instant::now();
-                    let mut guard = state.lock().unwrap_or_else(|e| e.into_inner());
-                    let first = guard.last_emitted_at.is_none();
-                    let elapsed_ok = guard
-                        .last_emitted_at
-                        .is_some_and(|t| now.saturating_duration_since(t) >= min_interval);
-                    let delta_ok = event.total_bytes > 0
-                        && guard.last_per_mille.is_some_and(|prev| {
-                            per_mille.saturating_sub(prev) >= PROGRESS_THROTTLE_MIN_PER_MILLE_DELTA
-                        });
-
-                    if first || is_complete || elapsed_ok || delta_ok {
-                        guard.last_emitted_at = Some(now);
-                        guard.last_per_mille = Some(per_mille);
-                        true
-                    } else {
-                        false
-                    }
-                };
-
-                // Invoke foreign callback strictly outside the mutex to prevent re-entrancy deadlocks.
-                if should_emit {
-                    cb.on_progress(event.into());
-                }
-            })
-        }
-        None => Box::new(|_| {}),
-    }
-}
-
-fn make_progress_cb(
-    listener: Option<Arc<dyn FfiProgressListener>>,
-) -> Box<dyn Fn(ProgressEvent) + Send + Sync> {
-    make_throttled_progress_cb(listener, PROGRESS_THROTTLE_INTERVAL)
 }
 
 /// Persistent open archive session keeping heavy entry trees and native handles inside Rust.
@@ -456,7 +387,7 @@ impl FfiArchiveEngine {
             password.map(SecretPassword::expose),
             &core_opts,
             cancel.inner(),
-            on_progress.as_ref(),
+            &on_progress,
         )?;
         Ok(())
     }
@@ -475,7 +406,7 @@ impl FfiArchiveEngine {
             password.map(SecretPassword::expose),
             threads,
             cancel.inner(),
-            on_progress.as_ref(),
+            &on_progress,
         )?;
         Ok(())
     }
