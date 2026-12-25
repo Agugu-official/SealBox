@@ -12,20 +12,28 @@ fn main() {
 
     #[cfg(feature = "native-engine")]
     {
-        let env_disables_unrar = std::env::var("SEALBOX_ENABLE_UNRAR")
-            .ok()
-            .is_some_and(|v| {
-                matches!(
-                    v.trim().to_ascii_lowercase().as_str(),
-                    "0" | "off" | "false" | "no"
-                )
-            });
-        let enable_unrar = !cfg!(feature = "foss") && !env_disables_unrar;
+        // Cargo is authoritative. An environment override is only a consistency
+        // check, never an independent switch for the linked native adapter.
+        let enable_unrar = !cfg!(feature = "foss");
+        if let Some(value) = std::env::var_os("SEALBOX_ENABLE_UNRAR") {
+            let requested = match value.to_string_lossy().trim().to_ascii_lowercase().as_str() {
+                "1" | "on" | "true" | "yes" => true,
+                "0" | "off" | "false" | "no" => false,
+                _ => panic!("SEALBOX_ENABLE_UNRAR must be ON or OFF"),
+            };
+            assert_eq!(
+                requested, enable_unrar,
+                "SEALBOX_ENABLE_UNRAR conflicts with the Cargo flavor; use OFF with --features foss or ON without foss"
+            );
+        }
 
         // Always build Release profile so MSVC links release CRT (/MD) matching Rust's msvcrt.lib.
         let dst = cmake::Config::new("../../engine/sealbox-engine-7z")
             .profile("Release")
-            .define("SEALBOX_ENABLE_UNRAR", if enable_unrar { "ON" } else { "OFF" })
+            .define(
+                "SEALBOX_ENABLE_UNRAR",
+                if enable_unrar { "ON" } else { "OFF" },
+            )
             .build();
         println!("cargo:rustc-link-search=native={}/lib", dst.display());
         println!("cargo:rustc-link-lib=static=sealbox_engine_7z");

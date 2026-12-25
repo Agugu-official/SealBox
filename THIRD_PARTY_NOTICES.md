@@ -1,6 +1,13 @@
 # Third-Party Notices & Dual-Flavor Licensing
 
-SealBox source code is licensed under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**. See [LICENSE](LICENSE) for the full license text.
+Licensing depends on the component. The following terms cover SealBox's own code. Bundled assets, dependencies and the dynamically loaded archive library retain their upstream licenses.
+
+| Source component | License |
+| --- | --- |
+| C++ adapter (`engine/sealbox-engine-7z`), `sealbox-7z-sys`, `sealbox-core`, `sealbox-sdk`, `sealbox-cli` and `sealbox-ffi` | [Apache-2.0](LICENSE-APACHE) **OR** [MIT](LICENSE-MIT), at your option |
+| Desktop frontend (`sealbox-desktop`) | [GPL-3.0-or-later](LICENSE). The combined desktop binary uses Slint's GPLv3 option. |
+
+The `sealbox-ffi` crate uses Mozilla's [UniFFI](https://github.com/mozilla/uniffi-rs) under [MPL-2.0](https://www.mozilla.org/MPL/2.0/). Its license applies to the covered files. The Rust crate licenses do not replace it.
 
 This document summarizes the licenses of native and Rust third-party components incorporated into or dynamically loaded by SealBox, as well as the strict licensing boundary between SealBox's **`full`** and **`foss`** distribution flavors.
 
@@ -8,12 +15,12 @@ This document summarizes the licenses of native and Rust third-party components 
 
 ## 1. Dual-Flavor Distribution (`full` vs `foss`) & UnRAR Isolation
 
-SealBox maintains two strictly separated build flavors controlled by the `SEALBOX_ENABLE_UNRAR` CMake/environment boundary and the `sealbox-core/foss` (`sealbox-7z-sys/foss`, `sealbox-ffi/foss`) Cargo feature:
+Cargo selects the adapter flavor. The desktop forwards `foss` via the SDK to the core. The CLI and FFI forward it directly to the core. The core forwards it to `sealbox-7z-sys`, which sets the CMake switch. A conflicting `SEALBOX_ENABLE_UNRAR` environment setting fails the build. The separately built 7-Zip library must match this selection.
 
 | Flavor | Engine & Build Configuration | RAR / RAR5 Decompression | License Compliance Scope |
 | :--- | :--- | :--- | :--- |
 | **`full`** (default) | `SEALBOX_ENABLE_UNRAR=ON`, `scripts/build-7z.ps1` (default), `scripts/package-win-portable.ps1` | Enabled (read/extract only via `7z.dll` / `7z.so` / `7z.dylib`) | Includes the non-OSI **unRAR license restriction** (GitHub Releases / direct downloads) |
-| **`foss`** | `SEALBOX_ENABLE_UNRAR=OFF`, Cargo `--features sealbox-core/foss` (or `sealbox-ffi/foss`), `scripts/build-7z.ps1 -Foss`, `scripts/package-win-portable.ps1 -Foss` | **Excluded** (RAR objects stripped from `7z.dll` / `7z.so` / `7z.dylib` and disabled in `sealbox-engine-7z`) | **Pure OSI-approved open-source & public-domain components only** (suitable for F-Droid and strict FOSS channels) |
+| **`foss`** | `SEALBOX_ENABLE_UNRAR=OFF`, Cargo `--features foss` for each top-level package, `scripts/build-7z.ps1 -Foss`, `scripts/package-win-portable.ps1 -Foss` | **Excluded** (RAR objects stripped from `7z.dll` / `7z.so` / `7z.dylib` and disabled in `sealbox-engine-7z`) | **Pure OSI-approved open-source & public-domain components only** (suitable for F-Droid and strict FOSS channels) |
 
 ### unRAR License Restriction (`full` flavor ONLY — excluded from `foss`)
 
@@ -31,6 +38,8 @@ SealBox uses unRAR decompression strictly for reading/extracting existing RAR ar
 ## 2. Native Archive Engine: `7-Zip` & `mcmilk/7-Zip-zstd`
 
 SealBox's thin C++17 COM adapter (`engine/sealbox-engine-7z`) dynamically loads the native `7z.dll` / `7z.so` / `7z.dylib` shared library at runtime and discovers formats through 7-Zip v23+ COM vtables. By default, SealBox builds against [`mcmilk/7-Zip-zstd`](https://github.com/mcmilk/7-Zip-zstd) (default tag `v26.05-v1.5.7-R1` in `scripts/build-7z.ps1`, `scripts/build-7z.sh`, and `android/scripts/build-android-native.ps1`), and also supports building against upstream official 7-Zip ([`ip7z/7zip`](https://github.com/ip7z/7zip)) via `-Upstream official` / `--upstream official`.
+
+The Windows, Linux and macOS archive libraries (`7z.dll`, `7z.so` and `7z.dylib`) are distributed separately from the adapter. See the [upstream distribution terms](https://www.7-zip.org/license.txt), [LGPL v2.1 text](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) and [source for the default 7-Zip-zstd release](https://github.com/mcmilk/7-Zip-zstd/tree/v26.05-v1.5.7-R1).
 
 ### Upstream 7-Zip
 - **Copyright**: Copyright (C) 1999–2026 Igor Pavlov ([https://www.7-zip.org/](https://www.7-zip.org/))
@@ -67,7 +76,7 @@ SealBox's thin C++17 COM adapter (`engine/sealbox-engine-7z`) dynamically loads 
 
 - **Component**: **`slint`** and **`slint-build`** (SixtyFPS GmbH, [https://slint.dev/](https://slint.dev/)), used by `crates/sealbox-desktop`.
 - **Upstream Multi-License**: `GPL-3.0-only OR LicenseRef-Slint-Royalty-free-2.0 OR LicenseRef-Slint-Software-3.0`
-- **Usage in SealBox**: SealBox is open-source software licensed under `GPL-3.0-or-later` and distributes `sealbox-desktop` with Slint under the **GNU General Public License v3.0 (`GPL-3.0-only`)** option (making the combined `sealbox-desktop` binary subject to GPLv3 terms). Commercial and Royalty-Free licenses for Slint remain available directly from SixtyFPS GmbH.
+- **Usage in SealBox**: The desktop frontend source uses `GPL-3.0-or-later`. The combined desktop binary is distributed under GPLv3, using [Slint's GPL-3.0-only option](https://slint.dev/pricing.html).
 
 ---
 
@@ -89,7 +98,7 @@ Direct third-party dependencies declared in the root workspace [`Cargo.toml`](Ca
 | **Native File Dialogs** | `rfd` | `MIT` |
 | **CLI & Build / Platform Glue** | `clap`, `windows-sys`, `cmake` | `MIT OR Apache-2.0` |
 
-> **Note**: `MPL-2.0` (used by `uniffi` in `sealbox-ffi`) is compatible with `GPL-3.0-or-later`. To audit the complete resolved transitive Rust dependency graph and licenses locked in `Cargo.lock`, run `cargo metadata --format-version 1`.
+The complete resolved Rust dependency graph and declared licenses can be inspected with `cargo metadata --locked --format-version 1`.
 
 ---
 

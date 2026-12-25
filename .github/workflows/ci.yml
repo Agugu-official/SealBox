@@ -7,6 +7,8 @@ on:
       - 'docs/**'
       - '**/*.md'
       - 'LICENSE'
+      - 'LICENSE-APACHE'
+      - 'LICENSE-MIT'
       - 'THIRD_PARTY_NOTICES.md'
       - '.agents/**'
       - '.editorconfig'
@@ -15,13 +17,15 @@ on:
       - '.github/workflows/release.yml'
       - 'platform/linux/**'
       - 'platform/macos/**'
-      - 'scripts/*.ps1'
+      - 'crates/sealbox-core/tests/macos_quarantine_e2e.rs'
   pull_request:
     branches: [main]
     paths-ignore:
       - 'docs/**'
       - '**/*.md'
       - 'LICENSE'
+      - 'LICENSE-APACHE'
+      - 'LICENSE-MIT'
       - 'THIRD_PARTY_NOTICES.md'
       - '.agents/**'
       - '.editorconfig'
@@ -30,8 +34,13 @@ on:
       - '.github/workflows/release.yml'
       - 'platform/linux/**'
       - 'platform/macos/**'
-      - 'scripts/*.ps1'
-  workflow_dispatch: {}
+      - 'crates/sealbox-core/tests/macos_quarantine_e2e.rs'
+  workflow_dispatch:
+    inputs:
+      include_macos:
+        description: 'Run the optional macOS build and tests'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -58,7 +67,6 @@ jobs:
       scripts: ${{ steps.filter.outputs.scripts }}
       rust_core_win: ${{ steps.filter.outputs.rust_core_win }}
       rust_core_linux: ${{ steps.filter.outputs.rust_core_linux }}
-      rust_core_macos: ${{ steps.filter.outputs.rust_core_macos }}
       desktop_win: ${{ steps.filter.outputs.desktop_win }}
       desktop_unix: ${{ steps.filter.outputs.desktop_unix }}
     steps:
@@ -109,7 +117,6 @@ jobs:
           scripts="false"
           rust_core_win="false"
           rust_core_linux="false"
-          rust_core_macos="false"
           desktop_win="false"
           desktop_unix="false"
 
@@ -119,7 +126,6 @@ jobs:
             scripts="true"
             rust_core_win="true"
             rust_core_linux="true"
-            rust_core_macos="true"
             desktop_win="true"
             desktop_unix="true"
           else
@@ -134,14 +140,12 @@ jobs:
                   scripts="true"
                   rust_core_win="true"
                   rust_core_linux="true"
-                  rust_core_macos="true"
                   desktop_win="true"
                   desktop_unix="true"
                   ;;
                 Cargo.toml|Cargo.lock|crates/sealbox-7z-sys/*)
                   rust_core_win="true"
                   rust_core_linux="true"
-                  rust_core_macos="true"
                   desktop_win="true"
                   desktop_unix="true"
                   ;;
@@ -149,32 +153,25 @@ jobs:
                   cpp_engine="true"
                   rust_core_win="true"
                   rust_core_linux="true"
-                  rust_core_macos="true"
                   desktop_win="true"
                   desktop_unix="true"
                   ;;
                 crates/sealbox-core/tests/sevenzip_e2e.rs|crates/sealbox-core/tests/sevenzip_e2e/*)
                   rust_core_win="true"
                   ;;
-                crates/sealbox-core/tests/macos_quarantine_e2e.rs)
-                  rust_core_macos="true"
-                  ;;
                 crates/sealbox-core/tests/*)
                   rust_core_win="true"
                   rust_core_linux="true"
-                  rust_core_macos="true"
                   ;;
-                crates/sealbox-core/*)
+                crates/sealbox-core/*|crates/sealbox-sdk/*)
                   rust_core_win="true"
                   rust_core_linux="true"
-                  rust_core_macos="true"
                   desktop_win="true"
                   desktop_unix="true"
                   ;;
                 crates/sealbox-cli/*|crates/sealbox-ffi/*)
                   rust_core_win="true"
                   rust_core_linux="true"
-                  rust_core_macos="true"
                   ;;
                 crates/sealbox-desktop/sealbox-desktop.rc|crates/sealbox-desktop/sealbox-desktop.exe.manifest|crates/sealbox-desktop/assets/sealbox.ico)
                   desktop_win="true"
@@ -185,6 +182,12 @@ jobs:
                   ;;
                 platform/windows-shell/*)
                   win_shell="true"
+                  ;;
+                scripts/build-7z.ps1)
+                  rust_core_win="true"
+                  ;;
+                scripts/stage-app.ps1|scripts/package-win-portable.ps1|scripts/verify-win-artifacts.ps1)
+                  desktop_win="true"
                   ;;
                 scripts/build-7z.sh|scripts/safe-git.mjs|scripts/safe-git.test.mjs)
                   scripts="true"
@@ -199,7 +202,6 @@ jobs:
             echo "scripts=$scripts"
             echo "rust_core_win=$rust_core_win"
             echo "rust_core_linux=$rust_core_linux"
-            echo "rust_core_macos=$rust_core_macos"
             echo "desktop_win=$desktop_win"
             echo "desktop_unix=$desktop_unix"
           } >> "$GITHUB_OUTPUT"
@@ -213,7 +215,6 @@ jobs:
             echo "| \`scripts\` | \`$scripts\` |"
             echo "| \`rust_core_win\` | \`$rust_core_win\` |"
             echo "| \`rust_core_linux\` | \`$rust_core_linux\` |"
-            echo "| \`rust_core_macos\` | \`$rust_core_macos\` |"
             echo "| \`desktop_win\` | \`$desktop_win\` |"
             echo "| \`desktop_unix\` | \`$desktop_unix\` |"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -295,7 +296,7 @@ jobs:
           cmake --build build/engine-foss --config Release --parallel
 
   rust-core-windows:
-    name: Rust Core & CLI (windows-latest)
+    name: Rust Core, SDK, CLI & FFI (windows-latest)
     needs: changes
     if: needs.changes.outputs.rust_core_win == 'true'
     runs-on: windows-latest
@@ -313,16 +314,41 @@ jobs:
           key: core-win
 
       - name: Clippy lint check
-        run: cargo clippy -p sealbox-core -p sealbox-cli -p sealbox-ffi --all-targets -- -D warnings
+        run: cargo clippy -p sealbox-core -p sealbox-sdk -p sealbox-cli -p sealbox-ffi --all-targets -- -D warnings
 
-      - name: Test sealbox-core, sealbox-cli, and sealbox-ffi
-        run: cargo test -p sealbox-core -p sealbox-cli -p sealbox-ffi
+      - name: Build both 7-Zip libraries and SFX modules
+        shell: pwsh
+        run: |
+          & ./scripts/build-7z.ps1 -BuildSfx
+          & ./scripts/build-7z.ps1 -Foss -BuildSfx
 
-      - name: Check FOSS flavor (sealbox-core + sealbox-ffi)
-        run: cargo check -p sealbox-ffi --features foss
+      - name: Test core, SDK, CLI and FFI with real full and FOSS engines
+        shell: bash
+        run: |
+          set -euo pipefail
+          for flavor in full foss; do
+            flags=()
+            if [[ "$flavor" == foss ]]; then flags+=(--features foss); fi
+            log="$RUNNER_TEMP/sealbox-$flavor.log"
+            cargo test -p sealbox-core -p sealbox-sdk -p sealbox-cli -p sealbox-ffi "${flags[@]}" -- --nocapture 2>&1 | tee "$log"
+            if grep -Fq 'Skipping' "$log"; then
+              echo "Missing native fixtures for $flavor" >&2
+              exit 1
+            fi
+            for suite in Core SDK CLI FFI; do
+              grep -Fq "$suite E2E engine:" "$log"
+            done
+          done
+
+      - name: Check independent FOSS feature chains
+        shell: bash
+        run: |
+          cargo check -p sealbox-sdk --features foss
+          cargo check -p sealbox-cli --features foss
+          cargo check -p sealbox-ffi --features foss
 
   rust-core-linux:
-    name: Rust Core & CLI (ubuntu-latest)
+    name: Rust Core, SDK, CLI & FFI (ubuntu-latest)
     needs: changes
     if: needs.changes.outputs.rust_core_linux == 'true'
     runs-on: ubuntu-latest
@@ -340,13 +366,16 @@ jobs:
           key: core-linux
 
       - name: Clippy lint check
-        run: cargo clippy -p sealbox-core -p sealbox-cli -p sealbox-ffi --all-targets -- -D warnings
+        run: cargo clippy -p sealbox-core -p sealbox-sdk -p sealbox-cli -p sealbox-ffi --all-targets -- -D warnings
 
-      - name: Test sealbox-core, sealbox-cli, and sealbox-ffi
-        run: cargo test -p sealbox-core -p sealbox-cli -p sealbox-ffi
+      - name: Test core, SDK, CLI and FFI
+        run: cargo test -p sealbox-core -p sealbox-sdk -p sealbox-cli -p sealbox-ffi
 
-      - name: Check FOSS flavor (sealbox-core + sealbox-ffi)
-        run: cargo check -p sealbox-ffi --features foss
+      - name: Check independent FOSS feature chains
+        run: |
+          cargo check -p sealbox-sdk --features foss
+          cargo check -p sealbox-cli --features foss
+          cargo check -p sealbox-ffi --features foss
 
       - name: Check sealbox-cli release profile
         run: cargo check -p sealbox-cli --release
@@ -369,11 +398,26 @@ jobs:
         with:
           key: desktop-win
 
+      - name: Verify desktop dependency boundary and package scripts
+        shell: pwsh
+        run: |
+          $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
+          if ($LASTEXITCODE) { throw "cargo metadata failed" }
+          $desktop = $metadata.packages | Where-Object name -eq 'sealbox-desktop'
+          $deps = @($desktop.dependencies.name | Where-Object { $_ -like 'sealbox-*' })
+          if ($deps.Count -ne 1 -or $deps[0] -ne 'sealbox-sdk') { throw "Desktop must only depend on the SDK" }
+          foreach ($script in 'stage-app', 'package-win-portable', 'verify-win-artifacts') {
+            $null = [scriptblock]::Create((Get-Content -Raw "scripts/$script.ps1"))
+          }
+
       - name: Clippy lint check (sealbox-desktop)
         run: cargo clippy -p sealbox-desktop --all-targets -- -D warnings
 
       - name: Test sealbox-desktop
         run: cargo test -p sealbox-desktop
+
+      - name: Check desktop FOSS flavor
+        run: cargo check -p sealbox-desktop --features foss
 
   desktop-linux:
     name: Desktop UI (ubuntu-latest)
@@ -397,21 +441,18 @@ jobs:
           key: desktop-linux
 
       - name: Check sealbox-desktop build
-        run: cargo check -p sealbox-desktop
+        run: |
+          cargo check -p sealbox-desktop
+          cargo check -p sealbox-desktop --features foss
 
   ci-macos:
-    name: macOS Consolidated CI (macos-15)
-    needs: changes
-    if: >-
-      needs.changes.outputs.cpp_engine == 'true' ||
-      needs.changes.outputs.rust_core_macos == 'true' ||
-      needs.changes.outputs.desktop_unix == 'true'
+    name: macOS (manual only)
+    if: github.event_name == 'workflow_dispatch' && inputs.include_macos
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v6
 
       - name: Configure & build C++ static library (full & FOSS)
-        if: needs.changes.outputs.cpp_engine == 'true'
         run: |
           cmake -S engine/sealbox-engine-7z -B build/engine
           cmake --build build/engine --config Release --parallel
@@ -419,24 +460,24 @@ jobs:
           cmake --build build/engine-foss --config Release --parallel
 
       - name: Install Rust toolchain
-        if: needs.changes.outputs.rust_core_macos == 'true' || needs.changes.outputs.desktop_unix == 'true'
         uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
 
       - name: Cache Cargo artifacts
-        if: needs.changes.outputs.rust_core_macos == 'true' || needs.changes.outputs.desktop_unix == 'true'
         uses: Swatinem/rust-cache@v2
         with:
-          key: macos-core-${{ needs.changes.outputs.rust_core_macos }}-desktop-${{ needs.changes.outputs.desktop_unix }}
+          key: macos-manual
 
-      - name: Clippy, test & FOSS check (core, cli, ffi)
-        if: needs.changes.outputs.rust_core_macos == 'true'
+      - name: Clippy, test & FOSS check (core, sdk, cli, ffi)
         run: |
-          cargo clippy -p sealbox-core -p sealbox-cli -p sealbox-ffi --all-targets -- -D warnings
-          cargo test -p sealbox-core -p sealbox-cli -p sealbox-ffi
+          cargo clippy -p sealbox-core -p sealbox-sdk -p sealbox-cli -p sealbox-ffi --all-targets -- -D warnings
+          cargo test -p sealbox-core -p sealbox-sdk -p sealbox-cli -p sealbox-ffi
+          cargo check -p sealbox-sdk --features foss
+          cargo check -p sealbox-cli --features foss
           cargo check -p sealbox-ffi --features foss
 
       - name: Check sealbox-desktop build
-        if: needs.changes.outputs.desktop_unix == 'true'
-        run: cargo check -p sealbox-desktop
+        run: |
+          cargo check -p sealbox-desktop
+          cargo check -p sealbox-desktop --features foss

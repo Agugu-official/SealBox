@@ -1,18 +1,13 @@
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use sealbox_core::SealBoxError;
-use sealbox_core::archive::{ArchiveEntry, CancelToken, ConflictPolicy, ExtractOptions};
-use sealbox_core::engine::{ArchiveEngine, ArchiveSource, is_nested_archive_entry};
-use sealbox_core::password::SecretPassword;
-use sealbox_core::preview::{
-    PreviewContent, PreviewLimits, decode_thumbnail_from_bytes, is_supported_image_ext,
+use sealbox_sdk::{
+    ArchiveEntry, CancelToken, PreviewContent, PreviewLimits, SealBoxError, SortOrder,
+    is_nested_archive_entry, is_supported_image_ext, sanitize_archive_path,
 };
-use sealbox_core::security::{SecureTempDir, sanitize_archive_path};
-use sealbox_core::tree::SortOrder;
 use slint::ComponentHandle;
 
 use crate::helpers::{
@@ -26,8 +21,6 @@ use crate::win_native::{DragOutItem, shell_open_path, spawn_background_temp_clea
 use crate::workflows::start_nested_open;
 use crate::{MainWindow, worker};
 
-/// Maximum uncompressed byte cap (256 MiB) for external preview staging and drag-out streaming.
-const MAX_EXTERNAL_PREVIEW_BYTES: u64 = 256 * 1024 * 1024;
 /// Maximum uncompressed byte cap (512 MiB) per virtual file in zero-temp OLE drag-out.
 const MAX_DRAG_OUT_ENTRY_BYTES: u64 = 512 * 1024 * 1024;
 /// Thumbnail dimension box for Gallery View async decoding.
@@ -48,9 +41,7 @@ fn open_preview_for_entry(
         return;
     }
     if entry.is_symlink {
-        app.set_status_text(
-            format!("安全拦截：已禁止预览符号链接条目 {}", entry.path).into(),
-        );
+        app.set_status_text(format!("安全拦截：已禁止预览符号链接条目 {}", entry.path).into());
         return;
     }
 
@@ -180,8 +171,10 @@ fn open_preview_for_entry(
                             let slint_img = {
                                 let st = state.borrow();
                                 let mut cache = st.image_cache.borrow_mut();
-                                let (ins_res, _evicted) =
-                                    cache.insert_with_evictions((tab_id, preview_res.entry_index, false), frame);
+                                let (ins_res, _evicted) = cache.insert_with_evictions(
+                                    (tab_id, preview_res.entry_index, false),
+                                    frame,
+                                );
                                 match ins_res {
                                     Ok(cached) => cached.to_slint_image(),
                                     Err(uncached) => uncached.to_slint_image(),
@@ -312,95 +305,80 @@ pub(crate) fn load_gallery_for_active_tab(app: &MainWindow, state: &SharedState)
     // Spawn a single demand-driven viewport decoder worker that sleeps on `Condvar` until
     // `LazyGalleryGridModel::row_data` requests visible uncached cards—zero O(N) eager decoding.
     let weak = app.as_weak();
-    let _ = std::thread::Builder::new()
-        .name("sealbox-gallery-thumbs".into())
-        .spawn(move || {
-            let limits = PreviewLimits::default();
-            loop {
-                if cancel.is_cancelled() {
-                    break;
-                }
-                let next_entry = {
-                    let (lock, cv) = &*queue;
-                    let Ok(mut guard) = lock.lock() else {
-                        break;
-                    };
-                    while guard.pending.is_empty() && !guard.closed && !cancel.is_cancelled() {
-                        match cv.wait(guard) {
-                            Ok(g) => guard = g,
-                            Err(_) => return,
-                        }
-                    }
-                    if guard.closed || cancel.is_cancelled() {
-                        break;
-                    }
-                    guard.pending.pop_front()
+    let weak_done = app.as_weak();
+    worker::thumbnail_stream_job(
+        session,
+        GALLERY_THUMB_MAX_DIM,
+        cancel,
+        move |cancel| {
+            let (lock, cv) = &*queue;
+            let mut requests = cv
+                .wait_while(lock.lock().ok()?, |q| {
+                    q.pending.is_empty() && !q.closed && !cancel.is_cancelled()
+                })
+                .ok()?;
+            if requests.closed {
+                None
+            } else {
+                requests.pending.pop_front()
+            }
+        },
+        move |entry_index, image| {
+            let decoded_frame = image.map(CachedRgbaFrame::from_decoded);
+            let weak_ui = weak.clone();
+            let _ = slint::invoke_from_event_loop(move || {
+                let (Some(_app), Some(state)) = (weak_ui.upgrade(), upgrade_ui_state()) else {
+                    return;
                 };
-                let Some(entry_index) = next_entry else {
-                    continue;
-                };
-                if cancel.is_cancelled() {
-                    break;
-                }
-
-                let decoded_frame = session
-                    .extract_entry_to_mem(entry_index, limits.max_image_compressed_bytes, &cancel)
-                    .ok()
-                    .and_then(|bytes| {
-                        if cancel.is_cancelled() {
-                            return None;
-                        }
-                        decode_thumbnail_from_bytes(
-                            &bytes,
-                            GALLERY_THUMB_MAX_DIM,
-                            GALLERY_THUMB_MAX_DIM,
-                            &limits,
-                        )
-                        .ok()
-                        .map(CachedRgbaFrame::from_decoded)
-                    });
-
-                if cancel.is_cancelled() {
-                    break;
-                }
-
-                let weak_ui = weak.clone();
-                let _ = slint::invoke_from_event_loop(move || {
-                    let (Some(_app), Some(state)) = (weak_ui.upgrade(), upgrade_ui_state()) else {
+                let (gallery_model, evicted_entries) = {
+                    let st = state.borrow();
+                    // CRITICAL: Check BOTH generation AND live tab existence so closed/switched
+                    // tabs can NEVER resurrect RGBA frames into `ByteCappedImageCache`!
+                    if st.gallery.generation != generation
+                        || st.gallery.tab_id != Some(tab_id)
+                        || st.tabs.borrow().tab(tab_id).is_none()
+                    {
                         return;
-                    };
-                    let (gallery_model, evicted_entries) = {
-                        let st = state.borrow();
-                        // CRITICAL: Check BOTH generation AND live tab existence so closed/switched
-                        // tabs can NEVER resurrect RGBA frames into `ByteCappedImageCache`!
-                        if st.gallery.generation != generation
-                            || st.gallery.tab_id != Some(tab_id)
-                            || st.tabs.borrow().tab(tab_id).is_none()
-                        {
-                            return;
-                        }
-                        let mut evicted_entries = Vec::new();
-                        if let Some(frame) = decoded_frame {
-                            let mut cache = st.image_cache.borrow_mut();
-                            let (_, evicted) =
-                                cache.insert_with_evictions((tab_id, entry_index, true), frame);
-                            for (ev_tid, ev_idx, ev_is_thumb) in evicted {
-                                if ev_tid == tab_id && ev_is_thumb && ev_idx != entry_index {
-                                    evicted_entries.push(ev_idx);
-                                }
+                    }
+                    let mut evicted_entries = Vec::new();
+                    if let Some(frame) = decoded_frame {
+                        let mut cache = st.image_cache.borrow_mut();
+                        let (_, evicted) =
+                            cache.insert_with_evictions((tab_id, entry_index, true), frame);
+                        for (ev_tid, ev_idx, ev_is_thumb) in evicted {
+                            if ev_tid == tab_id && ev_is_thumb && ev_idx != entry_index {
+                                evicted_entries.push(ev_idx);
                             }
                         }
-                        (Rc::clone(&st.gallery_model), evicted_entries)
+                    } else {
+                        // A fresh repaint must not submit the same corrupt file forever.
+                        st.gallery_model.mark_thumbnail_unavailable(entry_index);
+                        return;
+                    }
+                    (Rc::clone(&st.gallery_model), evicted_entries)
+                };
+                gallery_model.notify_entry_updated(entry_index);
+                for ev_idx in evicted_entries {
+                    gallery_model.notify_entry_updated(ev_idx);
+                }
+            });
+        },
+        move |result| {
+            if result.is_err() {
+                let _ = slint::invoke_from_event_loop(move || {
+                    let (Some(app), Some(state)) = (weak_done.upgrade(), upgrade_ui_state()) else {
+                        return;
                     };
-                    gallery_model.notify_entry_updated(entry_index);
-                    for ev_idx in evicted_entries {
-                        gallery_model.notify_entry_updated(ev_idx);
+                    let st = state.borrow();
+                    if st.gallery.generation == generation && st.gallery.tab_id == Some(tab_id) {
+                        st.gallery_model.stop_thumbnail_loading();
+                        app.set_status_text("无法启动缩略图加载任务".into());
                     }
                 });
             }
-        });
+        },
+    );
 }
-
 
 // ============================================================================
 // Fast OLE Drag-Out & Virtual Clipboard Builder
@@ -508,7 +486,6 @@ pub(crate) fn build_clipboard_items(state: &SharedState) -> Result<Vec<DragOutIt
         "请选择至少一个常规文件条目（暂不支持直接复制文件夹或符号链接到剪贴板）",
     )
 }
-
 
 pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &SharedState) {
     // navigate-up()
@@ -866,9 +843,9 @@ pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &
                 // Double-clicking a FileListRow fires `clicked` twice before `double-clicked`.
                 // Preserve selection on the rapid 2nd click of the same row so opening/previewing
                 // does not immediately deselect the row.
-                let is_rapid_repeat = guard
-                    .last_row_click
-                    .is_some_and(|(prev_r, at)| prev_r == r && now.duration_since(at) <= Duration::from_millis(500));
+                let is_rapid_repeat = guard.last_row_click.is_some_and(|(prev_r, at)| {
+                    prev_r == r && now.duration_since(at) <= Duration::from_millis(500)
+                });
                 guard.last_row_click = Some((r, now));
                 if let Some(tab) = guard.tabs.borrow_mut().active_tab_mut() {
                     let already_selected = tab.view.get_row(r).is_some_and(|row| row.selected);
@@ -937,9 +914,7 @@ pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &
                 open_preview_for_entry(app, st, entry, false);
             }
             Some(Action::RejectSymlink(path)) => {
-                app.set_status_text(
-                    format!("安全拦截：已禁止直接打开符号链接条目 {path}").into(),
-                );
+                app.set_status_text(format!("安全拦截：已禁止直接打开符号链接条目 {path}").into());
             }
             None => {}
         }
@@ -979,7 +954,8 @@ pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &
                     }
                     Some(p) => (p + delta).clamp(0, total - 1),
                 };
-                if let Some(next_entry) = guard.gallery_model.entry_index_at_pos(next_pos as usize) {
+                if let Some(next_entry) = guard.gallery_model.entry_index_at_pos(next_pos as usize)
+                {
                     guard.gallery.selected_entry_index = Some(next_entry);
                     if let Some(tab) = guard.tabs.borrow_mut().active_tab_mut() {
                         tab.view.clear_selection();
@@ -1311,7 +1287,14 @@ pub(crate) fn wire_preview_callbacks(app: &MainWindow, state: &SharedState) {
                 let entry = guard.preview.entry.clone();
                 let tm = guard.tabs.borrow();
                 tm.active_tab().and_then(|tab| {
-                    entry.map(|e| (tab.tab_id, tab.archive_path.clone(), tab.password.clone(), e))
+                    entry.map(|e| {
+                        (
+                            tab.tab_id,
+                            tab.archive_path.clone(),
+                            tab.password.clone(),
+                            e,
+                        )
+                    })
                 })
             };
             let Some((tab_id, archive_path, password, entry)) = target else {
@@ -1324,79 +1307,39 @@ pub(crate) fn wire_preview_callbacks(app: &MainWindow, state: &SharedState) {
             app.set_status_text(format!("正在安全提取以使用外部程序打开：{}", entry.path).into());
 
             let weak_done = app.as_weak();
-            let _ = std::thread::Builder::new()
-                .name("sealbox-external-open".into())
-                .spawn(move || {
-                    let result = (|| -> sealbox_core::Result<(SecureTempDir, PathBuf)> {
-                        let clean_rel = sanitize_archive_path(&entry.path)?;
-                        let leaf = clean_rel
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .ok_or_else(|| SealBoxError::UnsafePath(entry.path.clone()))?
-                            .to_string();
-                        let temp_dir = SecureTempDir::with_prefix("preview")?;
-                        let out_dir = temp_dir.path().to_string_lossy().into_owned();
-                        let opts = ExtractOptions {
-                            output_dir: out_dir,
-                            selected_indices: vec![entry.index],
-                            conflict_policy: ConflictPolicy::Overwrite,
-                            preserve_paths: false,
-                            threads: 0,
-                            max_total_uncompressed_bytes: Some(MAX_EXTERNAL_PREVIEW_BYTES),
-                            filter_junk: false,
-                        };
-                        let source = ArchiveSource::Path(archive_path.to_string_lossy().into_owned());
-                        let cancel = CancelToken::new();
-                        engine.extract(
-                            &source,
-                            password.as_ref().map(SecretPassword::expose),
-                            &opts,
-                            &cancel,
-                            &|_| {},
-                        )?;
-                        let extracted = temp_dir.path().join(&leaf);
-                        if !extracted.is_file() {
-                            return Err(SealBoxError::NotFound(format!(
-                                "extracted external preview file missing: {leaf}"
-                            )));
+            worker::external_preview_job(engine, archive_path, password, entry, move |result| {
+                let _ = slint::invoke_from_event_loop(move || {
+                    let (Some(app), Some(st)) = (weak_done.upgrade(), upgrade_ui_state()) else {
+                        if let Ok((temp_dir, _)) = result {
+                            spawn_background_temp_cleanup(temp_dir);
                         }
-                        Ok((temp_dir, extracted))
-                    })();
-
-                    let _ = slint::invoke_from_event_loop(move || {
-                        let (Some(app), Some(st)) = (weak_done.upgrade(), upgrade_ui_state()) else {
-                            if let Ok((temp_dir, _)) = result {
+                        return;
+                    };
+                    match result {
+                        Ok((temp_dir, file_path)) => {
+                            let mut guard = st.borrow_mut();
+                            let Some(stack) = guard.sessions.get_mut(&tab_id) else {
                                 spawn_background_temp_cleanup(temp_dir);
-                            }
-                            return;
-                        };
-                        match result {
-                            Ok((temp_dir, file_path)) => {
-                                let open_res = shell_open_path(&file_path);
-                                {
-                                    let mut guard = st.borrow_mut();
-                                    if let Some(stack) = guard.sessions.get_mut(&tab_id) {
-                                        stack.external_temps.push(temp_dir);
-                                    } else {
-                                        spawn_background_temp_cleanup(temp_dir);
-                                    }
+                                return;
+                            };
+                            stack.external_temps.push(temp_dir);
+                            drop(guard);
+                            let open_res = shell_open_path(&file_path);
+                            match open_res {
+                                Ok(()) => app.set_status_text(
+                                    format!("已使用系统程序打开：{}", file_path.display()).into(),
+                                ),
+                                Err(err) => {
+                                    app.set_status_text(format!("外部打开失败：{err}").into())
                                 }
-                                match open_res {
-                                    Ok(()) => app.set_status_text(
-                                        format!("已使用系统程序打开：{}", file_path.display())
-                                            .into(),
-                                    ),
-                                    Err(err) => app.set_status_text(
-                                        format!("外部打开失败：{err}").into(),
-                                    ),
-                                }
-                            }
-                            Err(err) => {
-                                app.set_status_text(format!("提取外部预览文件失败：{err}").into());
                             }
                         }
-                    });
+                        Err(err) => {
+                            app.set_status_text(format!("提取外部预览文件失败：{err}").into());
+                        }
+                    }
                 });
+            });
         });
     }
 }

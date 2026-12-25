@@ -26,6 +26,11 @@ mod tree;
 mod types;
 mod vault;
 
+const _: () = assert!(
+    cfg!(feature = "foss") == sealbox_core::FOSS,
+    "sealbox-ffi and sealbox-core must use the same foss feature"
+);
+
 pub use callbacks::{FfiCancelToken, FfiProgressListener, FfiSyncTransport};
 pub use engine::{FfiArchiveEngine, FfiArchiveSession};
 pub use error::FfiError;
@@ -139,6 +144,14 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+
+    fn native_dll() -> PathBuf {
+        let flavor = if cfg!(feature = "foss") { "win-x64-foss" } else { "win-x64" };
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../build/native")
+            .join(flavor)
+            .join("7z.dll")
+    }
 
     struct TestDir(PathBuf);
 
@@ -490,18 +503,13 @@ mod tests {
             sevenzip::SevenZipEngine,
         };
 
-        let dll_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join("build")
-            .join("native")
-            .join("win-x64")
-            .join("7z.dll");
+        let dll_path = native_dll();
         if !dll_path.is_file() {
             println!("Skipping native 7z.dll FFI E2E: {} not found", dll_path.display());
             return;
         }
 
+        eprintln!("FFI E2E engine: {}", dll_path.display());
         let dir = TestDir::new("native-e2e");
         let src_file = dir.path().join("note.txt");
         let src_bytes = b"SealBox FFI E2E secret payload!";
@@ -969,13 +977,7 @@ mod tests {
                 Err(FfiError::UnsupportedFormat { .. })
             ));
 
-            let dll_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                .join("..")
-                .join("..")
-                .join("build")
-                .join("native")
-                .join("win-x64")
-                .join("7z.dll");
+            let dll_path = native_dll();
             if dll_path.is_file() {
                 let ffi_engine = FfiArchiveEngine::load(dll_path.to_string_lossy().into()).unwrap();
                 let dir = TestDir::new("non-unix-fd");

@@ -8,6 +8,9 @@ use core::ffi::{c_char, c_int, c_void};
 
 pub const SEALBOX_7Z_ABI_VERSION: u32 = 3;
 
+/// The adapter flavor selected by this crate's build script.
+pub const FOSS: bool = cfg!(feature = "foss");
+
 #[repr(C)]
 pub struct SbEngine {
     _private: [u8; 0],

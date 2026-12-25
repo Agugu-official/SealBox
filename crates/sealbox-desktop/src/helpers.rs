@@ -3,15 +3,11 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use sealbox_core::archive::{
-    ArchiveFormat, CancelToken, CompressionMethod, ProgressEvent, is_multi_volume_archive,
+use sealbox_sdk::{
+    ArchiveFormat, CancelToken, CodepageId, CompressionMethod, PasswordRecord, ProgressEvent,
+    SecretPassword, SfxFlavor, SortColumn, VaultImportFormat, VaultImportReport,
+    is_multi_volume_archive, is_nested_archive_entry,
 };
-use sealbox_core::encoding::CodepageId;
-use sealbox_core::engine::is_nested_archive_entry;
-use sealbox_core::password::{PasswordRecord, SecretPassword};
-use sealbox_core::sfx::SfxFlavor;
-use sealbox_core::tree::SortColumn;
-use sealbox_core::vault_import::{VaultImportFormat, VaultImportReport};
 #[cfg(windows)]
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use slint::winit_030::{WinitWindowAccessor, winit};
@@ -580,7 +576,7 @@ pub(crate) fn format_recent_items(paths: &[String]) -> ModelRc<RecentItem> {
     ModelRc::new(VecModel::from(items))
 }
 
-pub(crate) fn format_hex_dump(hex: &sealbox_core::preview::HexPreview) -> String {
+pub(crate) fn format_hex_dump(hex: &sealbox_sdk::HexPreview) -> String {
     let mut out = String::with_capacity(hex.lines.len() * 78);
     for (idx, line) in hex.lines.iter().enumerate() {
         if idx > 0 {

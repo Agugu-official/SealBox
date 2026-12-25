@@ -4,10 +4,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use rfd::FileDialog;
-use sealbox_core::archive::{ArchiveFormat, CancelToken, CompressOptions, ConflictPolicy};
-use sealbox_core::filter::FilterOptions;
-use sealbox_core::password::SecretPassword;
-use sealbox_core::task::{PresetStore, format_extension};
+use sealbox_sdk::{
+    ArchiveFormat, CancelToken, CompressOptions, ConflictPolicy, FilterOptions, PresetStore,
+    SecretPassword, format_extension,
+};
 use slint::ComponentHandle;
 
 use crate::helpers::{
@@ -31,7 +31,7 @@ use crate::win_native::{
 };
 use crate::workflows::{
     start_compress_job, start_extract_job, start_inplace_update, start_open_archive,
-    start_reproducible_compress_job, start_test_archive,
+    start_test_archive,
 };
 use crate::{ARCHIVE_DIALOG_EXTENSIONS, MainWindow, save_settings_async, worker};
 
@@ -124,6 +124,8 @@ pub(crate) fn process_dropped_paths(app: &MainWindow, state: &SharedState, paths
                 ..FilterOptions::default()
             },
             high_speed_mode: preset.high_speed,
+            strip_metadata: false,
+            deterministic: false,
             keyfile_path: None,
             sfx_flavor: None,
             sfx_stub_path: None,
@@ -1274,21 +1276,16 @@ pub(crate) fn wire_compress_dialog_callbacks(app: &MainWindow, state: &SharedSta
                     ..FilterOptions::default()
                 },
                 high_speed_mode: app.get_compress_high_speed(),
+                strip_metadata: app.get_compress_strip_metadata(),
+                deterministic: app.get_compress_deterministic(),
                 keyfile_path,
                 sfx_flavor,
                 sfx_stub_path: None,
                 verify_sfx: true,
             };
 
-            let strip_metadata = app.get_compress_strip_metadata();
-            let deterministic = app.get_compress_deterministic();
-
             app.set_compress_dialog_open(false);
-            if strip_metadata || deterministic {
-                start_reproducible_compress_job(&app, &st, req, strip_metadata, deterministic);
-            } else {
-                start_compress_job(&app, &st, req);
-            }
+            start_compress_job(&app, &st, req);
         });
     }
 }

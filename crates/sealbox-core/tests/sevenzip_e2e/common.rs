@@ -7,7 +7,8 @@ use sealbox_core::{sevenzip::SevenZipEngine, sfx::SfxFlavor};
 
 pub(crate) fn workspace_native_dir() -> PathBuf {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    manifest_dir.join("../../build/native/win-x64")
+    let flavor = if cfg!(feature = "foss") { "win-x64-foss" } else { "win-x64" };
+    manifest_dir.join("../../build/native").join(flavor)
 }
 
 pub(crate) fn workspace_native_dll() -> PathBuf {
@@ -27,6 +28,8 @@ pub(crate) fn load_native_engine() -> Option<SevenZipEngine> {
         );
         return None;
     }
+    static LOG_ONCE: std::sync::Once = std::sync::Once::new();
+    LOG_ONCE.call_once(|| eprintln!("Core E2E engine: {}", dll.display()));
     Some(SevenZipEngine::load(&dll).expect("failed to load native 7z.dll"))
 }
 

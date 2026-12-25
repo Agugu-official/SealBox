@@ -1,7 +1,7 @@
 //! Command-line argument parser, response-file reader, and path derivation helpers
 //! for Windows Shell / OS file-manager integration in `sealbox-desktop`.
 //!
-//! Designed to be strictly zero-UI and zero-extra-dependency (`std` + `sealbox-core`).
+//! Designed to be strictly zero-UI and zero-extra-dependency (`std` + `sealbox-sdk`).
 
 use std::collections::HashSet;
 use std::ffi::OsString;
@@ -9,8 +9,9 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use sealbox_core::security::{open_regular_file_read_no_follow, reject_if_symlink_or_reparse};
-use sealbox_core::smart_extract::derive_archive_stem;
+use sealbox_sdk::{
+    derive_archive_stem, open_regular_file_read_no_follow, reject_if_symlink_or_reparse,
+};
 
 /// Maximum permitted size for a `--list-file` selection response file (16 MiB).
 pub const MAX_LIST_FILE_BYTES: u64 = 16 * 1024 * 1024;

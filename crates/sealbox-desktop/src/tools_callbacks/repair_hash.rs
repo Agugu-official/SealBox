@@ -5,8 +5,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use rfd::FileDialog;
-use sealbox_core::archive::CancelToken;
-use sealbox_core::hash::ManifestVerifyStatus;
+use sealbox_sdk::{CancelToken, ManifestVerifyStatus};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::models::format_bytes;

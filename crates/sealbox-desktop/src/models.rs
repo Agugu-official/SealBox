@@ -15,15 +15,12 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use sealbox_core::archive::{ArchiveEntry, ArchiveFormat, ArchiveSummary};
-use sealbox_core::encoding::{CodepageId, remap_mojibake_entry_name};
-use sealbox_core::engine::is_nested_archive_entry;
-use sealbox_core::password::SecretPassword;
-use sealbox_core::preview::{
-    DecodedImage, is_likely_text_ext, is_supported_image_ext, list_image_entry_indices,
+use sealbox_sdk::{
+    ArchiveEntry, ArchiveFormat, ArchiveSummary, CodepageId, DecodedImage, DirTreeEntry,
+    SecretPassword, SecureTempDir, SortColumn, SortOrder, TreeNode, VirtualTree,
+    is_likely_text_ext, is_nested_archive_entry, is_supported_image_ext, list_image_entry_indices,
+    remap_mojibake_entry_name,
 };
-use sealbox_core::security::SecureTempDir;
-use sealbox_core::tree::{DirTreeEntry, SortColumn, SortOrder, TreeNode, VirtualTree};
 use slint::{Image, Model, ModelNotify, ModelTracker, Rgba8Pixel, SharedPixelBuffer};
 
 /// Default hard memory cap for [`ByteCappedImageCache`] (32 MiB across full + thumbnails).
@@ -1545,7 +1542,7 @@ pub struct CachedRgbaFrame {
 }
 
 impl CachedRgbaFrame {
-    /// Zero-copy conversion from [`sealbox_core::preview::DecodedImage`].
+    /// Zero-copy conversion from [`sealbox_sdk::DecodedImage`].
     pub fn from_decoded(decoded: DecodedImage) -> Self {
         Self {
             width: decoded.width,

@@ -3,11 +3,15 @@ name = "sealbox-desktop"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license = "GPL-3.0-or-later"
 description = "Lightweight cross-platform desktop UI (Windows/macOS/Linux) built with Slint."
 
+[features]
+default = []
+foss = ["sealbox-sdk/foss"]
+
 [dependencies]
-sealbox-core = { workspace = true }
+sealbox-sdk = { workspace = true }
 log = { workspace = true }
 slint = { workspace = true, default-features = false, features = [
     "std",

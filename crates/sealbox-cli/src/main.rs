@@ -6,6 +6,11 @@ mod inspect;
 mod tools;
 mod vault;
 
+const _: () = assert!(
+    cfg!(feature = "foss") == sealbox_core::FOSS,
+    "sealbox-cli and sealbox-core must use the same foss feature"
+);
+
 #[cfg(test)]
 mod tests;
 

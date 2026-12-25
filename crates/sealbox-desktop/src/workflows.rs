@@ -1,20 +1,8 @@
-use std::fs;
 use std::path::PathBuf;
-use std::time::Instant;
 
-use sealbox_core::SealBoxError;
-use sealbox_core::archive::{ArchiveEntry, ProgressEvent};
-use sealbox_core::encoding::CodepageId;
-use sealbox_core::engine::ArchiveEngine;
-use sealbox_core::filter::{ArchiveFilter, collect_compress_items_filtered};
-use sealbox_core::keyfile::derive_2fa_password;
-use sealbox_core::password::SecretPassword;
-use sealbox_core::reproducible::{
-    PrivacyPackOptions, apply_deterministic_compress_options, prepare_reproducible_items,
+use sealbox_sdk::{
+    ArchiveEntry, CodepageId, SealBoxError, SecretPassword, SecureTempDir, SmartExtractMode,
 };
-use sealbox_core::security::{SecureTempDir, reject_if_symlink_or_reparse};
-use sealbox_core::sfx::create_sfx_archive;
-use sealbox_core::smart_extract::SmartExtractMode;
 use slint::ComponentHandle;
 
 use crate::helpers::{
@@ -618,10 +606,18 @@ pub(crate) fn start_compress_job(app: &MainWindow, state: &SharedState, req: wor
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| req.output_path.display().to_string());
+    let strip_metadata = req.strip_metadata;
+    let deterministic = req.deterministic;
+    let mode_tag = match (strip_metadata, deterministic) {
+        (true, true) => "隐私脱敏 + 确定性打包",
+        (true, false) => "隐私脱敏打包",
+        (false, true) => "确定性打包",
+        (false, false) => "压缩",
+    };
     let (task_id, cancel) = set_task_running(
         app,
         state,
-        format!("正在压缩 {out_name}"),
+        format!("正在{mode_tag} {out_name}"),
         summarize_paths(&req.inputs),
     );
     let weak_prog = app.as_weak();
@@ -659,6 +655,16 @@ pub(crate) fn start_compress_job(app: &MainWindow, state: &SharedState, req: wor
                         } else {
                             ""
                         };
+                        let exif_note = match done.repro_summary {
+                            Some(plan) if plan.images_stripped_count > 0 => format!(
+                                "，已脱敏 {} 张图片（剥离 {}）",
+                                plan.images_stripped_count,
+                                format_bytes(plan.total_metadata_bytes_stripped)
+                            ),
+                            _ if strip_metadata => "，隐私脱敏已检查".to_string(),
+                            _ => String::new(),
+                        };
+                        let det_note = if deterministic { "，确定性打包" } else { "" };
                         let kf_note = done
                             .keyfile_fingerprint
                             .as_deref()
@@ -667,7 +673,7 @@ pub(crate) fn start_compress_job(app: &MainWindow, state: &SharedState, req: wor
 
                         app.set_status_text(
                             format!(
-                                "压缩完成 → {}（{} 项，{}{vol_note}{hs_note}{sfx_note}{kf_note}，{} ms）",
+                                "压缩完成 → {}（{} 项，{}{vol_note}{hs_note}{sfx_note}{exif_note}{det_note}{kf_note}，{} ms）",
                                 done.output_path.display(),
                                 done.item_count,
                                 format_bytes(done.total_output_bytes),
@@ -690,237 +696,6 @@ pub(crate) fn start_compress_job(app: &MainWindow, state: &SharedState, req: wor
             });
         },
     );
-}
-
-pub(crate) fn start_reproducible_compress_job(
-    app: &MainWindow,
-    state: &SharedState,
-    req: worker::CompressRequest,
-    strip_metadata: bool,
-    deterministic: bool,
-) {
-    let Some(engine) = state.borrow().require_engine(app) else {
-        return;
-    };
-    let out_name = req
-        .output_path
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| req.output_path.display().to_string());
-    let mode_tag = match (strip_metadata, deterministic) {
-        (true, true) => "隐私脱敏 + 确定性打包",
-        (true, false) => "隐私脱敏打包",
-        (false, true) => "确定性打包",
-        (false, false) => "压缩",
-    };
-    let (task_id, cancel) = set_task_running(
-        app,
-        state,
-        format!("正在{mode_tag} {out_name}"),
-        summarize_paths(&req.inputs),
-    );
-    let weak_prog = app.as_weak();
-    let weak_done = app.as_weak();
-
-    struct ReproCompressOutcome {
-        output_path: PathBuf,
-        item_count: usize,
-        total_output_bytes: u64,
-        volume_count: usize,
-        keyfile_fingerprint: Option<String>,
-        repro_summary: sealbox_core::reproducible::ReproduciblePlanSummary,
-        elapsed_ms: u64,
-    }
-
-    let spawn_res = std::thread::Builder::new()
-        .name("sealbox-repro-compress".into())
-        .spawn(move || {
-            let started = Instant::now();
-            let result = (|| -> sealbox_core::Result<ReproCompressOutcome> {
-                if cancel.is_cancelled() {
-                    return Err(SealBoxError::Cancelled);
-                }
-                if req.inputs.is_empty() {
-                    return Err(SealBoxError::NotFound(
-                        "no input files or directories selected for compression".into(),
-                    ));
-                }
-                reject_if_symlink_or_reparse(&req.output_path)?;
-                if req.options.volume_size_bytes.is_some_and(|v| v > 0) {
-                    let mut vol1_os = req.output_path.as_os_str().to_os_string();
-                    vol1_os.push(".001");
-                    reject_if_symlink_or_reparse(&PathBuf::from(vol1_os))?;
-                }
-
-                let mut base_opts = req.options;
-                let mut keyfile_fingerprint = None;
-                if let Some(kf) = req.keyfile_path.as_deref().filter(|p| !p.as_os_str().is_empty()) {
-                    let derived = derive_2fa_password(base_opts.password.as_ref(), kf)?;
-                    keyfile_fingerprint = Some(derived.keyfile_fingerprint);
-                    base_opts.password = Some(derived.derived_password);
-                }
-
-                let archive_filter = ArchiveFilter::new(req.filter.clone());
-                let raw_items = collect_compress_items_filtered(&req.inputs, &archive_filter)?;
-                if raw_items.is_empty() {
-                    return Err(SealBoxError::NotFound(
-                        "no input items remained after applying filter rules".into(),
-                    ));
-                }
-                if cancel.is_cancelled() {
-                    return Err(SealBoxError::Cancelled);
-                }
-
-                let privacy_opts = PrivacyPackOptions {
-                    deterministic,
-                    strip_os_junk: req.filter.exclude_os_junk,
-                    strip_image_metadata: strip_metadata,
-                    strip_owner_metadata: strip_metadata || deterministic,
-                    sort_entries: true,
-                    ..PrivacyPackOptions::default()
-                };
-                let (prepared_items, _repro_staging_guard, repro_summary) =
-                    prepare_reproducible_items(&raw_items, &privacy_opts)?;
-                if prepared_items.is_empty() {
-                    return Err(SealBoxError::NotFound(
-                        "no input items remained after privacy/reproducible preparation".into(),
-                    ));
-                }
-                if cancel.is_cancelled() {
-                    return Err(SealBoxError::Cancelled);
-                }
-
-                let effective_opts =
-                    apply_deterministic_compress_options(&base_opts, &privacy_opts);
-                let on_progress = |ev: ProgressEvent| {
-                    dispatch_progress_to_ui(&weak_prog, task_id, ev);
-                };
-
-                if let Some(flavor) = req.sfx_flavor {
-                    let _ = create_sfx_archive(
-                        &engine,
-                        &req.output_path,
-                        &prepared_items,
-                        &effective_opts,
-                        flavor,
-                        req.sfx_stub_path.as_deref(),
-                        req.verify_sfx,
-                        &cancel,
-                        &on_progress,
-                    )?;
-                } else {
-                    engine.compress(
-                        &req.output_path,
-                        &prepared_items,
-                        &effective_opts,
-                        &cancel,
-                        &on_progress,
-                    )?;
-                }
-
-                // Keep `_repro_staging_guard` alive until compression completes, then drop off-thread.
-                drop(_repro_staging_guard);
-
-                let is_split =
-                    effective_opts.volume_size_bytes.is_some() && req.sfx_flavor.is_none();
-                let (total_bytes, volume_count) = if is_split {
-                    let mut sum = 0u64;
-                    let mut count = 0usize;
-                    for idx in 1..=9_999u32 {
-                        let mut os = req.output_path.as_os_str().to_os_string();
-                        os.push(format!(".{idx:03}"));
-                        match fs::metadata(PathBuf::from(os)) {
-                            Ok(meta) => {
-                                sum = sum.saturating_add(meta.len());
-                                count += 1;
-                            }
-                            Err(_) => break,
-                        }
-                    }
-                    (sum, count)
-                } else {
-                    let len = fs::metadata(&req.output_path).map_or(0, |m| m.len());
-                    (len, usize::from(len > 0))
-                };
-
-                Ok(ReproCompressOutcome {
-                    output_path: req.output_path,
-                    item_count: prepared_items.len(),
-                    total_output_bytes: total_bytes,
-                    volume_count,
-                    keyfile_fingerprint,
-                    repro_summary,
-                    elapsed_ms: started.elapsed().as_millis() as u64,
-                })
-            })();
-
-            let _ = slint::invoke_from_event_loop(move || {
-                let (Some(app), Some(state)) = (weak_done.upgrade(), upgrade_ui_state()) else {
-                    return;
-                };
-                finish_task_bar(&app, &state, task_id);
-
-                match result {
-                    Ok(ReproCompressOutcome {
-                        output_path,
-                        item_count,
-                        total_output_bytes,
-                        volume_count,
-                        keyfile_fingerprint,
-                        repro_summary,
-                        elapsed_ms,
-                    }) => {
-                        let vol_note = if volume_count > 1 {
-                            format!("，共 {volume_count} 分卷")
-                        } else {
-                            String::new()
-                        };
-                        let exif_note = if repro_summary.images_stripped_count > 0 {
-                            format!(
-                                "，已脱敏 {} 张图片（剥离 {}）",
-                                repro_summary.images_stripped_count,
-                                format_bytes(repro_summary.total_metadata_bytes_stripped)
-                            )
-                        } else if strip_metadata {
-                            "，隐私脱敏已检查".to_string()
-                        } else {
-                            String::new()
-                        };
-                        let det_note = if deterministic { "，确定性打包" } else { "" };
-                        let kf_note = keyfile_fingerprint
-                            .as_deref()
-                            .map(|fp| format!("，2FA 密钥指纹 {}…", &fp[..fp.len().min(12)]))
-                            .unwrap_or_default();
-
-                        app.set_status_text(
-                            format!(
-                                "压缩完成 → {}（{} 项，{}{vol_note}{exif_note}{det_note}{kf_note}，{} ms）",
-                                output_path.display(),
-                                item_count,
-                                format_bytes(total_output_bytes),
-                                elapsed_ms
-                            )
-                            .into(),
-                        );
-
-                        if output_path.exists() {
-                            let _ = reveal_in_explorer(&output_path);
-                        }
-                    }
-                    Err(SealBoxError::Cancelled) => {
-                        app.set_status_text("已取消压缩任务".into());
-                    }
-                    Err(err) => {
-                        app.set_status_text(format!("压缩失败：{err}").into());
-                    }
-                }
-            });
-        });
-
-    if let Err(err) = spawn_res {
-        finish_task_bar(app, state, task_id);
-        app.set_status_text(format!("启动打包线程失败：{err}").into());
-    }
 }
 
 pub(crate) fn start_inplace_update(

@@ -7,19 +7,16 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use rfd::FileDialog;
-use sealbox_core::SealBoxError;
-use sealbox_core::archive::{CancelToken, ConflictPolicy, ExtractOptions};
-use sealbox_core::diff::{
-    ArchiveDiffOptions, DiffStatus, diff_archives, extract_changed_entries,
+use sealbox_sdk::{
+    ArchiveDiffOptions, CancelToken, ConflictPolicy, DiffStatus, ExtractOptions, GrepPattern,
+    SealBoxError,
 };
-use sealbox_core::engine::ArchiveSource;
-use sealbox_core::grep::{GrepOptions, GrepPattern, grep_archive};
 use slint::ComponentHandle;
 
 use crate::models::format_bytes;
 use crate::state::{SharedState, upgrade_ui_state};
 use crate::vault_callbacks::find_open_tab_password;
-use crate::{ARCHIVE_DIALOG_EXTENSIONS, MainWindow};
+use crate::{ARCHIVE_DIALOG_EXTENSIONS, MainWindow, worker};
 
 pub(super) fn wire_diff_and_grep_callbacks(app: &MainWindow, state: &SharedState) {
     // ---- Tab 6: Archive Diff (Zero-Extraction Comparison & Changed-Only Extract) ----
@@ -90,19 +87,9 @@ pub(super) fn wire_diff_and_grep_callbacks(app: &MainWindow, state: &SharedState
             app.set_tools_diff_log("".into());
 
             let weak_done = app.as_weak();
-            let spawn_res = std::thread::Builder::new()
-                .name("sealbox-tools-diff".into())
-                .spawn(move || {
-                    let left_src = ArchiveSource::Path(left_path.to_string_lossy().into_owned());
-                    let right_src = ArchiveSource::Path(right_path.to_string_lossy().into_owned());
-                    let result = diff_archives(
-                        &engine,
-                        &left_src,
-                        left_pw.as_ref(),
-                        &right_src,
-                        right_pw.as_ref(),
-                        &opts,
-                    );
+            worker::diff_job(
+                engine, left_path, left_pw, right_path.clone(), right_pw, opts,
+                move |result| {
                     let _ = slint::invoke_from_event_loop(move || {
                         let Some(app) = weak_done.upgrade() else {
                             return;
@@ -189,11 +176,8 @@ pub(super) fn wire_diff_and_grep_callbacks(app: &MainWindow, state: &SharedState
                             }
                         }
                     });
-                });
-            if let Err(err) = spawn_res {
-                app.set_tools_busy(false);
-                app.set_tools_diff_summary(format!("启动对比线程失败：{err}").into());
-            }
+                },
+            );
         });
     }
 
@@ -233,26 +217,24 @@ pub(super) fn wire_diff_and_grep_callbacks(app: &MainWindow, state: &SharedState
             );
 
             let weak_done = app.as_weak();
-            let spawn_res = std::thread::Builder::new()
-                .name("sealbox-tools-diff-extract".into())
-                .spawn(move || {
-                    let right_src = ArchiveSource::Path(right_path.to_string_lossy().into_owned());
-                    let base_opts = ExtractOptions {
-                        output_dir: dest_dir.to_string_lossy().into_owned(),
-                        conflict_policy,
-                        preserve_paths: true,
-                        ..ExtractOptions::default()
-                    };
-                    let result = extract_changed_entries(
-                        &engine,
-                        &right_src,
-                        right_pw.as_ref(),
-                        &report,
-                        &base_opts,
-                        &cancel,
-                        &|_ev| {},
-                    );
+            let base_opts = ExtractOptions {
+                output_dir: dest_dir.to_string_lossy().into_owned(),
+                conflict_policy,
+                preserve_paths: true,
+                ..ExtractOptions::default()
+            };
+            worker::extract_changed_job(
+                engine,
+                right_path,
+                right_pw,
+                report,
+                base_opts,
+                cancel,
+                move |result| {
                     let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(st) = upgrade_ui_state() {
+                            st.borrow_mut().tools_cancel = None;
+                        }
                         let Some(app) = weak_done.upgrade() else {
                             return;
                         };
@@ -272,15 +254,14 @@ pub(super) fn wire_diff_and_grep_callbacks(app: &MainWindow, state: &SharedState
                                 app.set_tools_diff_summary("已取消变更文件提取。".into());
                             }
                             Err(err) => {
-                                app.set_tools_diff_summary(format!("提取变更文件失败：{err}").into());
+                                app.set_tools_diff_summary(
+                                    format!("提取变更文件失败：{err}").into(),
+                                );
                             }
                         }
                     });
-                });
-            if let Err(err) = spawn_res {
-                app.set_tools_busy(false);
-                app.set_tools_diff_summary(format!("启动提取线程失败：{err}").into());
-            }
+                },
+            );
         });
     }
 
@@ -343,19 +324,9 @@ pub(super) fn wire_diff_and_grep_callbacks(app: &MainWindow, state: &SharedState
             let weak_done = app.as_weak();
             let last_prog_ui = Mutex::new(Instant::now() - Duration::from_secs(1));
 
-            let spawn_res = std::thread::Builder::new()
-                .name("sealbox-tools-grep".into())
-                .spawn(move || {
-                    let source = ArchiveSource::Path(archive_path.to_string_lossy().into_owned());
-                    let opts = GrepOptions::default();
-                    let result = grep_archive(
-                        &engine,
-                        &source,
-                        password.as_ref(),
-                        &query,
-                        &opts,
-                        &cancel,
-                        &|prog| {
+            worker::grep_job(
+                engine, archive_path, password, query, cancel,
+                move |prog| {
                             let should_emit = last_prog_ui
                                 .lock()
                                 .map(|mut t| {
@@ -383,9 +354,8 @@ pub(super) fn wire_diff_and_grep_callbacks(app: &MainWindow, state: &SharedState
                                     }
                                 });
                             }
-                        },
-                    );
-
+                },
+                move |result| {
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(st) = upgrade_ui_state() {
                             st.borrow_mut().grep_cancel = None;
@@ -442,12 +412,8 @@ pub(super) fn wire_diff_and_grep_callbacks(app: &MainWindow, state: &SharedState
                             }
                         }
                     });
-                });
-            if let Err(err) = spawn_res {
-                st.borrow_mut().grep_cancel = None;
-                app.set_tools_grep_running(false);
-                app.set_tools_grep_summary(format!("启动搜索线程失败：{err}").into());
-            }
+                },
+            );
         });
     }
 

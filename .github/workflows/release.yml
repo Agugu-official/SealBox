@@ -6,6 +6,10 @@ on:
       - 'v*'
   workflow_dispatch:
     inputs:
+      include_macos:
+        description: 'Build separate macOS preview artifacts (manual only)'
+        type: boolean
+        default: false
       release_tag:
         description: 'Optional label for dry-run workflow_dispatch (does not publish a GitHub Release)'
         required: false
@@ -116,7 +120,7 @@ jobs:
         run: |
           if [[ "${{ matrix.flavor }}" == "foss" ]]; then
             SEALBOX_ENABLE_UNRAR=OFF cargo build --release --target-dir target/foss \
-              -p sealbox-cli -p sealbox-desktop --features sealbox-core/foss
+              -p sealbox-cli -p sealbox-desktop --features sealbox-desktop/foss,sealbox-cli/foss
           else
             SEALBOX_ENABLE_UNRAR=ON cargo build --release \
               -p sealbox-cli -p sealbox-desktop
@@ -142,10 +146,8 @@ jobs:
           install -m 755 "${bin_dir}/sealbox" "${stage_dir}/sealbox"
           install -m 755 "${bin_dir}/sealbox-desktop" "${stage_dir}/sealbox-desktop"
           install -m 755 "${lib_path}" "${stage_dir}/7z.so"
-          for doc in LICENSE THIRD_PARTY_NOTICES.md; do
-            if [[ -f "$doc" ]]; then
-              install -m 644 "$doc" "${stage_dir}/${doc}"
-            fi
+          for doc in LICENSE LICENSE-APACHE LICENSE-MIT THIRD_PARTY_NOTICES.md; do
+            install -m 644 "$doc" "${stage_dir}/${doc}"
           done
 
           tar -C dist -czf "dist/${pkg_name}.tar.gz" "${pkg_name}"
@@ -160,6 +162,7 @@ jobs:
           if-no-files-found: error
 
   build-macos:
+    if: github.event_name == 'workflow_dispatch' && inputs.include_macos
     name: macOS ${{ matrix.arch }} (${{ matrix.flavor }})
     strategy:
       fail-fast: false
@@ -216,7 +219,7 @@ jobs:
             SEALBOX_ENABLE_UNRAR=OFF cargo build --release \
               --target "${{ matrix.rust_target }}" \
               --target-dir target/foss \
-              -p sealbox-cli -p sealbox-desktop --features sealbox-core/foss
+              -p sealbox-cli -p sealbox-desktop --features sealbox-desktop/foss,sealbox-cli/foss
           else
             SEALBOX_ENABLE_UNRAR=ON cargo build --release \
               --target "${{ matrix.rust_target }}" \
@@ -245,7 +248,7 @@ jobs:
           install -m 755 "${bin_dir}/sealbox" "${stage_dir}/sealbox"
           install -m 755 "${bin_dir}/sealbox-desktop" "${stage_dir}/sealbox-desktop"
           install -m 755 "${lib_path}" "${stage_dir}/7z.dylib"
-          for doc in LICENSE THIRD_PARTY_NOTICES.md; do
+          for doc in LICENSE LICENSE-APACHE LICENSE-MIT THIRD_PARTY_NOTICES.md; do
             if [[ -f "$doc" ]]; then
               install -m 644 "$doc" "${stage_dir}/${doc}"
             fi
@@ -259,13 +262,13 @@ jobs:
       - name: Upload macOS tarball (${{ matrix.arch }} / ${{ matrix.flavor }})
         uses: actions/upload-artifact@v7
         with:
-          name: release-macos-${{ matrix.arch }}-${{ matrix.flavor }}
+          name: preview-macos-${{ matrix.arch }}-${{ matrix.flavor }}
           path: dist/SealBox-macos-${{ matrix.arch }}-${{ matrix.flavor }}.tar.gz
           if-no-files-found: error
 
   publish-release:
     name: Generate SHA256SUMS & Publish Release
-    needs: [build-windows, build-linux, build-macos]
+    needs: [build-windows, build-linux]
     runs-on: ubuntu-latest
     permissions:
       contents: write

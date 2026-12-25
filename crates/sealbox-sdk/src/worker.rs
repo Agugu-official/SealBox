@@ -1,8 +1,8 @@
-//! UI-agnostic background job orchestration for SealBox Desktop.
+//! Background archive, vault and maintenance jobs.
 //!
-//! All heavy archive, cryptography, hashing, PAR2, recovery, and SQLite vault operations run on
-//! dedicated worker threads and deliver typed results via completion/progress callbacks so `main.rs`
-//! can forward updates straight into `slint::invoke_from_event_loop` without ever blocking the UI.
+//! Jobs execute on named threads. Progress and completion handlers run off the
+//! caller's thread, except for thread creation errors reported synchronously.
+//! Forward callbacks to the client's event loop before touching UI state.
 //!
 //! # Security
 //! - Passwords are always held in [`SecretPassword`] (`ZeroizeOnDrop`) and are **never** logged,
@@ -10,7 +10,6 @@
 //! - Nested archives and double-layer `.tar.*` streams are staged via
 //!   [`ArchiveEngine::extract_nested_entry_to_temp`] with a strict 256 MiB cap so OS origin tags
 //!   (Windows MotW `:Zone.Identifier` / macOS `com.apple.quarantine`) propagate transitively.
-
 
 mod archive;
 mod tools;
@@ -20,10 +19,29 @@ mod vault;
 #[cfg(test)]
 mod tests;
 
-pub use archive::*;
-pub use tools::*;
-pub use types::*;
-pub use vault::*;
+pub use archive::{
+    compress_job, external_preview_job, extract_job, nested_open_job, open_archive_job,
+    preview_entry_job, test_archive_job, thumbnail_stream_job, update_job,
+};
+pub use tools::{
+    batch_convert_job, diagnose_7z_job, diff_job, extract_changed_job, grep_job, hash_file_job,
+    par2_create_job, par2_repair_job, par2_verify_job, password_recovery_job, repair_zip_job,
+    verify_manifest_job,
+};
+pub use types::{
+    BatchConvertRequest, CompressRequest, CompressResult, ExtractRequest, ExtractResult,
+    HashFileRequest, KeygenRequest, KeygenResult, LoadedArchivePayload, NESTED_ARCHIVE_MAX_BYTES,
+    NestedOpenRequest, OpenArchiveRequest, Par2CreateRequest, PasswordRecoveryRequest,
+    PreviewEntryRequest, PreviewEntryResult, TestArchiveRequest, TestArchiveResult, UpdateRequest,
+    UpdateResult, VaultChangeMasterRequest, VaultImportRequest, VaultImportResult,
+    VaultSaveDiscoveredRequest, VaultSaveDiscoveredResult, VaultSyncRequest, VaultSyncResult,
+    VaultUnlockRequest, VaultUnlockResult, VerifyManifestRequest, VerifyManifestResult,
+};
+pub use vault::{
+    keygen_job, vault_change_master_job, vault_delete_job, vault_import_job,
+    vault_list_records_job, vault_save_discovered_job, vault_sync_job, vault_unlock_job,
+    vault_upsert_job,
+};
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -71,7 +89,7 @@ where
                 }
                 Err(err) => log::warn!(
                     "worker[{thread_job_name}] failed after {elapsed_ms}ms: {}",
-                    crate::logging::summarize_error_for_log(err)
+                    crate::summarize_error_for_log(err)
                 ),
             }
             let cb = thread_cb.lock().ok().and_then(|mut g| g.take());

@@ -971,7 +971,7 @@ fn e2e_sfx_self_extracting_archive_build_and_verify() {
 
     // Confirm directory-based stub discovery and stub validation succeed on real 7zCon.sfx
     let discovered = sfx::find_sfx_stub(SfxFlavor::Console, Some(&workspace_native_dir()))
-        .expect("find_sfx_stub should locate build/native/win-x64/7zCon.sfx");
+        .expect("find_sfx_stub should locate the matching native 7zCon.sfx");
     assert_eq!(discovered, stub_path);
     let expected_stub_len =
         sfx::validate_sfx_stub(&stub_path).expect("validate_sfx_stub failed on real 7zCon.sfx");

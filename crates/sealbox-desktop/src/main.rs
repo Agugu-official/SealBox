@@ -16,8 +16,12 @@ mod tools_callbacks;
 mod ui_sync;
 mod vault_callbacks;
 mod win_native;
-mod worker;
 mod workflows;
+
+const _: () = assert!(
+    cfg!(feature = "foss") == sealbox_sdk::FOSS,
+    "sealbox-desktop and sealbox-sdk must use the same foss feature"
+);
 
 #[cfg(test)]
 mod tests;
@@ -28,10 +32,7 @@ use std::rc::Rc;
 use std::sync::{OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
-use sealbox_core::encoding::CodepageId;
-use sealbox_core::security::sweep_stale_temp_dirs;
-use sealbox_core::sevenzip::SevenZipEngine;
-use sealbox_core::sync::KeyringProvider;
+use sealbox_sdk::{CodepageId, KeyringProvider, SevenZipEngine, sweep_stale_temp_dirs, worker};
 use slint::winit_030::winit::dpi::LogicalSize;
 use slint::winit_030::winit::event::WindowEvent;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
@@ -112,7 +113,10 @@ pub(crate) const CODEPAGES: &[(CodepageId, &str)] = &[
 ];
 
 pub(crate) const ARCHIVE_DIALOG_EXTENSIONS: &[&str] = &[
-    "7z", "zip", "rar", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "zst", "tzst", "lz4",
+    "7z", "zip",
+    #[cfg(not(feature = "foss"))]
+    "rar",
+    "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "zst", "tzst", "lz4",
     "lz5", "liz", "br", "iso", "cab", "wim", "001",
 ];
 

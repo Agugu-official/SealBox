@@ -145,7 +145,6 @@ if (-not (Test-Path $llvmNm)) { $llvmNm = Join-Path $llvmBin "llvm-nm" }
 
 $enableUnrar = if ($Edition -eq "full") { "1" } else { "0" }
 $env:ANDROID_NDK_HOME = $resolvedNdk
-$env:SEALBOX_ENABLE_UNRAR = $enableUnrar
 
 Write-Host "=== SealBox Android Native Build ==="
 Write-Host "Edition            : $Edition (SEALBOX_ENABLE_UNRAR=$enableUnrar)"
@@ -309,12 +308,15 @@ if (-not $SkipRust) {
 
             Write-Host "Building libsealbox_ffi.so ($Edition / $abi / $Profile)..."
             Push-Location $repoRoot
+            $previousUnrar = $env:SEALBOX_ENABLE_UNRAR
             try {
+                $env:SEALBOX_ENABLE_UNRAR = $enableUnrar
                 & cargo @ndkArgs
                 if ($LASTEXITCODE -ne 0) {
                     throw "cargo ndk build failed for $abi ($Edition)."
                 }
             } finally {
+                $env:SEALBOX_ENABLE_UNRAR = $previousUnrar
                 Pop-Location
             }
 

@@ -4,8 +4,7 @@
 use std::ffi::c_void;
 use std::sync::atomic::{Ordering, compiler_fence};
 
-use sealbox_core::password::SecretPassword;
-use sealbox_core::{Result as CoreResult, SealBoxError};
+use sealbox_sdk::{Result as CoreResult, SealBoxError, SecretPassword};
 use windows_sys::Win32::Foundation::{ERROR_NOT_FOUND, GetLastError};
 use windows_sys::Win32::Security::Credentials::{
     CRED_MAX_CREDENTIAL_BLOB_SIZE, CRED_MAX_GENERIC_TARGET_NAME_LENGTH,

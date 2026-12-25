@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/sealbox-7z-sys",
     "crates/sealbox-core",
+    "crates/sealbox-sdk",
     "crates/sealbox-cli",
     "crates/sealbox-ffi",
     "crates/sealbox-desktop",
@@ -12,11 +13,11 @@ members = [
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-license = "GPL-3.0-or-later"
 
 [workspace.dependencies]
 sealbox-7z-sys = { path = "crates/sealbox-7z-sys", features = ["native-engine"] }
 sealbox-core = { path = "crates/sealbox-core" }
+sealbox-sdk = { path = "crates/sealbox-sdk" }
 
 # Core & utilities
 log = "0.4"
@@ -58,7 +59,7 @@ windows-sys = "0.61"
 cmake = "0.1.58"
 
 # Size & speed optimized release profile for desktop and mobile distribution:
-# Default to size optimization + fat LTO for UI/CLI glue, while keeping archive/crypto hot paths at opt-level 3.
+# Default to size optimization + fat LTO for SDK orchestration and UI/CLI glue, while keeping archive/crypto hot paths at opt-level 3.
 [profile.release]
 opt-level = "z"
 lto = "fat"

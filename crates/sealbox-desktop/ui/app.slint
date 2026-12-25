@@ -632,7 +632,7 @@ component GalleryCard inherits Rectangle {
             border-top-left-radius: 7px;
             border-top-right-radius: 7px;
 
-            if item.loaded : Image {
+            if item.loaded && item.thumb.width > 0 : Image {
                 width: parent.width;
                 height: parent.height;
                 source: item.thumb;
@@ -640,7 +640,7 @@ component GalleryCard inherits Rectangle {
                 accessible-role: none;
             }
 
-            if !item.loaded : VerticalLayout {
+            if !item.loaded || item.thumb.width == 0 : VerticalLayout {
                 alignment: center;
                 spacing: 6px;
                 HorizontalLayout {
@@ -658,7 +658,10 @@ component GalleryCard inherits Rectangle {
                     }
                 }
                 Text {
-                    text: "加载中…";
+                    text: item.loaded ? "无缩略图" : "加载中…";
+                    overflow: TextOverflow.elide;
+                    min-width: 0px;
+                    horizontal-stretch: 1;
                     color: Theme.text-muted;
                     font-size: Theme.font-xs;
                     horizontal-alignment: center;

@@ -24,11 +24,14 @@ use sealbox_core::filter::{ArchiveFilter, FilterOptions, collect_compress_items_
 use sealbox_core::keyfile::derive_2fa_password;
 use sealbox_core::password::SecretPassword;
 use sealbox_core::preview::{
-    HexPreview, PreviewContent, PreviewKind, PreviewLimits, classify_preview_kind,
+    DecodedImage, HexPreview, PreviewContent, PreviewKind, PreviewLimits, classify_preview_kind,
     decode_image_from_bytes, decode_thumbnail_from_bytes, preview_hex_from_bytes,
     preview_text_from_bytes,
 };
 use sealbox_core::prober::{CandidateSource, pick_fastest_probe_entry};
+use sealbox_core::reproducible::{
+    PrivacyPackOptions, apply_deterministic_compress_options, prepare_reproducible_items,
+};
 use sealbox_core::security::{
     SecureTempDir, ZipBombTracker, reject_if_symlink_or_reparse, sanitize_archive_path,
 };
@@ -47,7 +50,6 @@ use super::{
     format_bomb_warning, merge_bomb_warnings, normalize_optional_password, normalize_optional_path,
     probe_vault_for_archive, resolve_effective_password, should_prompt_save_password, spawn_worker,
 };
-
 
 // ============================================================================
 // Archive Jobs
@@ -164,6 +166,107 @@ pub fn preview_entry_job<F>(
     spawn_worker(
         "sealbox-preview",
         move || preview_entry_impl(&session, req, &cancel),
+        on_complete,
+    );
+}
+
+/// Decode only the entries requested by the client on one long-lived thread.
+/// The client owns viewport ordering and must wake its request source on close.
+/// A corrupt image yields None without terminating the rest of the stream.
+pub fn thumbnail_stream_job<N, R, F>(
+    session: Arc<SevenZipSession>,
+    max_dim: u32,
+    cancel: CancelToken,
+    mut next: N,
+    mut ready: R,
+    on_complete: F,
+) where
+    N: FnMut(&CancelToken) -> Option<u32> + Send + 'static,
+    R: FnMut(u32, Option<DecodedImage>) + Send + 'static,
+    F: FnOnce(Result<()>) + Send + 'static,
+{
+    spawn_worker(
+        "sealbox-gallery-thumbs",
+        move || {
+            let limits = PreviewLimits::default();
+            while !cancel.is_cancelled() {
+                let Some(index) = next(&cancel) else { break };
+                if cancel.is_cancelled() {
+                    break;
+                }
+                let frame = session
+                    .extract_entry_to_mem(index, limits.max_image_compressed_bytes, &cancel)
+                    .ok()
+                    .and_then(|bytes| {
+                        if cancel.is_cancelled() {
+                            return None;
+                        }
+                        decode_thumbnail_from_bytes(&bytes, max_dim, max_dim, &limits).ok()
+                    });
+                if !cancel.is_cancelled() {
+                    ready(index, frame);
+                }
+            }
+            Ok(())
+        },
+        on_complete,
+    );
+}
+
+/// Stage exactly one regular file in a private directory using the engine's
+/// origin tagging. The caller must retain the guard while the viewer is open.
+pub fn external_preview_job<F>(
+    engine: SevenZipEngine,
+    archive_path: PathBuf,
+    password: Option<SecretPassword>,
+    entry: ArchiveEntry,
+    on_complete: F,
+) where
+    F: FnOnce(Result<(SecureTempDir, PathBuf)>) + Send + 'static,
+{
+    const MAX_EXTERNAL_PREVIEW_BYTES: u64 = 256 * 1024 * 1024;
+
+    spawn_worker(
+        "sealbox-external-open",
+        move || {
+            if entry.is_dir || entry.is_symlink {
+                return Err(SealBoxError::UnsafePath(entry.path));
+            }
+            let clean_rel = sanitize_archive_path(&entry.path)?;
+            let leaf = clean_rel
+                .file_name()
+                .and_then(|n| n.to_str())
+                .ok_or_else(|| SealBoxError::UnsafePath(entry.path.clone()))?
+                .to_string();
+            let temp_dir = SecureTempDir::with_prefix("preview")?;
+            let out_dir = temp_dir.path().to_string_lossy().into_owned();
+            let opts = ExtractOptions {
+                output_dir: out_dir,
+                selected_indices: vec![entry.index],
+                conflict_policy: ConflictPolicy::Overwrite,
+                preserve_paths: false,
+                threads: 0,
+                max_total_uncompressed_bytes: Some(MAX_EXTERNAL_PREVIEW_BYTES),
+                filter_junk: false,
+            };
+            let source = ArchiveSource::Path(archive_path.to_string_lossy().into_owned());
+            let cancel = CancelToken::new();
+            engine.extract(
+                &source,
+                password.as_ref().map(SecretPassword::expose),
+                &opts,
+                &cancel,
+                &|_| {},
+            )?;
+            let extracted = temp_dir.path().join(&leaf);
+            reject_if_symlink_or_reparse(&extracted)?;
+            if !extracted.is_file() {
+                return Err(SealBoxError::NotFound(format!(
+                    "extracted external preview file missing: {leaf}"
+                )));
+            }
+            Ok((temp_dir, extracted))
+        },
         on_complete,
     );
 }
@@ -593,7 +696,10 @@ fn resolve_operation_password(
                     else {
                         return Err(SealBoxError::InvalidPassword);
                     };
-                    return Ok((Some(matched), matches!(matched_source, CandidateSource::Vault(_))));
+                    return Ok((
+                        Some(matched),
+                        matches!(matched_source, CandidateSource::Vault(_)),
+                    ));
                 }
                 return Ok((Some(kf_only), false));
             }
@@ -611,7 +717,10 @@ fn resolve_operation_password(
                 else {
                     return Err(SealBoxError::PasswordRequired);
                 };
-                return Ok((Some(matched), matches!(matched_source, CandidateSource::Vault(_))));
+                return Ok((
+                    Some(matched),
+                    matches!(matched_source, CandidateSource::Vault(_)),
+                ));
             }
             Err(err) => return Err(err),
         }
@@ -637,7 +746,10 @@ fn resolve_operation_password(
             else {
                 return Err(SealBoxError::PasswordRequired);
             };
-            Ok((Some(matched), matches!(matched_source, CandidateSource::Vault(_))))
+            Ok((
+                Some(matched),
+                matches!(matched_source, CandidateSource::Vault(_)),
+            ))
         }
         Err(SealBoxError::PasswordRequired | SealBoxError::InvalidPassword) => {
             let Some((matched, matched_source)) = probe_vault_for_archive(
@@ -653,7 +765,10 @@ fn resolve_operation_password(
             else {
                 return Err(SealBoxError::PasswordRequired);
             };
-            Ok((Some(matched), matches!(matched_source, CandidateSource::Vault(_))))
+            Ok((
+                Some(matched),
+                matches!(matched_source, CandidateSource::Vault(_)),
+            ))
         }
         Err(err) => Err(err),
     }
@@ -930,6 +1045,7 @@ fn compress_impl(
         resolve_effective_password(opts.password.take(), keyfile.as_deref())?;
     opts.password = effective_pwd;
 
+    let strip_os_junk = req.filter.exclude_os_junk;
     let archive_filter = ArchiveFilter::new(req.filter);
     let items = collect_compress_items_filtered(&req.inputs, &archive_filter)?;
     if items.is_empty() {
@@ -941,10 +1057,38 @@ fn compress_impl(
         return Err(SealBoxError::Cancelled);
     }
 
+    // Source paths can point into staging. Keep its guard alive until the engine
+    // has consumed all inputs, including the optional SFX verification pass.
+    let (items, _staging, repro_summary) = if req.strip_metadata || req.deterministic {
+        let policy = PrivacyPackOptions {
+            deterministic: req.deterministic,
+            strip_os_junk,
+            strip_image_metadata: req.strip_metadata,
+            strip_owner_metadata: true,
+            sort_entries: true,
+            ..PrivacyPackOptions::default()
+        };
+        let (prepared, staging, summary) = prepare_reproducible_items(&items, &policy)?;
+        if prepared.is_empty() {
+            return Err(SealBoxError::NotFound(
+                "no input items remained after privacy/reproducible preparation".into(),
+            ));
+        }
+        if cancel.is_cancelled() {
+            return Err(SealBoxError::Cancelled);
+        }
+        opts = apply_deterministic_compress_options(&opts, &policy);
+        (prepared, staging, Some(summary))
+    } else {
+        (items, None, None)
+    };
+
+    // Two-phase high-speed updates would change the prepared order.
+    let high_speed = req.high_speed_mode && repro_summary.is_none();
     let item_count = items.len();
     let (compressible_count, store_only_count, sfx_report) = if let Some(flavor) = req.sfx_flavor {
         let mut sfx_opts = opts.clone();
-        let (ordered_items, comp_count, store_count) = if req.high_speed_mode {
+        let (ordered_items, comp_count, store_count) = if high_speed {
             let (compressible, store_only) = partition_for_high_speed(&items);
             let comp_files = compressible.iter().filter(|i| !i.is_dir).count();
             let store_files = store_only.len();
@@ -973,7 +1117,7 @@ fn compress_impl(
             on_progress,
         )?;
         (comp_count, store_count, Some(report))
-    } else if req.high_speed_mode {
+    } else if high_speed {
         let (compressible, store_only) = partition_for_high_speed(&items);
         let comp_files = compressible.iter().filter(|i| !i.is_dir).count();
         let store_files = store_only.len();
@@ -1051,6 +1195,7 @@ fn compress_impl(
         total_output_bytes,
         volume_count,
         sfx_report,
+        repro_summary,
         keyfile_fingerprint,
         elapsed_ms: started.elapsed().as_millis() as u64,
     })
@@ -1430,7 +1575,6 @@ fn entry_extension_lower(path: &str) -> String {
     }
 }
 
-
 fn allocate_unique_rename_path(dst_path: &Path) -> Result<PathBuf> {
     let parent = dst_path.parent().unwrap_or_else(|| Path::new("."));
     let file_name = dst_path
@@ -1516,7 +1660,8 @@ fn move_dir_contents_with_policy(
                             fs::rename(&src_path, &renamed_dst)?;
                         }
                         ConflictPolicy::OverwriteOlder => {
-                            let should_overwrite = match (src_meta.modified(), dst_meta.modified()) {
+                            let should_overwrite = match (src_meta.modified(), dst_meta.modified())
+                            {
                                 (Ok(src_t), Ok(dst_t)) => src_t > dst_t,
                                 _ => false,
                             };

@@ -3,9 +3,7 @@
 use std::path::Path;
 use std::process::Command;
 
-use sealbox_core::Result as CoreResult;
-use sealbox_core::password::SecretPassword;
-use sealbox_core::sync::{KeyringProvider, NoopKeyring};
+use sealbox_sdk::{KeyringProvider, NoopKeyring, Result as CoreResult, SecretPassword};
 
 use super::{DragOutAsyncHooks, DragOutItem, DragOutOutcome};
 

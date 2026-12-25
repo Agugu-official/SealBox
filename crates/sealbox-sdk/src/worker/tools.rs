@@ -3,14 +3,17 @@
 //! password recovery.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use sealbox_core::archive::CancelToken;
-use sealbox_core::engine::{ArchiveEngine, ArchiveSource};
-use sealbox_core::hash::{
-    FileHashReport, HashAlgorithm, compute_file_hashes, verify_manifest,
+use sealbox_core::archive::{CancelToken, ExtractOptions};
+use sealbox_core::diff::{
+    ArchiveDiffOptions, ArchiveDiffReport, ChangedExtractSummary, diff_archives,
+    extract_changed_entries,
 };
+use sealbox_core::engine::{ArchiveEngine, ArchiveSource};
+use sealbox_core::grep::{GrepOptions, GrepPattern, GrepProgress, GrepReport, grep_archive};
+use sealbox_core::hash::{FileHashReport, HashAlgorithm, compute_file_hashes, verify_manifest};
 use sealbox_core::par2::{
     Par2CreateReport, Par2RepairReport, Par2VerifyReport, create_par2_set, repair_par2_set,
     verify_par2_set,
@@ -32,7 +35,6 @@ use super::{
     normalize_optional_password, normalize_optional_path, resolve_effective_password, spawn_worker,
 };
 
-
 /// Maximum checksum manifest size read into memory for verification (16 MiB).
 const MAX_MANIFEST_FILE_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -43,6 +45,95 @@ const RECOVERY_PROGRESS_MIN_INTERVAL: Duration = Duration::from_millis(50);
 // ============================================================================
 // Toolbox Jobs (PAR2, Repair, Hash, Convert, Recovery, Vault, Keygen)
 // ============================================================================
+
+/// Compare two archives without extracting them. Share the potentially large
+/// report across follow-up extractions instead of cloning its entry lists.
+pub fn diff_job<F>(
+    engine: SevenZipEngine,
+    left: PathBuf,
+    left_password: Option<SecretPassword>,
+    right: PathBuf,
+    right_password: Option<SecretPassword>,
+    options: ArchiveDiffOptions,
+    on_complete: F,
+) where
+    F: FnOnce(Result<Arc<ArchiveDiffReport>>) + Send + 'static,
+{
+    spawn_worker(
+        "sealbox-tools-diff",
+        move || {
+            diff_archives(
+                &engine,
+                &ArchiveSource::Path(left.to_string_lossy().into_owned()),
+                left_password.as_ref(),
+                &ArchiveSource::Path(right.to_string_lossy().into_owned()),
+                right_password.as_ref(),
+                &options,
+            )
+            .map(Arc::new)
+        },
+        on_complete,
+    );
+}
+
+/// Extract only added and modified files from the right side of a comparison.
+pub fn extract_changed_job<F>(
+    engine: SevenZipEngine,
+    right: PathBuf,
+    password: Option<SecretPassword>,
+    report: Arc<ArchiveDiffReport>,
+    options: ExtractOptions,
+    cancel: CancelToken,
+    on_complete: F,
+) where
+    F: FnOnce(Result<ChangedExtractSummary>) + Send + 'static,
+{
+    spawn_worker(
+        "sealbox-tools-diff-extract",
+        move || {
+            extract_changed_entries(
+                &engine,
+                &ArchiveSource::Path(right.to_string_lossy().into_owned()),
+                password.as_ref(),
+                &report,
+                &options,
+                &cancel,
+                &|_| {},
+            )
+        },
+        on_complete,
+    );
+}
+
+/// Search archive contents in memory with the core's bounded scan policy.
+pub fn grep_job<P, F>(
+    engine: SevenZipEngine,
+    path: PathBuf,
+    password: Option<SecretPassword>,
+    query: GrepPattern,
+    cancel: CancelToken,
+    on_progress: P,
+    on_complete: F,
+) where
+    P: Fn(GrepProgress) + Send + 'static,
+    F: FnOnce(Result<GrepReport>) + Send + 'static,
+{
+    spawn_worker(
+        "sealbox-tools-grep",
+        move || {
+            grep_archive(
+                &engine,
+                &ArchiveSource::Path(path.to_string_lossy().into_owned()),
+                password.as_ref(),
+                &query,
+                &GrepOptions::default(),
+                &cancel,
+                &on_progress,
+            )
+        },
+        on_complete,
+    );
+}
 
 /// Creates a PAR2 2.0 recovery volume set on a background worker thread.
 pub fn par2_create_job<F>(req: Par2CreateRequest, cancel: CancelToken, on_complete: F)

@@ -13,6 +13,7 @@ use sealbox_core::par2::Par2CreateOptions;
 use sealbox_core::password::{PasswordRecord, SecretPassword};
 use sealbox_core::preview::{PreviewContent, PreviewLimits};
 use sealbox_core::recovery::RecoveryConfig;
+use sealbox_core::reproducible::ReproduciblePlanSummary;
 use sealbox_core::sevenzip::SevenZipSession;
 use sealbox_core::sfx::{SfxBuildReport, SfxFlavor};
 use sealbox_core::smart_extract::SmartExtractMode;
@@ -21,16 +22,15 @@ use sealbox_core::vault::SqlitePasswordVault;
 use sealbox_core::vault_import::{VaultImportFormat, VaultImportReport};
 
 /// Maximum uncompressed size (256 MiB) allowed for transparent double-layer `.tar.*` unwrapping
-/// and nested archive opening into a [`SecureTempDir`].
+/// and nested archive opening into a [`SecureTempDir`](crate::SecureTempDir).
 pub const NESTED_ARCHIVE_MAX_BYTES: u64 = 256 * 1024 * 1024;
-
 
 // ============================================================================
 // Request & Result Payloads
 // ============================================================================
 
-/// Fully opened archive payload delivered to the UI after [`open_archive_job`] or
-/// [`nested_open_job`] completes.
+/// Fully opened archive payload delivered to the UI after [`open_archive_job`](super::open_archive_job) or
+/// [`nested_open_job`](super::nested_open_job) completes.
 #[derive(Debug)]
 pub struct LoadedArchivePayload {
     pub path: PathBuf,
@@ -76,7 +76,7 @@ pub struct ExtractRequest {
     pub max_total_uncompressed_bytes: Option<u64>,
 }
 
-/// Completion summary returned by [`extract_job`].
+/// Completion summary returned by [`extract_job`](super::extract_job).
 #[derive(Debug, Clone)]
 pub struct ExtractResult {
     pub effective_output_dir: PathBuf,
@@ -93,14 +93,17 @@ pub struct CompressRequest {
     pub inputs: Vec<PathBuf>,
     pub options: CompressOptions,
     pub filter: FilterOptions,
+    /// Only applies to ordinary compression. Privacy packing preserves the prepared order.
     pub high_speed_mode: bool,
+    pub strip_metadata: bool,
+    pub deterministic: bool,
     pub keyfile_path: Option<PathBuf>,
     pub sfx_flavor: Option<SfxFlavor>,
     pub sfx_stub_path: Option<PathBuf>,
     pub verify_sfx: bool,
 }
 
-/// Completion summary returned by [`compress_job`].
+/// Completion summary returned by [`compress_job`](super::compress_job).
 #[derive(Debug, Clone)]
 pub struct CompressResult {
     pub output_path: PathBuf,
@@ -110,6 +113,7 @@ pub struct CompressResult {
     pub total_output_bytes: u64,
     pub volume_count: usize,
     pub sfx_report: Option<SfxBuildReport>,
+    pub repro_summary: Option<ReproduciblePlanSummary>,
     pub keyfile_fingerprint: Option<String>,
     pub elapsed_ms: u64,
 }
@@ -138,7 +142,7 @@ pub struct UpdateRequest {
     pub threads: u32,
 }
 
-/// Completion summary returned by [`update_job`].
+/// Completion summary returned by [`update_job`](super::update_job).
 #[derive(Debug, Clone)]
 pub struct UpdateResult {
     pub output_path: PathBuf,
@@ -158,7 +162,7 @@ pub struct TestArchiveRequest {
     pub threads: u32,
 }
 
-/// Completion summary returned by [`test_archive_job`].
+/// Completion summary returned by [`test_archive_job`](super::test_archive_job).
 #[derive(Debug, Clone)]
 pub struct TestArchiveResult {
     pub archive_path: PathBuf,
@@ -174,11 +178,11 @@ pub struct PreviewEntryRequest {
     pub force_hex: bool,
     pub limits: PreviewLimits,
     /// When `Some((max_width, max_height))`, image entries are downscaled via
-    /// [`decode_thumbnail_from_bytes`].
+    /// `decode_thumbnail_from_bytes`.
     pub thumbnail_max_size: Option<(u32, u32)>,
 }
 
-/// Decoded preview payload returned by [`preview_entry_job`].
+/// Decoded preview payload returned by [`preview_entry_job`](super::preview_entry_job).
 #[derive(Debug, Clone)]
 pub struct PreviewEntryResult {
     pub entry_index: u32,
@@ -186,7 +190,7 @@ pub struct PreviewEntryResult {
     pub content: PreviewContent,
 }
 
-/// Parameters for safely extracting and opening a nested archive entry in a [`SecureTempDir`].
+/// Parameters for safely extracting and opening a nested archive entry in a [`SecureTempDir`](crate::SecureTempDir).
 #[derive(Debug, Clone)]
 pub struct NestedOpenRequest {
     pub outer_archive_path: PathBuf,
@@ -225,7 +229,7 @@ pub struct VerifyManifestRequest {
     pub algorithm: Option<HashAlgorithm>,
 }
 
-/// Result returned by [`verify_manifest_job`].
+/// Result returned by [`verify_manifest_job`](super::verify_manifest_job).
 #[derive(Debug, Clone)]
 pub struct VerifyManifestResult {
     pub manifest_path: PathBuf,
@@ -258,7 +262,7 @@ pub struct VaultUnlockRequest {
     pub master_password: SecretPassword,
 }
 
-/// Unlocked vault handle and active record list returned by [`vault_unlock_job`].
+/// Unlocked vault handle and active record list returned by [`vault_unlock_job`](super::vault_unlock_job).
 pub struct VaultUnlockResult {
     pub vault_path: PathBuf,
     pub vault: Arc<SqlitePasswordVault>,
@@ -283,7 +287,7 @@ pub struct VaultSyncRequest {
     pub remote_filename: Option<String>,
 }
 
-/// Sync summary and optional refreshed record list returned by [`vault_sync_job`].
+/// Sync summary and optional refreshed record list returned by [`vault_sync_job`](super::vault_sync_job).
 #[derive(Debug, Clone)]
 pub struct VaultSyncResult {
     pub stats: MergeStats,
@@ -299,7 +303,7 @@ pub struct VaultSaveDiscoveredRequest {
     pub tags: Vec<String>,
 }
 
-/// Result returned by [`vault_save_discovered_job`].
+/// Result returned by [`vault_save_discovered_job`](super::vault_save_discovered_job).
 #[derive(Debug, Clone)]
 pub struct VaultSaveDiscoveredResult {
     pub record_id: i64,
@@ -323,7 +327,7 @@ pub struct VaultImportRequest {
 }
 
 /// Aggregate import counts (zero secrets) and refreshed metadata list returned by
-/// [`vault_import_job`].
+/// [`vault_import_job`](super::vault_import_job).
 #[derive(Debug, Clone)]
 pub struct VaultImportResult {
     pub report: VaultImportReport,
@@ -337,7 +341,7 @@ pub struct KeygenRequest {
     pub size_bytes: usize,
 }
 
-/// Result returned by [`keygen_job`].
+/// Result returned by [`keygen_job`](super::keygen_job).
 #[derive(Debug, Clone)]
 pub struct KeygenResult {
     pub output_path: PathBuf,

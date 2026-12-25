@@ -20,11 +20,9 @@
 use std::fmt;
 use std::path::Path;
 
-use sealbox_core::Result as CoreResult;
-use sealbox_core::archive::CancelToken;
-use sealbox_core::password::SecretPassword;
-use sealbox_core::security::SecureTempDir;
-use sealbox_core::sync::KeyringProvider;
+use sealbox_sdk::{
+    CancelToken, KeyringProvider, Result as CoreResult, SecretPassword, SecureTempDir,
+};
 
 /// Lazy content producer for a dragged virtual archive entry.
 ///
@@ -87,7 +85,7 @@ pub enum DragOutOutcome {
 }
 
 /// OS-native keyring provider backed by Windows Credential Manager on Windows,
-/// delegating cleanly to [`sealbox_core::sync::NoopKeyring`] on non-Windows targets.
+/// delegating cleanly to [`sealbox_sdk::NoopKeyring`] on non-Windows targets.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct WindowsCredentialKeyring;
 
@@ -165,7 +163,7 @@ pub fn spawn_background_temp_cleanup_tracked(
 /// `IDataObjectAsyncCapability` marshaled from a COM MTA apartment so archive decompression
 /// never runs on the Slint UI STA thread.
 ///
-/// Every item filename is validated via [`sealbox_core::security::is_safe_path_component`] before
+/// Every item filename is validated via [`sealbox_sdk::is_safe_path_component`] before
 /// starting OLE drag-and-drop. On non-Windows platforms, returns an explicit unsupported error.
 pub fn start_fast_drag_out(
     items: Vec<DragOutItem>,
@@ -206,10 +204,10 @@ pub fn clear_virtual_clipboard_on_exit() {
 /// rules and encodes it into a NUL-terminated UTF-16 `FILEDESCRIPTORW::cFileName` buffer.
 #[cfg(any(windows, test))]
 pub(crate) fn validate_and_encode_drag_filename(filename: &str) -> Result<[u16; 260], String> {
-    if !sealbox_core::security::is_safe_path_component(filename) {
+    if !sealbox_sdk::is_safe_path_component(filename) {
         return Err(format!(
             "unsafe drag-out filename rejected: {}",
-            sealbox_core::security::sanitize_for_terminal(filename)
+            sealbox_sdk::sanitize_for_terminal(filename)
         ));
     }
 

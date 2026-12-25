@@ -4388,7 +4388,7 @@ version = "0.1.0"
 dependencies = [
  "log",
  "rfd",
- "sealbox-core",
+ "sealbox-sdk",
  "serde",
  "serde_json",
  "slint",
@@ -4402,6 +4402,14 @@ version = "0.1.0"
 dependencies = [
  "sealbox-core",
  "uniffi",
+]
+
+[[package]]
+name = "sealbox-sdk"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "sealbox-core",
 ]
 
 [[package]]

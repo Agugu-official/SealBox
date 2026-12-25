@@ -46,17 +46,16 @@ function ConvertFrom-UnicodeEscape([string]$Text) {
 
 $repoRoot = [System.IO.Path]::GetFullPath((Split-Path -Parent $PSScriptRoot))
 $profileDir = $Config.ToLowerInvariant()
+$fullNativeDir = Join-Path $repoRoot "build\native\win-x64"
 if ($Foss) {
     $flavor = "foss"
     $stageName = "$profileDir-foss"
     $nativeDir = Join-Path $repoRoot "build\native\win-x64-foss"
-    $fullNativeDir = Join-Path $repoRoot "build\native\win-x64"
     $sevenZipBuildHint = "powershell -ExecutionPolicy Bypass -File scripts/build-7z.ps1 -Foss"
 } else {
     $flavor = "full"
     $stageName = $profileDir
-    $nativeDir = Join-Path $repoRoot "build\native\win-x64"
-    $fullNativeDir = $nativeDir
+    $nativeDir = $fullNativeDir
     $sevenZipBuildHint = "powershell -ExecutionPolicy Bypass -File scripts/build-7z.ps1"
 }
 
@@ -148,6 +147,11 @@ Write-Host "=== SealBox stage-app ($Config / $flavor) -> $stageDir ==="
 # 1. Fail fast if a staged SealBox process is still running from the target dir
 Assert-StageDirNotInUse
 
+$sevenZipSrc = Join-Path $nativeDir "7z.dll"
+if (-not (Test-Path -LiteralPath $sevenZipSrc -PathType Leaf)) {
+    throw "Native 7z.dll missing at '$sevenZipSrc'. Build it with: $sevenZipBuildHint"
+}
+
 # 2. Build binaries unless -SkipBuild
 if (-not $SkipBuild) {
     $prevUnrar = $env:SEALBOX_ENABLE_UNRAR
@@ -160,7 +164,7 @@ if (-not $SkipBuild) {
         $cargoArgs += @("--target-dir", $cargoTargetDir, "-p", "sealbox-desktop", "-p", "sealbox-cli")
         if ($Foss) {
             $env:SEALBOX_ENABLE_UNRAR = "OFF"
-            $cargoArgs += @("--features", "sealbox-core/foss")
+            $cargoArgs += @("--features", "sealbox-desktop/foss,sealbox-cli/foss")
         } else {
             $env:SEALBOX_ENABLE_UNRAR = "ON"
         }
@@ -193,35 +197,17 @@ if (-not $SkipBuild) {
             $env:SEALBOX_ENABLE_UNRAR = $prevUnrar
         }
     }
-} else {
-    Write-Host "SkipBuild enabled: reusing existing $profileDir artifacts from '$binDir'."
-    if ($Foss) {
-        Write-Warning "Using -Foss with -SkipBuild: verify '$binDir' binaries were compiled with '--features sealbox-core/foss' and SEALBOX_ENABLE_UNRAR=OFF."
-    }
 }
+& (Join-Path $PSScriptRoot "verify-win-artifacts.ps1") -BinDir $binDir -NativeDll $sevenZipSrc -Flavor $flavor -SkipBuild:$SkipBuild
 
 # 3. Resolve sources
 $files = New-Object System.Collections.Generic.List[object]
 foreach ($exe in @("sealbox-desktop.exe", "sealbox.exe")) {
     $src = Join-Path $binDir $exe
-    if (-not (Test-Path -LiteralPath $src -PathType Leaf)) {
-        throw "Required binary '$exe' not found at '$src'. Re-run without -SkipBuild."
-    }
     $files.Add(@{ Name = $exe; Path = $src })
 }
 
-$sevenZipSrc = Join-Path $nativeDir "7z.dll"
-if (Test-Path -LiteralPath $sevenZipSrc -PathType Leaf) {
-    if ($Foss) {
-        $fullDll = Join-Path $fullNativeDir "7z.dll"
-        if ((Test-Path -LiteralPath $fullDll -PathType Leaf) -and ((Get-FileSha256 $fullDll) -eq (Get-FileSha256 $sevenZipSrc))) {
-            throw "'$sevenZipSrc' is byte-identical to the full (UnRAR) '$fullDll'. Rebuild the FOSS library with: $sevenZipBuildHint"
-        }
-    }
-    $files.Add(@{ Name = "7z.dll"; Path = $sevenZipSrc })
-} else {
-    Write-Warning "Native 7z.dll missing at '$sevenZipSrc'; the staged app cannot open archives until it exists. Build it with: $sevenZipBuildHint"
-}
+$files.Add(@{ Name = "7z.dll"; Path = $sevenZipSrc })
 
 # SFX stubs carry 7z decoders only (no UnRAR code): prefer the flavor dir, fall back to full.
 foreach ($stub in @("7z.sfx", "7zCon.sfx")) {
@@ -244,7 +230,8 @@ foreach ($dll in @("sealbox_shell.dll", "sealbox_thumb.dll")) {
     }
 }
 
-foreach ($doc in @("LICENSE", "THIRD_PARTY_NOTICES.md")) {
+$complianceDocs = @("LICENSE", "LICENSE-APACHE", "LICENSE-MIT", "THIRD_PARTY_NOTICES.md")
+foreach ($doc in $complianceDocs) {
     $docSrc = Join-Path $repoRoot $doc
     if (-not (Test-Path -LiteralPath $docSrc -PathType Leaf)) {
         throw "Missing mandatory compliance document '$doc' at '$docSrc'."
@@ -259,7 +246,7 @@ $staleExtensions = @(".exe", ".dll", ".sfx", ".pdb")
 foreach ($existing in @(Get-ChildItem -LiteralPath $stageDir -File -Force)) {
     if (-not $existing) { continue }
     $isStale = ($staleExtensions -contains $existing.Extension.ToLowerInvariant()) -or
-        ($existing.Name -eq "LICENSE") -or ($existing.Name -eq "THIRD_PARTY_NOTICES.md")
+        ($complianceDocs -contains $existing.Name)
     if ($isStale) {
         Remove-StaleStageFile $existing
     }
@@ -272,13 +259,9 @@ foreach ($f in $files) {
     Copy-Item -LiteralPath $f.Path -Destination (Join-Path $stageDir $f.Name) -Force
 }
 
-if ($Foss) {
-    $stagedDll = Join-Path $stageDir "7z.dll"
-    if (Test-Path -LiteralPath $stagedDll) {
-        if (-not (Test-Path -LiteralPath $sevenZipSrc -PathType Leaf) -or ((Get-FileSha256 $stagedDll) -ne (Get-FileSha256 $sevenZipSrc))) {
-            throw "Staged '$stagedDll' does not match FOSS source '$sevenZipSrc'."
-        }
-    }
+$stagedDll = Join-Path $stageDir "7z.dll"
+if ((Get-FileSha256 $stagedDll) -ne (Get-FileSha256 $sevenZipSrc)) {
+    throw "Staged '$stagedDll' does not match $flavor source '$sevenZipSrc'."
 }
 Assert-NoDebugPortableMarkers
 

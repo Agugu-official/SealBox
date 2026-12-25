@@ -15,8 +15,9 @@
 | :--- | :--- | :--- |
 | 归档引擎适配层 | **极薄 C++17 (CMake + 7-Zip-zstd 原生 COM 封装)** | 导出纯 C ABI (`sealbox_7z.h`)，动态发现全格式与签名，支持 Win32/POSIX `fd` 直连流 I/O，可随时切换官方 7-Zip |
 | 核心业务层 | **Rust (`sealbox-core`)** | 并发试密调度、加密密码本、智能排序、虚拟目录树、乱码修复、Zip-Slip 防御 |
+| 桌面业务接口 | **Rust (`sealbox-sdk`)** | 统一后台任务、进度、取消与错误摘要，复用核心类型和句柄 |
 | 命令行 & 压测 | **Rust (`sealbox-cli`)** | 自动化基准测试、脚本调用与批量处理入口 |
-| 桌面端 UI (Win / macOS / Linux) | **Rust + Slint (`sealbox-desktop`)** | 编译进同一原生二进制，零 FFI 开销、极低内存占用 |
+| 桌面端 UI (Win / macOS / Linux) | **Rust + Slint (`sealbox-desktop`)** | 窗口、交互与系统桥接，仅经 SDK 访问归档业务 |
 | Android 端 UI | **Kotlin + Jetpack Compose (`android/`) + UniFFI (`sealbox-ffi`)** | SAF 文件描述符 `fd` 直通、前台服务后台解压、通知栏进度 |
 
 ## 目录结构
@@ -25,7 +26,9 @@
 SealBox/
 ├── Cargo.toml                  # Rust Workspace 与 Release 体积/性能优化配置
 ├── Cargo.lock                  # 锁定的 Rust 依赖图
-├── LICENSE                     # GNU GPL-3.0-or-later 许可证正文
+├── LICENSE                     # GPLv3 正文（桌面前端）
+├── LICENSE-APACHE              # 内核可选许可 Apache-2.0
+├── LICENSE-MIT                 # 内核可选许可 MIT
 ├── THIRD_PARTY_NOTICES.md      # 第三方许可声明与 full/foss UnRAR 隔离说明
 ├── docs/
 │   ├── ARCHITECTURE.md         # 架构设计、性能红线与分平台发布策略
@@ -36,6 +39,7 @@ SealBox/
 ├── crates/
 │   ├── sealbox-7z-sys/         # Rust 底层 C ABI 绑定
 │   ├── sealbox-core/           # 核心引擎、虚拟目录树、密码本与并发试密
+│   ├── sealbox-sdk/            # 无 UI 依赖的业务接口与后台任务
 │   ├── sealbox-cli/            # CLI 与性能基准工具
 │   ├── sealbox-ffi/            # UniFFI 跨语言桥接（面向 Android Kotlin）
 │   └── sealbox-desktop/        # 桌面三端统一 Slint UI 与 OS 桥接
@@ -43,6 +47,7 @@ SealBox/
 │   ├── build-7z.ps1            # Windows 原生 7z.dll / SFX stub 构建脚本
 │   ├── build-7z.sh             # Linux/macOS 原生 7z.so / 7z.dylib 构建脚本
 │   ├── stage-app.ps1           # Windows 本地 Debug/Release 联调组装脚本（out/）
+│   ├── verify-win-artifacts.ps1 # Windows 构建变体与 SHA-256 校验
 │   ├── package-win-portable.ps1 # Windows 便携版 ZIP 打包与体积预算校验（dist/）
 │   └── safe-git.mjs            # 主共享工作树保护、提交与无损同步脚本
 ├── platform/
@@ -75,13 +80,13 @@ SealBox/
 
 ```powershell
 # Full 版（默认，SEALBOX_ENABLE_UNRAR=ON，含 RAR/RAR5 解压支持；输出 build/native/win-x64/7z.dll）
-powershell -ExecutionPolicy Bypass -File scripts/build-7z.ps1
+powershell -ExecutionPolicy Bypass -File scripts/build-7z.ps1 -BuildSfx
 
 # FOSS 纯开源版（SEALBOX_ENABLE_UNRAR=OFF，剔除 UnRAR；输出 build/native/win-x64-foss/7z.dll）
-powershell -ExecutionPolicy Bypass -File scripts/build-7z.ps1 -Foss
+powershell -ExecutionPolicy Bypass -File scripts/build-7z.ps1 -Foss -BuildSfx
 ```
 
-> 如需构建 SFX 自解压 stub（`7z.sfx` / `7zCon.sfx`），可附加 `-BuildSfx`。
+> `-BuildSfx` 生成真实自解压测试使用的两个模块。单独编译某个包时使用 `cargo check -p sealbox-desktop --features foss` 等顶层开关。同时构建两个程序时使用 `cargo build -p sealbox-cli -p sealbox-desktop --features sealbox-cli/foss,sealbox-desktop/foss`。默认构建为 Full。
 
 ### 2. Debug / Release 本地运行与发版入口
 
@@ -104,7 +109,8 @@ powershell -ExecutionPolicy Bypass -File scripts/package-win-portable.ps1 -Foss
 ```
 
 - `stage-app.ps1` 支持 `-Config Debug|Release`（默认 `Debug`）、`-Foss`（输出 `out/{debug,release}-foss/`）、`-WithShell`（同步编译并旁置 `sealbox_shell.dll` + `sealbox_thumb.dll`）、`-SkipBuild` 与 `-Run`。
-- `package-win-portable.ps1` 自动打包 `LICENSE`、`THIRD_PARTY_NOTICES.md`、`portable.flag`、一键注册脚本与两个 Shell DLL；支持 `-SkipBuild` 与 `-StrictBudget`（强制校验 **`sealbox_shell.dll < 100 KB`**、**`sealbox_thumb.dll < 100 KB`** 且便携 ZIP **`<= 12 MiB`**）。
+- 两个 Windows 脚本均会在对应的 Cargo 输出目录记录构建变体和两个 EXE、`7z.dll` 的 SHA-256。首次组装、切换旧产物或替换文件后先正常构建，通过校验后可用 `-SkipBuild` 复用。
+- `package-win-portable.ps1` 自动打包 `LICENSE`、`LICENSE-APACHE`、`LICENSE-MIT`、`THIRD_PARTY_NOTICES.md`、`portable.flag`、一键注册脚本与两个 Shell DLL；支持 `-SkipBuild` 与 `-StrictBudget`（强制校验 **`sealbox_shell.dll < 100 KB`**、**`sealbox_thumb.dll < 100 KB`** 且便携 ZIP **`<= 12 MiB`**）。
 
 ### 3. 注册 / 反注册 Windows 右键菜单与封面缩略图
 
@@ -126,18 +132,23 @@ powershell -ExecutionPolicy Bypass -File scripts/package-win-portable.ps1 -Foss
 ### 4. 运行单元测试与真实 `7z.dll` E2E 测试
 
 ```powershell
-# 运行核心库、CLI、FFI 与桌面端单元测试
-cargo test -p sealbox-core -p sealbox-cli -p sealbox-ffi -p sealbox-desktop
+# 运行整个工作区，含 SDK、桌面、CLI 和 UniFFI
+cargo test --workspace
 
 # 运行真实 7z.dll 全链路 E2E 测试（确认输出不含 "Skipping"）
 cargo test -p sealbox-core --test sevenzip_e2e -- --nocapture
 cargo test -p sealbox-cli --test cli_e2e -- --nocapture
 cargo test -p sealbox-ffi -- --nocapture
+cargo test -p sealbox-sdk -- --nocapture
+cargo test --workspace --features foss -- --nocapture
 ```
 
-> `sevenzip_e2e`、`cli_e2e` 与 `sealbox-ffi` 在缺少 `build/native/win-x64/7z.dll`（及 FOSS 测试所需的 `win-x64-foss/7z.dll`）时会打印 `Skipping` 并静默判绿；务必先完成第 1 步并通过 `--nocapture` 确认实跑。Windows Shell C++ 单测见 [platform/windows-shell/README.md](platform/windows-shell/README.md)。
+> `sevenzip_e2e`、`cli_e2e`、`sealbox-sdk` 与 `sealbox-ffi` 在缺少 `build/native/win-x64/7z.dll`（及 FOSS 测试所需的 `win-x64-foss/7z.dll`）时会打印 `Skipping` 并静默判绿；务必先完成第 1 步并通过 `--nocapture` 确认实跑。Windows Shell C++ 单测见 [platform/windows-shell/README.md](platform/windows-shell/README.md)。
+
+日常 CI 和标签发版使用 Windows 与 Linux。macOS 测试和预览包可在对应的 GitHub Actions 工作流中手动勾选 `include_macos`，预览包单独上传。
 
 ## 许可证与第三方声明
 
-- SealBox 源码采用 [GNU General Public License v3.0 or later](LICENSE)（`GPL-3.0-or-later`）许可。
-- `full` / `foss` 双轨构建的 UnRAR 隔离说明以及 `7-Zip-zstd`、SQLite、Slint 与 Rust 依赖许可详见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+- C++ 适配层、`sealbox-7z-sys`、`sealbox-core`、`sealbox-sdk`、`sealbox-cli`、`sealbox-ffi` 的自有源码可任选 [Apache-2.0](LICENSE-APACHE) 或 [MIT](LICENSE-MIT)。FFI 使用的 UniFFI 按 `MPL-2.0` 许可。
+- `sealbox-desktop` 前端源码采用 [GPL-3.0-or-later](LICENSE)。包含 Slint 的桌面程序按 GPLv3 分发。
+- 动态加载的 `7z.dll`、`7z.so`、`7z.dylib` 主要采用 `LGPL-2.1-or-later`。`full` 包含非 OSI 的 unRAR 限制，`foss` 排除该部分，仅使用 OSI 开源及公有领域组件。详细边界见[第三方声明](THIRD_PARTY_NOTICES.md)。

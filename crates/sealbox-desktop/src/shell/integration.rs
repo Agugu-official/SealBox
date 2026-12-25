@@ -3,11 +3,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use sealbox_core::SealBoxError;
-use sealbox_core::archive::{ArchiveFormat, CompressOptions, CompressionMethod, ConflictPolicy};
-use sealbox_core::filter::FilterOptions;
-use sealbox_core::password::SecretPassword;
-use sealbox_core::smart_extract::SmartExtractMode;
+use sealbox_sdk::{
+    ArchiveFormat, CompressOptions, CompressionMethod, ConflictPolicy, FilterOptions, SealBoxError,
+    SecretPassword, SmartExtractMode,
+};
 use slint::ComponentHandle;
 
 use crate::archive_callbacks::{open_compress_dialog_with_inputs, process_dropped_paths};
@@ -872,6 +871,8 @@ fn launch_shell_quick_compress(
         options,
         filter: FilterOptions::default(),
         high_speed_mode: false,
+        strip_metadata: false,
+        deterministic: false,
         keyfile_path: None,
         sfx_flavor: None,
         sfx_stub_path: None,

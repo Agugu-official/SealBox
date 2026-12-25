@@ -4,8 +4,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use rfd::FileDialog;
-use sealbox_core::archive::CancelToken;
-use sealbox_core::par2::{Par2CreateOptions, Par2FileStatus};
+use sealbox_sdk::{CancelToken, Par2CreateOptions, Par2FileStatus};
 use slint::ComponentHandle;
 
 use crate::models::format_bytes;

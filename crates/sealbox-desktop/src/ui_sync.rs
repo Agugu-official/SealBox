@@ -1,12 +1,10 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use sealbox_core::sfx::SfxFlavor;
-use sealbox_core::task::{
-    CliAuthHint, CompressionPreset, ShellDialect, TaskSpec, export_cli_command_with_auth,
-    format_extension,
+use sealbox_sdk::{
+    CliAuthHint, CompressionPreset, SfxFlavor, ShellDialect, SortOrder, TaskSpec,
+    export_cli_command_with_auth, format_extension,
 };
-use sealbox_core::tree::SortOrder;
 use slint::winit_030::WinitWindowAccessor;
 use slint::winit_030::winit::dpi::LogicalSize;
 use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
@@ -340,7 +338,7 @@ pub(crate) fn refresh_compress_cli_preview(app: &MainWindow, state: &SharedState
     let comment = app.get_compress_comment();
     if !comment.trim().is_empty() {
         cmd.push_str(" --comment=");
-        cmd.push_str(&sealbox_core::task::escape_shell_arg(&comment, dialect));
+        cmd.push_str(&sealbox_sdk::escape_shell_arg(&comment, dialect));
     }
     if app.get_compress_respect_gitignore() {
         cmd.push_str(" --respect-gitignore");

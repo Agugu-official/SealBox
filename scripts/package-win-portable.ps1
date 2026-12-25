@@ -24,11 +24,12 @@ $packageName = "SealBox-win-x64-$flavor-portable"
 $stageDir = Join-Path $resolvedOutDir $packageName
 $zipPath = Join-Path $resolvedOutDir "$packageName.zip"
 
-if ($Foss) {
-    $cargoTargetDir = Join-Path $repoRoot "target\foss"
+$baseTargetDir = if ($env:CARGO_TARGET_DIR) {
+    [System.IO.Path]::GetFullPath($env:CARGO_TARGET_DIR)
 } else {
-    $cargoTargetDir = Join-Path $repoRoot "target"
+    Join-Path $repoRoot "target"
 }
+$cargoTargetDir = if ($Foss) { Join-Path $baseTargetDir "foss" } else { $baseTargetDir }
 $desktopExePath = Join-Path $cargoTargetDir "release\sealbox-desktop.exe"
 $cliExePath = Join-Path $cargoTargetDir "release\sealbox.exe"
 $shellSrcDir = Join-Path $repoRoot "platform\windows-shell"
@@ -52,11 +53,13 @@ if (-not (Test-Path -LiteralPath $sevenZipDllPath)) {
 # 1b. Verify mandatory license/compliance documents (mirrors release.yml Linux/macOS tarballs)
 $complianceDocs = @(
     @{ Name = "LICENSE";                Path = (Join-Path $repoRoot "LICENSE") },
+    @{ Name = "LICENSE-APACHE";         Path = (Join-Path $repoRoot "LICENSE-APACHE") },
+    @{ Name = "LICENSE-MIT";            Path = (Join-Path $repoRoot "LICENSE-MIT") },
     @{ Name = "THIRD_PARTY_NOTICES.md"; Path = (Join-Path $repoRoot "THIRD_PARTY_NOTICES.md") }
 )
 foreach ($doc in $complianceDocs) {
     if (-not (Test-Path -LiteralPath $doc.Path -PathType Leaf)) {
-        throw "Missing mandatory compliance document '$($doc.Name)' at '$($doc.Path)'. Portable packages must ship LICENSE and THIRD_PARTY_NOTICES.md."
+        throw "Missing mandatory compliance document '$($doc.Name)' at '$($doc.Path)'."
     }
 }
 
@@ -72,7 +75,7 @@ if (-not $SkipBuild) {
                 "--target-dir", $cargoTargetDir,
                 "-p", "sealbox-desktop",
                 "-p", "sealbox-cli",
-                "--features", "sealbox-core/foss"
+                "--features", "sealbox-desktop/foss,sealbox-cli/foss"
             )
             Write-Host "Building Rust release binaries (FOSS, SEALBOX_ENABLE_UNRAR=OFF, target-dir=$cargoTargetDir)..."
         } else {
@@ -114,16 +117,8 @@ if (-not $SkipBuild) {
             $env:SEALBOX_ENABLE_UNRAR = $prevUnrar
         }
     }
-} else {
-    Write-Host "SkipBuild enabled: reusing existing release artifacts."
-    if ($Foss) {
-        Write-Warning "Using -Foss with -SkipBuild: reusing prebuilt binaries from '$cargoTargetDir\release'. Verify they were compiled with '--features sealbox-core/foss' and SEALBOX_ENABLE_UNRAR=OFF."
-        $unrarVal = $env:SEALBOX_ENABLE_UNRAR
-        if ($unrarVal -and ($unrarVal.Trim().ToLowerInvariant() -notin @("0", "off", "false", "no"))) {
-            Write-Warning "SEALBOX_ENABLE_UNRAR='$unrarVal' is set in the environment while packaging FOSS."
-        }
-    }
 }
+& (Join-Path $PSScriptRoot "verify-win-artifacts.ps1") -BinDir (Join-Path $cargoTargetDir "release") -NativeDll $sevenZipDllPath -Flavor $flavor -SkipBuild:$SkipBuild
 
 # Resolve sealbox_shell.dll and sealbox_thumb.dll across multi-config (Visual Studio) and single-config (Ninja/Makefiles) generators
 $shellDllCandidates = @(
@@ -255,8 +250,10 @@ $readmeLines = @(
     "",
     "License",
     "-------",
-    "- SealBox is licensed under GPL-3.0-or-later (see LICENSE).",
-    "- Third-party component notices are listed in THIRD_PARTY_NOTICES.md."
+    "- Desktop sources: GPL-3.0-or-later (LICENSE). The Slint desktop binary uses GPLv3.",
+    "- Kernel, SDK, CLI and FFI sources: Apache-2.0 OR MIT (LICENSE-APACHE and LICENSE-MIT).",
+    "- The dynamically loaded 7z.dll has separate terms. See THIRD_PARTY_NOTICES.md.",
+    "- 7-Zip source: https://github.com/mcmilk/7-Zip-zstd"
 )
 $readmePath = Join-Path $stageDir "README-Portable.txt"
 [System.IO.File]::WriteAllText($readmePath, ($readmeLines -join "`r`n") + "`r`n", $utf8NoBom)

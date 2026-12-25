@@ -44,13 +44,24 @@ fn workspace_root() -> PathBuf {
         .to_path_buf()
 }
 
+fn native_dir() -> PathBuf {
+    let flavor = if cfg!(feature = "foss") { "win-x64-foss" } else { "win-x64" };
+    workspace_root().join("build/native").join(flavor)
+}
+
 fn native_7z_dll() -> Option<PathBuf> {
-    let p = workspace_root().join("build/native/win-x64/7z.dll");
-    p.is_file().then_some(p)
+    let dll = native_dir().join("7z.dll");
+    if !dll.is_file() {
+        eprintln!("Skipping engine CLI E2E: {} not found", dll.display());
+        return None;
+    }
+    static LOG_ONCE: std::sync::Once = std::sync::Once::new();
+    LOG_ONCE.call_once(|| eprintln!("CLI E2E engine: {}", dll.display()));
+    Some(dll)
 }
 
 fn native_console_sfx() -> Option<PathBuf> {
-    let p = workspace_root().join("build/native/win-x64/7zCon.sfx");
+    let p = native_dir().join("7zCon.sfx");
     p.is_file().then_some(p)
 }
 
@@ -411,7 +422,6 @@ fn cli_presets_list_and_export_scripts() {
 #[test]
 fn cli_e2e_engine_full_stage2_workflow() {
     let Some(lib) = native_7z_dll() else {
-        eprintln!("Skipping engine CLI E2E: build/native/win-x64/7z.dll not found");
         return;
     };
 
@@ -788,6 +798,8 @@ fn cli_e2e_engine_full_stage2_workflow() {
     assert!(stdout_str(&rec_norm).contains("Recovered password: [REDACTED]"));
     assert!(!stdout_str(&rec_norm).contains("Recovered password: 73"));
     assert!(!stderr_str(&rec_norm).contains("Recovered password: 73"));
+    assert!(!stderr_str(&rec_norm).contains("sample "));
+    assert!(!stderr_str(&rec_norm).contains("len="));
 
     let rec_quiet = run_cli_with_lib(
         &lib,
@@ -990,7 +1002,6 @@ fn build_synthetic_stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
 #[test]
 fn cli_e2e_extract_overwrite_skip_rename_and_overwrite() {
     let Some(lib) = native_7z_dll() else {
-        eprintln!("Skipping engine CLI E2E: build/native/win-x64/7z.dll not found");
         return;
     };
 
@@ -1109,7 +1120,6 @@ fn cli_e2e_extract_overwrite_skip_rename_and_overwrite() {
 #[test]
 fn cli_e2e_sealbox_password_env_auth() {
     let Some(lib) = native_7z_dll() else {
-        eprintln!("Skipping engine CLI E2E: build/native/win-x64/7z.dll not found");
         return;
     };
 
@@ -1231,7 +1241,6 @@ fn cli_e2e_sealbox_password_env_auth() {
 #[test]
 fn cli_e2e_list_escapes_ansi_and_bidi_controls() {
     let Some(lib) = native_7z_dll() else {
-        eprintln!("Skipping engine CLI E2E: build/native/win-x64/7z.dll not found");
         return;
     };
 
@@ -1286,7 +1295,6 @@ fn cli_e2e_list_escapes_ansi_and_bidi_controls() {
 #[test]
 fn cli_e2e_smart_strip_single_dir_refuses_preexisting_junction_or_symlink() {
     let Some(lib) = native_7z_dll() else {
-        eprintln!("Skipping engine CLI E2E: build/native/win-x64/7z.dll not found");
         return;
     };
 
@@ -2112,7 +2120,6 @@ fn cli_e2e_extract_recursive_nested_zips_and_delete_intermediate() {
     use sealbox_core::recursive::RecursiveExtractReport;
 
     let Some(lib) = native_7z_dll() else {
-        eprintln!("Skipping engine CLI E2E: build/native/win-x64/7z.dll not found");
         return;
     };
 
@@ -2269,7 +2276,6 @@ fn cli_e2e_bench_smoke_with_real_7z() {
     use sealbox_core::bench::{BenchReport, ProbeBenchMode};
 
     let Some(lib) = native_7z_dll() else {
-        eprintln!("Skipping engine CLI E2E: build/native/win-x64/7z.dll not found");
         return;
     };
 

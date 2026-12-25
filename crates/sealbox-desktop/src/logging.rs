@@ -8,7 +8,7 @@
 //!   non-roaming local log directory returned by [`crate::settings::default_log_dir`].
 //! - **Symlink & reparse-point hardened**: Refuses to follow symlinks or Windows reparse points on
 //!   the log directory, active log file, and rotated siblings via
-//!   [`sealbox_core::security::reject_if_symlink_or_reparse`].
+//!   [`sealbox_sdk::reject_if_symlink_or_reparse`].
 //! - **Privacy-first**: Never logs `SecretPassword` values, vault secrets, or raw user archive
 //!   filenames/paths. Home directory prefixes are folded to `~`, control/newline bytes are
 //!   scrubbed to prevent log forging, and accidental `password=`/`secret=`/`token=` patterns are
@@ -25,8 +25,7 @@ use std::sync::{Mutex, Once, OnceLock, TryLockError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use log::{Level, LevelFilter, Log, Metadata, Record};
-use sealbox_core::SealBoxError;
-use sealbox_core::security::reject_if_symlink_or_reparse;
+use sealbox_sdk::reject_if_symlink_or_reparse;
 
 use crate::settings::default_log_dir;
 
@@ -152,8 +151,7 @@ fn is_app_target(target: &str) -> bool {
     target == "sealbox"
         || target == "sealbox_desktop"
         || target.starts_with("sealbox_desktop::")
-        || target == "sealbox_core"
-        || target.starts_with("sealbox_core::")
+        || sealbox_sdk::is_library_log_target(target)
 }
 
 struct RotatingFileSink {
@@ -612,28 +610,6 @@ pub(crate) fn redact_home_in_text(text: &str) -> String {
     redact_home_in_text_with_homes(text, &home_refs)
 }
 
-/// Produces a privacy-safe diagnostic summary of a [`SealBoxError`] containing only error
-/// category, engine status code, or OS error kind — never raw user archive paths or secrets.
-pub(crate) fn summarize_error_for_log(err: &SealBoxError) -> String {
-    match err {
-        SealBoxError::NotFound(_) => "NotFound".to_string(),
-        SealBoxError::UnsupportedFormat(_) => "UnsupportedFormat".to_string(),
-        SealBoxError::PasswordRequired => "PasswordRequired".to_string(),
-        SealBoxError::InvalidPassword => "InvalidPassword".to_string(),
-        SealBoxError::UnsafePath(_) => "UnsafePath".to_string(),
-        SealBoxError::Cancelled => "Cancelled".to_string(),
-        SealBoxError::LimitExceeded(_) => "LimitExceeded".to_string(),
-        SealBoxError::CorruptArchive(_) => "CorruptArchive".to_string(),
-        SealBoxError::MissingVolume(_) => "MissingVolume".to_string(),
-        SealBoxError::Vault(_) => "VaultError".to_string(),
-        SealBoxError::Engine { code, .. } => format!("EngineError(code={code})"),
-        SealBoxError::Io(io_err) => match io_err.raw_os_error() {
-            Some(os_code) => format!("IoError(kind={:?}, os={os_code})", io_err.kind()),
-            None => format!("IoError(kind={:?})", io_err.kind()),
-        },
-    }
-}
-
 /// Collapses newlines/control bytes to prevent log forging, masks accidental `password=` /
 /// `secret=` / `token=` assignments as defense-in-depth, and bounds line length cleanly on
 /// UTF-8 character boundaries.
@@ -1074,32 +1050,6 @@ mod tests {
         let long_cn = "中".repeat(MAX_LOG_MESSAGE_CHARS + 50);
         let truncated = sanitize_log_text(&long_cn);
         assert!(truncated.ends_with("...(truncated)"));
-    }
-
-    #[test]
-    fn summarize_error_for_log_never_leaks_archive_paths_or_vault_messages() {
-        let secret_path = r"E:\Private\SensitiveArchive_2026.7z";
-        assert_eq!(
-            summarize_error_for_log(&SealBoxError::NotFound(secret_path.into())),
-            "NotFound"
-        );
-        assert_eq!(
-            summarize_error_for_log(&SealBoxError::Engine {
-                code: -7,
-                message: format!("failed opening {secret_path}"),
-            }),
-            "EngineError(code=-7)"
-        );
-        assert_eq!(
-            summarize_error_for_log(&SealBoxError::Vault("secret db detail".into())),
-            "VaultError"
-        );
-        let io_summary = summarize_error_for_log(&SealBoxError::Io(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            secret_path,
-        )));
-        assert!(!io_summary.contains("SensitiveArchive"));
-        assert!(io_summary.contains("PermissionDenied"));
     }
 
     #[test]

@@ -12,8 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use sealbox_core::archive::ConflictPolicy;
-use sealbox_core::security::{read_regular_file_to_string_bounded, reject_if_symlink_or_reparse};
+use sealbox_sdk::{
+    ConflictPolicy, read_regular_file_to_string_bounded, reject_if_symlink_or_reparse,
+};
 use serde::{Deserialize, Serialize};
 
 /// Maximum number of recently opened archive paths retained in [`AppSettings::recent_archives`].
@@ -429,16 +430,16 @@ impl AppSettings {
     pub fn load_from_path(path: &Path) -> Self {
         let raw = match read_regular_file_to_string_bounded(path, MAX_SETTINGS_FILE_BYTES) {
             Ok(raw) => raw,
-            Err(sealbox_core::SealBoxError::Io(ref err)) if err.kind() == ErrorKind::NotFound => {
+            Err(sealbox_sdk::SealBoxError::Io(ref err)) if err.kind() == ErrorKind::NotFound => {
                 return Self::default();
             }
-            Err(sealbox_core::SealBoxError::NotFound(_)) => {
+            Err(sealbox_sdk::SealBoxError::NotFound(_)) => {
                 return Self::default();
             }
             Err(err) => {
                 log::warn!(
                     "failed to read settings.json ({}); falling back to defaults",
-                    crate::logging::summarize_error_for_log(&err)
+                    sealbox_sdk::summarize_error_for_log(&err)
                 );
                 return Self::default();
             }

@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(any(windows, test))]
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use sealbox_core::security::reject_if_symlink_or_reparse;
+use sealbox_sdk::reject_if_symlink_or_reparse;
 use serde::{Deserialize, Serialize};
 
 /// Canonical fixed COM CLSID shared verbatim with `sealbox_shell.dll`.
@@ -55,7 +55,14 @@ pub const THUMBNAIL_HANDLER_GUID: &str = "{e357fccd-a995-4576-b01f-234630154e96}
 
 /// Archive/comic extensions registered by the opt-in archive cover thumbnail provider.
 #[cfg_attr(not(windows), allow(dead_code))]
-pub const THUMBNAIL_EXTENSIONS: &[&str] = &[".cbz", ".cb7", ".cbr", ".zip", ".7z", ".rar"];
+pub const THUMBNAIL_EXTENSIONS: &[&str] = &[
+    ".cbz", ".cb7",
+    #[cfg(not(feature = "foss"))]
+    ".cbr",
+    ".zip", ".7z",
+    #[cfg(not(feature = "foss"))]
+    ".rar",
+];
 
 /// Relative CLSID registration key under `HKCU\Software\Classes` (also probed read-only in `HKLM`).
 #[cfg(windows)]
@@ -112,7 +119,10 @@ pub(super) const REGISTERED_APP_NAME: &str = "SealBox";
 /// Archive extensions registered for Windows 10/11 Open With / Default Apps discovery.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const ASSOCIATED_EXTENSIONS: &[&str] = &[
-    ".7z", ".zip", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".tbz2", ".xz", ".txz", ".zst", ".tzst",
+    ".7z", ".zip",
+    #[cfg(not(feature = "foss"))]
+    ".rar",
+    ".tar", ".gz", ".tgz", ".bz2", ".tbz2", ".xz", ".txz", ".zst", ".tzst",
     ".lz4", ".lz5", ".cab", ".iso", ".wim", ".001",
 ];
 
@@ -1418,10 +1428,14 @@ mod tests {
             THUMBNAIL_HANDLER_GUID,
             "{e357fccd-a995-4576-b01f-234630154e96}"
         );
-        assert_eq!(
-            THUMBNAIL_EXTENSIONS,
+        let expected: &[&str] = if cfg!(feature = "foss") {
+            &[".cbz", ".cb7", ".zip", ".7z"]
+        } else {
             &[".cbz", ".cb7", ".cbr", ".zip", ".7z", ".rar"]
-        );
+        };
+        assert_eq!(THUMBNAIL_EXTENSIONS, expected);
+        assert_eq!(ASSOCIATED_EXTENSIONS.contains(&".rar"), !sealbox_sdk::FOSS);
+        assert_eq!(crate::ARCHIVE_DIALOG_EXTENSIONS.contains(&"rar"), !sealbox_sdk::FOSS);
         assert!(THUMBNAIL_EXTENSIONS.iter().all(|ext| ext.starts_with('.')));
 
         // Thumbnail provider registration MUST be strictly opt-in by default.

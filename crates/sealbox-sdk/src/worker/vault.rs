@@ -4,7 +4,7 @@ use std::fs;
 use std::sync::Arc;
 
 use sealbox_core::keyfile::generate_keyfile;
-use sealbox_core::password::{PasswordRecord, PasswordVault};
+use sealbox_core::password::{PasswordRecord, PasswordVault, SecretPassword};
 use sealbox_core::sync::{LocalFolderSyncTransport, sync_vault_with_transport};
 use sealbox_core::vault::SqlitePasswordVault;
 use sealbox_core::vault_import::import_passwords_from_file;
@@ -16,7 +16,6 @@ use super::types::{
     VaultSaveDiscoveredRequest, VaultSaveDiscoveredResult, VaultSyncRequest, VaultSyncResult,
     VaultUnlockRequest, VaultUnlockResult,
 };
-
 
 /// Unlocks or initializes an encrypted `.sbvault` database off the UI thread (Argon2id KDF).
 pub fn vault_unlock_job<F>(req: VaultUnlockRequest, on_complete: F)
@@ -81,6 +80,42 @@ where
     );
 }
 
+/// Encrypt and store a manual entry, returning only the refreshed metadata.
+pub fn vault_upsert_job<F>(
+    vault: Arc<SqlitePasswordVault>,
+    label: String,
+    secret: SecretPassword,
+    tags: Vec<String>,
+    priority: i32,
+    on_complete: F,
+) where
+    F: FnOnce(Result<Vec<PasswordRecord>>) + Send + 'static,
+{
+    spawn_worker(
+        "sealbox-vault-add",
+        move || {
+            vault.upsert_password(&label, &secret, &tags, priority)?;
+            vault.list_records()
+        },
+        on_complete,
+    );
+}
+
+/// Remove an entry and return the refreshed metadata from the same vault.
+pub fn vault_delete_job<F>(vault: Arc<SqlitePasswordVault>, id: i64, on_complete: F)
+where
+    F: FnOnce(Result<Vec<PasswordRecord>>) + Send + 'static,
+{
+    spawn_worker(
+        "sealbox-vault-del",
+        move || {
+            vault.delete_password(id)?;
+            vault.list_records()
+        },
+        on_complete,
+    );
+}
+
 /// Atomically rotates an unlocked vault's master password off the UI thread (Argon2id + full
 /// AES-256-GCM re-encryption inside a single SQLite transaction).
 pub fn vault_change_master_job<F>(
@@ -99,11 +134,8 @@ pub fn vault_change_master_job<F>(
 
 /// Batch-imports passwords from a `.txt`, `.csv`, or `.json` file into an unlocked vault off the
 /// UI thread and returns only aggregate counts (zero secrets) plus the refreshed metadata list.
-pub fn vault_import_job<F>(
-    vault: Arc<SqlitePasswordVault>,
-    req: VaultImportRequest,
-    on_complete: F,
-) where
+pub fn vault_import_job<F>(vault: Arc<SqlitePasswordVault>, req: VaultImportRequest, on_complete: F)
+where
     F: FnOnce(Result<VaultImportResult>) + Send + 'static,
 {
     spawn_worker(

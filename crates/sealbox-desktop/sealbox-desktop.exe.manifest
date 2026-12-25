@@ -21,7 +21,7 @@
       <!-- INTENTIONALLY omit <activeCodePage>UTF-8</activeCodePage>:
            In-process 7z.dll decodes non-UTF-8 legacy ZIP names/comments using GetACP().
            Forcing UTF-8 activeCodePage corrupts GBK/Shift-JIS bytes into U+FFFD and breaks
-           sealbox-core::encoding::recover_mojibake_sample_bytes. -->
+           the archive filename encoding recovery logic. -->
     </windowsSettings>
   </application>
   <dependency>

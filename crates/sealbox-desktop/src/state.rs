@@ -6,15 +6,11 @@ use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
-use sealbox_core::archive::{ArchiveEntry, CancelToken};
-use sealbox_core::diff::ArchiveDiffReport;
-use sealbox_core::encoding::CodepageId;
-use sealbox_core::password::SecretPassword;
-use sealbox_core::preview::PreviewLimits;
-use sealbox_core::security::SecureTempDir;
-use sealbox_core::sevenzip::{SevenZipEngine, SevenZipSession};
-use sealbox_core::task::{CompressionPreset, PresetStore};
-use sealbox_core::vault::SqlitePasswordVault;
+use sealbox_sdk::{
+    ArchiveDiffReport, ArchiveEntry, CancelToken, CodepageId, CompressionPreset, PresetStore,
+    PreviewLimits, SecretPassword, SecureTempDir, SevenZipEngine, SevenZipSession,
+    SqlitePasswordVault,
+};
 use slint::{Image, Model, ModelNotify, ModelRc, ModelTracker, VecModel};
 
 use crate::models::{ArchiveRowData, ByteCappedImageCache, CachedRgbaFrame, ExplorerNodeData, TabManager};
@@ -211,6 +207,7 @@ struct GalleryModelInner {
     items: Vec<GalleryItemMeta>,
     entry_to_pos: HashMap<u32, usize>,
     in_flight: HashSet<u32>,
+    unavailable: HashSet<u32>,
     decode_queue: Option<SharedGalleryQueue>,
     max_compressed_bytes: u64,
 }
@@ -224,6 +221,7 @@ impl Default for GalleryModelInner {
             items: Vec::new(),
             entry_to_pos: HashMap::new(),
             in_flight: HashSet::new(),
+            unavailable: HashSet::new(),
             decode_queue: None,
             max_compressed_bytes: PreviewLimits::default().max_image_compressed_bytes,
         }
@@ -287,6 +285,7 @@ impl LazyGalleryGridModel {
             inner.items = items;
             inner.entry_to_pos = entry_to_pos;
             inner.in_flight.clear();
+            inner.unavailable.clear();
             inner.decode_queue = decode_queue;
         }
         self.notify.reset();
@@ -303,6 +302,7 @@ impl LazyGalleryGridModel {
             inner.items.clear();
             inner.entry_to_pos.clear();
             inner.in_flight.clear();
+            inner.unavailable.clear();
         }
         self.notify.reset();
     }
@@ -345,6 +345,21 @@ impl LazyGalleryGridModel {
         for row in changed_rows {
             self.notify.row_changed(row);
         }
+    }
+
+    pub(crate) fn mark_thumbnail_unavailable(&self, entry_index: u32) {
+        self.inner.borrow_mut().unavailable.insert(entry_index);
+        self.notify_entry_updated(entry_index);
+    }
+
+    pub(crate) fn stop_thumbnail_loading(&self) {
+        let mut inner = self.inner.borrow_mut();
+        if let Some(queue) = inner.decode_queue.take() {
+            close_gallery_queue(&queue);
+        }
+        inner.in_flight.clear();
+        drop(inner);
+        self.notify.reset();
     }
 
     pub(crate) fn notify_entry_updated(&self, entry_index: u32) {
@@ -410,10 +425,15 @@ impl Model for LazyGalleryGridModel {
             let (thumb, loaded) = match cached_img {
                 Some(img) => (img, true),
                 None => {
-                    if item.size_bytes <= max_bytes && !inner.in_flight.contains(&item.entry_index) {
+                    let unavailable = item.size_bytes > max_bytes
+                        || inner.decode_queue.is_none()
+                        || inner.unavailable.contains(&item.entry_index);
+                    if !unavailable && !inner.in_flight.contains(&item.entry_index) {
                         to_enqueue.push(item.entry_index);
                     }
-                    (Image::default(), false)
+                    // Loaded means the request is complete. An empty image then
+                    // indicates a terminal failure, distinct from a pending job.
+                    (Image::default(), unavailable)
                 }
             };
 
@@ -692,7 +712,7 @@ pub(crate) struct AppState {
     pub(crate) compress_inputs: Vec<PathBuf>,
     pub(crate) tools_convert_inputs: Vec<PathBuf>,
     pub(crate) tools_cancel: Option<CancelToken>,
-    pub(crate) tools_diff_last_report: Option<(PathBuf, ArchiveDiffReport)>,
+    pub(crate) tools_diff_last_report: Option<(PathBuf, Arc<ArchiveDiffReport>)>,
     pub(crate) grep_cancel: Option<CancelToken>,
     pub(crate) recovery_cancel: Option<CancelToken>,
     pub(crate) recovered_password: Option<SecretPassword>,

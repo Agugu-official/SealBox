@@ -3,7 +3,7 @@ name = "sealbox-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license = "Apache-2.0 OR MIT"
 description = "Core archive orchestration, encrypted password vault, smart ranking, and parallel prober for SealBox."
 
 [features]

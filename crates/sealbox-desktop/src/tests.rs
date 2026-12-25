@@ -4,9 +4,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use sealbox_core::archive::{ArchiveEntry, ArchiveFormat, ArchiveSummary, ConflictPolicy};
-use sealbox_core::sfx::SfxFlavor;
-use sealbox_core::vault_import::{VaultImportFormat, VaultImportReport};
+use sealbox_sdk::{
+    ArchiveEntry, ArchiveFormat, ArchiveSummary, ConflictPolicy, SfxFlavor, VaultImportFormat,
+    VaultImportReport,
+};
 use slint::Model;
 
 use crate::helpers::{
@@ -157,6 +158,26 @@ fn lazy_gallery_grid_model_virtualizes_rows_and_bounds_on_demand_queue() {
     let r0_after = model.row_data(0).expect("row 0 after cache");
     assert!(r0_after.items.row_data(0).unwrap().loaded);
     assert!(!r0_after.items.row_data(1).unwrap().loaded);
+
+    // Simulate one failed decode. Repainting the same viewport must not retry it.
+    let failed = queue.0.lock().unwrap().pending.pop_front().unwrap();
+    assert_ne!(failed, 0);
+    model.mark_thumbnail_unavailable(failed);
+    for _ in 0..3 {
+        let row = model.row_data(0).expect("repaint row");
+        let card = row.items.row_data(failed as usize).unwrap();
+        assert!(card.loaded);
+        assert_eq!(card.thumb.size().width, 0);
+    }
+    assert!(!queue.0.lock().unwrap().pending.contains(&failed));
+
+    // A missing worker must also stop the loading indicator, including for
+    // rows that have never been visible.
+    model.stop_thumbnail_loading();
+    assert!(queue.0.lock().unwrap().closed);
+    let uncached = model.row_data(1).unwrap().items.row_data(0).unwrap();
+    assert!(uncached.loaded);
+    assert_eq!(uncached.thumb.size().width, 0);
 
     // Clearing releases all rows and closes the background worker queue cleanly.
     model.clear_all(2);

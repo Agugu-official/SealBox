@@ -39,6 +39,15 @@ pub mod vault_import;
 pub use error::{Result, SealBoxError};
 pub use zeroize::Zeroizing;
 
+/// The active codec set. Cargo may unify a dependency's features across
+/// workspace targets, so also verify the adapter in mixed-package builds.
+pub const FOSS: bool = cfg!(feature = "foss");
+#[cfg(feature = "native-7z")]
+const _: () = assert!(
+    FOSS == sealbox_7z_sys::FOSS,
+    "core and the native adapter must use the same foss feature"
+);
+
 /// Serializes any `sealbox-core` report or data structure into pretty-printed JSON.
 pub fn to_json_pretty<T: serde::Serialize>(value: &T) -> Result<String> {
     serde_json::to_string_pretty(value).map_err(|err| {

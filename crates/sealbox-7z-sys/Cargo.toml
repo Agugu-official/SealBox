@@ -3,7 +3,7 @@ name = "sealbox-7z-sys"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-license.workspace = true
+license = "Apache-2.0 OR MIT"
 description = "Low-level C ABI bindings to the thin C++ sealbox-engine-7z native archive adapter."
 
 [features]

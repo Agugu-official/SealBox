@@ -5,12 +5,10 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use rfd::FileDialog;
-use sealbox_core::SealBoxError;
-use sealbox_core::archive::ConflictPolicy;
-use sealbox_core::password::{PasswordRecord, PasswordVault, SecretPassword};
-use sealbox_core::security::{SecureTempDir, sanitize_archive_path};
-use sealbox_core::sync::KeyringProvider;
-use sealbox_core::vault_import::VaultImportFormat;
+use sealbox_sdk::{
+    ConflictPolicy, KeyringProvider, SealBoxError, SecretPassword, SecureTempDir,
+    VaultImportFormat, sanitize_archive_path,
+};
 use slint::{ComponentHandle, ModelRc, VecModel};
 
 use crate::helpers::{
@@ -458,42 +456,36 @@ pub(crate) fn wire_vault_and_banner_callbacks(app: &MainWindow, state: &SharedSt
 
             let weak_done = app.as_weak();
             let vault_check = Arc::clone(&vault);
-            let _ = std::thread::Builder::new()
-                .name("sealbox-vault-add".into())
-                .spawn(move || {
-                    let res = (|| -> sealbox_core::Result<Vec<PasswordRecord>> {
-                        vault.upsert_password(&label, &secret, &tags, priority)?;
-                        vault.list_records()
-                    })();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        let (Some(app), Some(st)) = (weak_done.upgrade(), upgrade_ui_state()) else {
-                            return;
-                        };
-                        let same_vault = st
-                            .borrow()
-                            .vault
-                            .as_ref()
-                            .is_some_and(|v| Arc::ptr_eq(v, &vault_check));
-                        match res {
-                            Ok(records) if same_vault => {
-                                st.borrow_mut().last_activity_at = Instant::now();
-                                app.set_vault_records(format_vault_rows(&records));
-                                app.set_vault_new_label("".into());
-                                app.set_vault_new_tags("".into());
-                                app.set_vault_new_priority("0".into());
-                                app.set_vault_status_message(
-                                    format!("已加密添加条目，当前共 {} 条记录。", records.len())
-                                        .into(),
-                                );
-                            }
-                            Ok(_) => {}
-                            Err(err) if same_vault => {
-                                app.set_vault_status_message(format!("添加失败：{err}").into());
-                            }
-                            Err(_) => {}
+            worker::vault_upsert_job(vault, label, secret, tags, priority, move |res| {
+                let _ = slint::invoke_from_event_loop(move || {
+                    let (Some(app), Some(st)) = (weak_done.upgrade(), upgrade_ui_state()) else {
+                        return;
+                    };
+                    let same_vault = st
+                        .borrow()
+                        .vault
+                        .as_ref()
+                        .is_some_and(|v| Arc::ptr_eq(v, &vault_check));
+                    match res {
+                        Ok(records) if same_vault => {
+                            st.borrow_mut().last_activity_at = Instant::now();
+                            app.set_vault_records(format_vault_rows(&records));
+                            app.set_vault_new_label("".into());
+                            app.set_vault_new_tags("".into());
+                            app.set_vault_new_priority("0".into());
+                            app.set_vault_status_message(
+                                format!("已加密添加条目，当前共 {} 条记录。", records.len())
+                                    .into(),
+                            );
                         }
-                    });
+                        Ok(_) => {}
+                        Err(err) if same_vault => {
+                            app.set_vault_status_message(format!("添加失败：{err}").into());
+                        }
+                        Err(_) => {}
+                    }
                 });
+            });
         });
     }
 
@@ -511,38 +503,32 @@ pub(crate) fn wire_vault_and_banner_callbacks(app: &MainWindow, state: &SharedSt
             };
             let weak_done = app.as_weak();
             let vault_check = Arc::clone(&vault);
-            let _ = std::thread::Builder::new()
-                .name("sealbox-vault-del".into())
-                .spawn(move || {
-                    let res = (|| -> sealbox_core::Result<Vec<PasswordRecord>> {
-                        vault.delete_password(i64::from(id))?;
-                        vault.list_records()
-                    })();
-                    let _ = slint::invoke_from_event_loop(move || {
-                        let (Some(app), Some(st)) = (weak_done.upgrade(), upgrade_ui_state()) else {
-                            return;
-                        };
-                        let same_vault = st
-                            .borrow()
-                            .vault
-                            .as_ref()
-                            .is_some_and(|v| Arc::ptr_eq(v, &vault_check));
-                        match res {
-                            Ok(records) if same_vault => {
-                                st.borrow_mut().last_activity_at = Instant::now();
-                                app.set_vault_records(format_vault_rows(&records));
-                                app.set_vault_status_message(
-                                    format!("已删除条目，剩余 {} 条记录。", records.len()).into(),
-                                );
-                            }
-                            Ok(_) => {}
-                            Err(err) if same_vault => {
-                                app.set_vault_status_message(format!("删除失败：{err}").into());
-                            }
-                            Err(_) => {}
+            worker::vault_delete_job(vault, i64::from(id), move |res| {
+                let _ = slint::invoke_from_event_loop(move || {
+                    let (Some(app), Some(st)) = (weak_done.upgrade(), upgrade_ui_state()) else {
+                        return;
+                    };
+                    let same_vault = st
+                        .borrow()
+                        .vault
+                        .as_ref()
+                        .is_some_and(|v| Arc::ptr_eq(v, &vault_check));
+                    match res {
+                        Ok(records) if same_vault => {
+                            st.borrow_mut().last_activity_at = Instant::now();
+                            app.set_vault_records(format_vault_rows(&records));
+                            app.set_vault_status_message(
+                                format!("已删除条目，剩余 {} 条记录。", records.len()).into(),
+                            );
                         }
-                    });
+                        Ok(_) => {}
+                        Err(err) if same_vault => {
+                            app.set_vault_status_message(format!("删除失败：{err}").into());
+                        }
+                        Err(_) => {}
+                    }
                 });
+            });
         });
     }
 

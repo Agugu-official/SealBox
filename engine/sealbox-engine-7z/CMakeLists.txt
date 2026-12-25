@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0 OR MIT
+# Applies to the SealBox adapter. The dynamically loaded 7-Zip library has its own license.
 cmake_minimum_required(VERSION 3.20)
 project(sealbox_engine_7z VERSION 0.1.0 LANGUAGES CXX)
 

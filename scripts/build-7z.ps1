@@ -63,9 +63,11 @@ if (-not $SkipMainDll) {
             $arcLines = Get-Content -Path $arcMakPath
             $filteredArc = New-Object System.Collections.Generic.List[string]
             $skipRarBlock = $false
+            $removedRarObjects = $false
             foreach ($line in $arcLines) {
                 if ($line -match '^\s*RAR_OBJS\s*=') {
                     $skipRarBlock = $true
+                    $removedRarObjects = $true
                     continue
                 }
                 if ($skipRarBlock) {
@@ -75,13 +77,20 @@ if (-not $SkipMainDll) {
                     continue
                 }
                 if ($line -match '\$O\\Rar[^\\]*\.obj') {
+                    $removedRarObjects = $true
                     continue
                 }
                 $filteredArc.Add($line)
             }
+            if (-not $removedRarObjects -or $skipRarBlock -or ($filteredArc -match '\\Rar[^\\]*\.obj')) {
+                throw "Unrecognized Arc.mak or residual RAR objects. Refusing to build an unverified FOSS DLL."
+            }
             [System.IO.File]::WriteAllLines($fossArcPath, $filteredArc)
 
             $makContent = (Get-Content -Path $mainMakPath -Raw) -replace '!include "Arc\.mak"', '!include "Arc_foss.mak"'
+            if ($makContent -notmatch '!include "Arc_foss\.mak"' -or $makContent -match '!include "Arc\.mak"') {
+                throw "Unrecognized 7-Zip makefile. The FOSS build must include Arc_foss.mak."
+            }
             [System.IO.File]::WriteAllText($fossMakPath, $makContent)
 
             $cmd = "call `"$vcvars`" >nul && cd /d `"$bundleDir`" && nmake /NOLOGO /F makefile.foss PLATFORM=$Arch O=$fossObjDir MY_STATIC_LINK=1"
@@ -93,6 +102,9 @@ if (-not $SkipMainDll) {
                 throw "Expected FOSS 7z.dll not found at $builtDll"
             }
 
+            if (Get-ChildItem -LiteralPath (Join-Path $bundleDir $fossObjDir) -Filter "Rar*.obj" -File) {
+                throw "Residual RAR object files detected in the FOSS object directory."
+            }
             Copy-Item $builtDll (Join-Path $outDir "7z.dll") -Force
             $sizeMb = [math]::Round((Get-Item (Join-Path $outDir "7z.dll")).Length / 1MB, 2)
             Write-Host "Built FOSS: $(Join-Path $outDir '7z.dll') ($sizeMb MB)"

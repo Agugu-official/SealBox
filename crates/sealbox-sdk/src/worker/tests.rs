@@ -43,7 +43,7 @@ impl TestSandbox {
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
         let dir = std::env::temp_dir().join(format!(
-            "sealbox-desktop-worker-{label}-{}-{nanos:x}-{seq}",
+            "sealbox-sdk-worker-{label}-{}-{nanos:x}-{seq}",
             std::process::id()
         ));
         fs::create_dir_all(&dir).expect("create worker test sandbox");
@@ -69,11 +69,7 @@ struct MockArchiveEngine {
 }
 
 impl ArchiveEngine for MockArchiveEngine {
-    fn inspect(
-        &self,
-        _source: &ArchiveSource,
-        password: Option<&str>,
-    ) -> Result<ArchiveSummary> {
+    fn inspect(&self, _source: &ArchiveSource, password: Option<&str>) -> Result<ArchiveSummary> {
         if self.summary.has_encrypted_headers {
             match (&self.expected_password, password) {
                 (Some(expected), Some(got)) if expected == got => {}
@@ -311,6 +307,8 @@ fn request_debug_output_never_leaks_plaintext_passwords() {
         },
         filter: FilterOptions::default(),
         high_speed_mode: false,
+        strip_metadata: false,
+        deterministic: false,
         keyfile_path: None,
         sfx_flavor: None,
         sfx_stub_path: None,
@@ -426,8 +424,7 @@ fn decode_preview_from_bytes_supports_text_hex_image_and_thumbnail() {
     // 4. External-only classification
     let bin_entry = make_entry(2, "installer/setup.exe", 999, false);
     let ext_only =
-        decode_preview_from_bytes(&bin_entry, &[], CodepageId::Auto, false, &limits, None)
-            .unwrap();
+        decode_preview_from_bytes(&bin_entry, &[], CodepageId::Auto, false, &limits, None).unwrap();
     assert_eq!(
         ext_only,
         PreviewContent::ExternalOnly {
@@ -845,7 +842,10 @@ fn vault_change_master_and_import_jobs_work_off_thread_without_leaking_secrets()
         },
     );
     let imported = rx.recv().unwrap().unwrap();
-    assert_eq!(imported.report.detected_format, Some(VaultImportFormat::Csv));
+    assert_eq!(
+        imported.report.detected_format,
+        Some(VaultImportFormat::Csv)
+    );
     assert_eq!(imported.report.inserted, 2);
     assert_eq!(imported.report.deduplicated, 1);
     assert_eq!(imported.report.invalid_rows, 0);
@@ -898,4 +898,256 @@ fn vault_change_master_and_import_jobs_work_off_thread_without_leaking_secrets()
             .unwrap()
             .is_some()
     );
+}
+
+fn await_job<T: Send + 'static>(
+    start: impl FnOnce(Box<dyn FnOnce(Result<T>) + Send>),
+) -> Result<T> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    start(Box::new(move |outcome| {
+        tx.send(outcome).expect("job receiver dropped");
+    }));
+    rx.recv_timeout(std::time::Duration::from_secs(30))
+        .expect("job did not complete")
+}
+
+#[test]
+fn manual_vault_jobs_round_trip_only_metadata() {
+    let sandbox = TestSandbox::new("manual-record");
+    let unlocked = await_job(|done| {
+        vault_unlock_job(
+            VaultUnlockRequest {
+                vault_path: sandbox.path().join("test.sbvault"),
+                master_password: SecretPassword::new("test-only master"),
+            },
+            done,
+        )
+    })
+    .unwrap();
+    let vault = unlocked.vault;
+    let records = await_job(|done| {
+        vault_upsert_job(
+            vault.clone(),
+            "sample".into(),
+            SecretPassword::new("test-only value"),
+            vec!["backup".into()],
+            7,
+            done,
+        )
+    })
+    .unwrap();
+    assert_eq!(records.len(), 1);
+    assert_eq!(records[0].label, "sample");
+    assert_eq!(records[0].tags, ["backup"]);
+    assert_eq!(records[0].manual_priority, 7);
+    assert!(!format!("{records:?}").contains("test-only"));
+    let remaining = await_job(|done| vault_delete_job(vault.clone(), records[0].id, done)).unwrap();
+    assert!(remaining.is_empty());
+    assert!(vault.list_records().unwrap().is_empty());
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+mod native_jobs {
+    use super::*;
+    use crate::{ArchiveDiffOptions, ExtractOptions, GrepPattern, SevenZipEngine};
+
+    fn native_engine() -> Option<SevenZipEngine> {
+        let dir = if crate::FOSS {
+            "win-x64-foss"
+        } else {
+            "win-x64"
+        };
+        let dll = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../build/native")
+            .join(dir)
+            .join("7z.dll");
+        if !dll.is_file() {
+            eprintln!("Skipping SDK E2E: {} not found", dll.display());
+            return None;
+        }
+        eprintln!("SDK E2E engine: {}", dll.display());
+        Some(SevenZipEngine::load(&dll).expect("load SDK test engine"))
+    }
+
+    fn pack(engine: &SevenZipEngine, output_path: &Path, inputs: Vec<PathBuf>) -> CompressResult {
+        let request = CompressRequest {
+            output_path: output_path.to_owned(),
+            inputs,
+            options: CompressOptions::default(),
+            filter: FilterOptions::default(),
+            high_speed_mode: true,
+            strip_metadata: true,
+            deterministic: true,
+            keyfile_path: None,
+            sfx_flavor: None,
+            sfx_stub_path: None,
+            verify_sfx: false,
+        };
+        await_job(|done| compress_job(engine.clone(), request, CancelToken::new(), |_| {}, done))
+            .unwrap()
+    }
+
+    #[test]
+    fn deterministic_pack_diff_changed_extract_and_grep() {
+        let Some(engine) = native_engine() else {
+            return;
+        };
+        let sandbox = TestSandbox::new("diff");
+        let dir = sandbox.path();
+        let stable = dir.join("stable.txt");
+        let revised = dir.join("notes.txt");
+        let added = dir.join("new.txt");
+        fs::write(&stable, "same").unwrap();
+        fs::write(&revised, "original").unwrap();
+        let left = dir.join("a.7z");
+        let right = dir.join("b.7z");
+        let repeated = dir.join("repeat.7z");
+        let packed = pack(&engine, &left, vec![stable.clone(), revised.clone()]);
+        assert_eq!(packed.repro_summary.unwrap().output_item_count, 2);
+        assert_eq!(
+            packed.total_output_bytes,
+            fs::metadata(&left).unwrap().len()
+        );
+        pack(&engine, &repeated, vec![revised.clone(), stable.clone()]);
+        assert_eq!(fs::read(&left).unwrap(), fs::read(repeated).unwrap());
+        fs::write(&revised, "changed\nneedle\n").unwrap();
+        fs::write(&added, "new").unwrap();
+        pack(&engine, &right, vec![added, stable, revised]);
+        let report = await_job(|done| {
+            diff_job(
+                engine.clone(),
+                left,
+                None,
+                right.clone(),
+                None,
+                ArchiveDiffOptions {
+                    ignore_timestamps: true,
+                    ..Default::default()
+                },
+                done,
+            )
+        })
+        .unwrap();
+        assert_eq!((report.summary.added, report.summary.modified), (1, 1));
+        let dest = dir.join("changes");
+        let options = ExtractOptions {
+            output_dir: dest.to_string_lossy().into_owned(),
+            preserve_paths: true,
+            ..Default::default()
+        };
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let cancelled = await_job(|done| {
+            extract_changed_job(
+                engine.clone(),
+                right.clone(),
+                None,
+                report.clone(),
+                options.clone(),
+                cancel,
+                done,
+            )
+        });
+        assert!(matches!(cancelled, Err(SealBoxError::Cancelled)));
+        assert!(!dest.exists());
+        let extracted = await_job(|done| {
+            extract_changed_job(
+                engine.clone(),
+                right.clone(),
+                None,
+                report,
+                options,
+                CancelToken::new(),
+                done,
+            )
+        })
+        .unwrap();
+        assert_eq!(extracted.extracted_paths.len(), 2);
+        assert!(!dest.join("stable.txt").exists());
+        assert_eq!(
+            fs::read(dest.join("notes.txt")).unwrap(),
+            b"changed\nneedle\n"
+        );
+        assert_eq!(fs::read(dest.join("new.txt")).unwrap(), b"new");
+        let found = await_job(|done| {
+            grep_job(
+                engine,
+                right,
+                None,
+                GrepPattern::literal("needle", true),
+                CancelToken::new(),
+                |_| {},
+                done,
+            )
+        })
+        .unwrap();
+        assert_eq!(found.matches.len(), 1);
+        assert_eq!(found.matches[0].entry_path, "notes.txt");
+        assert_eq!(found.matches[0].line_number, 2);
+    }
+
+    #[test]
+    fn thumbnail_stream_survives_bad_image_and_external_preview_is_scoped() {
+        let Some(engine) = native_engine() else {
+            return;
+        };
+        let sandbox = TestSandbox::new("preview");
+        let dir = sandbox.path();
+        let good = dir.join("good.bmp");
+        let bad = dir.join("bad.bmp");
+        fs::write(&good, synthetic_4x4_bmp()).unwrap();
+        fs::write(&bad, b"not an image").unwrap();
+        let archive = dir.join("images.7z");
+        pack(&engine, &archive, vec![bad, good]);
+        let opened = await_job(|done| {
+            open_archive_job(
+                engine.clone(),
+                None,
+                OpenArchiveRequest {
+                    path: archive.clone(),
+                    display_title: None,
+                    manual_password: None,
+                    keyfile_path: None,
+                    auto_unwrap_tar: false,
+                    probe_threads: 1,
+                },
+                CancelToken::new(),
+                done,
+            )
+        })
+        .unwrap();
+        let good = opened
+            .entries
+            .iter()
+            .find(|e| e.path == "good.bmp")
+            .unwrap()
+            .clone();
+        let bad = opened.entries.iter().find(|e| e.path == "bad.bmp").unwrap();
+        let mut indices = [bad.index, good.index].into_iter();
+        let (tx, rx) = mpsc::channel();
+        await_job(|done| {
+            thumbnail_stream_job(
+                opened.session,
+                2,
+                CancelToken::new(),
+                move |_| indices.next(),
+                move |index, decoded| {
+                    tx.send((index, decoded.map(|f| (f.width, f.height))))
+                        .unwrap()
+                },
+                done,
+            )
+        })
+        .unwrap();
+        assert_eq!(
+            rx.try_iter().collect::<Vec<_>>(),
+            [(bad.index, None), (good.index, Some((2, 2)))]
+        );
+        let (guard, path) =
+            await_job(|done| external_preview_job(engine, archive, None, good, done)).unwrap();
+        assert!(path.starts_with(guard.path()));
+        assert_eq!(fs::read(&path).unwrap(), synthetic_4x4_bmp());
+        drop(guard);
+        assert!(!path.exists());
+    }
 }

@@ -349,10 +349,10 @@ pub(crate) fn cmd_recover(lib_override: Option<&Path>, args: RecoverArgs) -> Res
                 .total_estimated
                 .map(|t| format!("/{t}"))
                 .unwrap_or_default();
-            // SECURITY: `prog.current_sample_masked` only carries `"len=N"`, never plaintext.
+            // Progress may be captured separately, even on an interactive terminal.
             eprintln!(
-                "Progress: {}{est} attempts ({:.1}/s, sample {})",
-                prog.attempts, prog.attempts_per_sec, prog.current_sample_masked
+                "Progress: {}{est} attempts ({:.1}/s)",
+                prog.attempts, prog.attempts_per_sec
             );
         }
     })?;

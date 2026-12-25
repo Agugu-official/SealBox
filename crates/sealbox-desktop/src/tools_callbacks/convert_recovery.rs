@@ -4,8 +4,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use rfd::FileDialog;
-use sealbox_core::archive::{CancelToken, CompressOptions};
-use sealbox_core::recovery::{RecoveryConfig, RecoveryStrategy, RuleTransform};
+use sealbox_sdk::{CancelToken, CompressOptions, RecoveryConfig, RecoveryStrategy, RuleTransform};
 use slint::ComponentHandle;
 
 use crate::helpers::{format_from_compress_idx, method_from_idx, summarize_paths};
