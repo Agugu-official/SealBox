@@ -74,6 +74,7 @@ pub(crate) fn sync_tabs_and_active_view(app: &MainWindow, state: &SharedState, r
             (
                 tab.tab_id,
                 tab.full_title(),
+                tab.display_title.clone(),
                 tab.archive_path.to_string_lossy().into_owned(),
                 cur_dir,
                 tab.is_nested(),
@@ -105,6 +106,7 @@ pub(crate) fn sync_tabs_and_active_view(app: &MainWindow, state: &SharedState, r
     if let Some((
         _tab_id,
         full_title,
+        display_title,
         archive_path,
         cur_dir,
         is_nested,
@@ -125,6 +127,7 @@ pub(crate) fn sync_tabs_and_active_view(app: &MainWindow, state: &SharedState, r
         app.set_has_archive(true);
         app.set_window_title(format!("{full_title} — SealBox").into());
         app.set_current_archive(archive_path.into());
+        app.set_current_archive_title(display_title.into());
         app.set_current_dir(
             if cur_dir.is_empty() {
                 "/".to_string()
@@ -154,6 +157,7 @@ pub(crate) fn sync_tabs_and_active_view(app: &MainWindow, state: &SharedState, r
         app.set_has_archive(false);
         app.set_window_title("SealBox".into());
         app.set_current_archive("".into());
+        app.set_current_archive_title("".into());
         app.set_current_dir("/".into());
         app.set_can_navigate_up(false);
         app.set_is_nested_archive(false);
@@ -197,19 +201,32 @@ pub(crate) fn sync_recent_list(app: &MainWindow, state: &SharedState) {
     app.set_recent_items(format_recent_items(&recent));
 }
 
+// Both the mini window and the full dialog display these labels. Preserve
+// custom names and keep the stored preset IDs and CLI names language-neutral.
+fn preset_display_name(preset: &CompressionPreset) -> &str {
+    match (preset.id.as_str(), preset.name.as_str()) {
+        ("balanced-7z", "Balanced 7z") => "均衡 7z",
+        ("ultra-7z-lzma2", "Ultra 7z (LZMA2)") => "极限 7z",
+        ("fast-zstd", "Fast Zstd") => "快速 Zstd",
+        ("universal-zip", "Universal ZIP") => "通用 ZIP",
+        ("store-only", "Store Only (Fastest)") => "仅打包",
+        (_, name) => name,
+    }
+}
+
 pub(crate) fn sync_presets_to_ui(app: &MainWindow, state: &SharedState) {
     let (names, options, default_idx, default_summary) = {
         let st = state.borrow();
-        let names: Vec<SharedString> = st.presets.iter().map(|p| p.name.clone().into()).collect();
         let options: Vec<PresetOption> = st
             .presets
             .iter()
             .map(|p| PresetOption {
                 id: p.id.clone().into(),
-                name: p.name.clone().into(),
+                name: preset_display_name(p).into(),
                 summary: p.description.clone().into(),
             })
             .collect();
+        let names: Vec<SharedString> = options.iter().map(|p| p.name.clone()).collect();
         let idx = st
             .presets
             .iter()
@@ -248,9 +265,15 @@ pub(crate) fn apply_preset_to_compress_dialog(app: &MainWindow, preset: &Compres
             .into(),
     );
 
-    let current_out = app.get_compress_output_path().to_string();
-    if !current_out.trim().is_empty() {
-        app.set_compress_output_path(replace_output_extension(&current_out, ext).into());
+    sync_compress_extension(app, ext);
+}
+
+pub(crate) fn sync_compress_extension(app: &MainWindow, ext: &str) {
+    let current = app.get_compress_output_path();
+    let next = replace_output_extension(&current, ext);
+    if !next.is_empty() && !current.trim().eq_ignore_ascii_case(&next) {
+        let suggested = crate::helpers::unique_output_path(Path::new(&next));
+        app.set_compress_output_path(suggested.to_string_lossy().into_owned().into());
     }
 }
 
@@ -302,18 +325,22 @@ pub(crate) fn refresh_compress_cli_preview(app: &MainWindow, state: &SharedState
     } else {
         ShellDialect::PosixSh
     };
-    let auth_hint = if has_pwd || has_keyfile {
+    let auth_hint = if has_keyfile {
+        CliAuthHint::Keyfile {
+            path: PathBuf::from(keyfile_str.trim()),
+            with_password: has_pwd,
+        }
+    } else if has_pwd {
         CliAuthHint::Placeholder
     } else {
         CliAuthHint::None
     };
 
     let mut cmd = export_cli_command_with_auth(&spec, dialect, &auth_hint);
-    if has_keyfile {
-        cmd.push_str(&format!(
-            " --keyfile {}",
-            sealbox_core::task::escape_shell_arg(keyfile_str.trim(), dialect)
-        ));
+    let comment = app.get_compress_comment();
+    if !comment.trim().is_empty() {
+        cmd.push_str(" --comment=");
+        cmd.push_str(&sealbox_core::task::escape_shell_arg(&comment, dialect));
     }
     if app.get_compress_respect_gitignore() {
         cmd.push_str(" --respect-gitignore");

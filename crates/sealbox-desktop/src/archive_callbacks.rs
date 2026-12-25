@@ -22,7 +22,7 @@ use crate::shell_integration::{finalize_shell_task_batch, sync_shell_status_to_u
 use crate::state::{RenameModalMode, SharedState, upgrade_ui_state};
 use crate::ui_sync::{
     apply_preset_to_compress_dialog, exit_mini_mode_if_needed, open_extract_dialog_for_active_tab,
-    parse_volume_size_mb, refresh_compress_cli_preview, sync_recent_list,
+    parse_volume_size_mb, refresh_compress_cli_preview, sync_compress_extension, sync_recent_list,
     sync_tabs_and_active_view,
 };
 use crate::win_native::{
@@ -236,7 +236,7 @@ pub(crate) fn wire_archive_and_tab_callbacks(app: &MainWindow, state: &SharedSta
                 return;
             };
             let picked = FileDialog::new()
-                .set_title("打开归档文件")
+                .set_title("打开压缩包")
                 .add_filter("归档文件", ARCHIVE_DIALOG_EXTENSIONS)
                 .add_filter("所有文件", &["*"])
                 .pick_files();
@@ -447,7 +447,7 @@ pub(crate) fn wire_archive_and_tab_callbacks(app: &MainWindow, state: &SharedSta
                 return;
             }
             let Some(picked) = FileDialog::new()
-                .set_title("选择要添加到当前归档的文件")
+                .set_title("选择要添加到压缩包的文件")
                 .pick_files()
             else {
                 return;
@@ -506,7 +506,7 @@ pub(crate) fn wire_archive_and_tab_callbacks(app: &MainWindow, state: &SharedSta
                 tab_id,
                 parent_dir: parent_dir.clone(),
             });
-            app.set_rename_dialog_title("新建归档目录".into());
+            app.set_rename_dialog_title("新建文件夹".into());
             app.set_rename_confirm_label("确认创建".into());
             app.set_rename_current_path(
                 if parent_dir.is_empty() {
@@ -561,7 +561,7 @@ pub(crate) fn wire_archive_and_tab_callbacks(app: &MainWindow, state: &SharedSta
                         entry_index,
                         old_path: old_path.clone(),
                     });
-                    app.set_rename_dialog_title("重命名归档条目".into());
+                    app.set_rename_dialog_title("重命名".into());
                     app.set_rename_confirm_label("确认重命名".into());
                     app.set_rename_current_path(old_path.clone().into());
                     app.set_rename_new_path(old_path.into());
@@ -1139,7 +1139,7 @@ pub(crate) fn wire_compress_dialog_callbacks(app: &MainWindow, state: &SharedSta
             };
             let (_, _, ext) = format_from_compress_idx(app.get_compress_format_idx());
             let mut dialog = FileDialog::new()
-                .set_title("选择输出归档路径")
+                .set_title("选择压缩包保存位置")
                 .add_filter("归档文件", &[ext])
                 .add_filter("所有文件", &["*"]);
             let cur = app.get_compress_output_path().to_string();
@@ -1187,7 +1187,14 @@ pub(crate) fn wire_compress_dialog_callbacks(app: &MainWindow, state: &SharedSta
             let Some(app) = weak.upgrade() else {
                 return;
             };
-            let preset = st.borrow().presets.get(idx.max(0) as usize).cloned();
+            // -1 denotes a custom format, not the first built-in preset.
+            if idx == -1 {
+                let (_, _, ext) = format_from_compress_idx(app.get_compress_format_idx());
+                sync_compress_extension(&app, ext);
+                refresh_compress_cli_preview(&app, &st);
+                return;
+            }
+            let preset = st.borrow().presets.get(idx as usize).cloned();
             if let Some(preset) = preset {
                 apply_preset_to_compress_dialog(&app, &preset, idx);
                 refresh_compress_cli_preview(&app, &st);
@@ -1222,7 +1229,7 @@ pub(crate) fn wire_compress_dialog_callbacks(app: &MainWindow, state: &SharedSta
             let out_str = app.get_compress_output_path().to_string();
             let trimmed_out = out_str.trim();
             if trimmed_out.is_empty() {
-                app.set_status_text("请指定输出归档文件路径".into());
+                app.set_status_text("请指定压缩包保存位置".into());
                 return;
             }
 

@@ -1,4 +1,4 @@
-// SealBox Desktop UI — Minimal Flat Design Tokens & Data Structs
+// SealBox Desktop UI — Shared Desktop Design Tokens & Data Structs
 // Single zero-cycle import root for all desktop `.slint` modules.
 
 export struct TabRow {
@@ -90,51 +90,65 @@ export global Theme {
     in-out property <bool> dark-mode: true;
 
     // Neutral high-contrast surfaces harmonized with Win11 Fluent Dark/Light
-    out property <color> bg: dark-mode ? #17171a : #f3f4f6;
-    out property <color> surface: dark-mode ? #202024 : #ffffff;
-    out property <color> panel: dark-mode ? #27272c : #eceef1;
-    out property <color> hover: dark-mode ? #303036 : #e4e6eb;
-    out property <color> active: dark-mode ? #383840 : #dadde3;
-    out property <color> selected: dark-mode ? #1e324a : #dbeafe;
-    out property <color> selected-hover: dark-mode ? #253d59 : #cde2fd;
-    out property <color> stripe: dark-mode ? #1b1b1e : #f7f8fa;
-    out property <color> input: dark-mode ? #222226 : #f6f7f9;
-    out property <color> scrim: dark-mode ? #0000009c : #00000050;
+    out property <color> bg: dark-mode ? #141820 : #f3f6fa;
+    out property <color> surface: dark-mode ? #1d232e : #ffffff;
+    out property <color> panel: dark-mode ? #252d39 : #eef2f8;
+    out property <color> hover: dark-mode ? #2d3849 : #e8eef7;
+    out property <color> active: dark-mode ? #364359 : #dce6f4;
+    out property <color> selected: dark-mode ? #203c60 : #ddebff;
+    out property <color> selected-hover: dark-mode ? #294d74 : #cfe3ff;
+    out property <color> stripe: dark-mode ? #191f29 : #f8fafd;
+    out property <color> input: dark-mode ? #171d27 : #f7f9fc;
+    out property <color> scrim: dark-mode ? #050b16a5 : #111e344d;
+
+    // Separate the navigation area, the file canvas and raised controls with solid colors.
+    out property <color> rail: dark-mode ? #19202b : #f5f8fc;
+    out property <color> canvas: dark-mode ? #161b24 : #ffffff;
+    out property <color> thumb: dark-mode ? #11161e : #edf2f8;
 
     // 1px hairline structural borders
-    out property <color> border-subtle: dark-mode ? #ffffff10 : #00000010;
-    out property <color> border: dark-mode ? #36363d : #d4d7de;
-    out property <color> border-strong: dark-mode ? #4d4d57 : #a7acb8;
+    out property <color> border-subtle: dark-mode ? #ffffff12 : #162d5014;
+    out property <color> border: dark-mode ? #343f51 : #d8e0eb;
+    out property <color> border-strong: dark-mode ? #536177 : #a2b1c6;
     out property <color> specular: dark-mode ? #ffffff12 : #ffffffd9;
     out property <color> kbd-lip: dark-mode ? #00000070 : #00000022;
 
     // Text hierarchy (deep neutral light-mode ink to reduce glare)
-    out property <color> text: dark-mode ? #ececf0 : #18181b;
-    out property <color> text-dim: dark-mode ? #b6b6c0 : #3f424a;
-    out property <color> text-muted: dark-mode ? #92929e : #5b5f6a;
-    out property <color> text-disabled: dark-mode ? #6a6a75 : #8a8f9c;
-    out property <color> on-accent: dark-mode ? #0c1118 : #ffffff;
+    out property <color> text: dark-mode ? #f0f4fc : #192539;
+    out property <color> text-dim: dark-mode ? #c4cedf : #405068;
+    out property <color> text-muted: dark-mode ? #9daec6 : #586983;
+    out property <color> text-disabled: dark-mode ? #78879d : #8493a8;
+    out property <color> on-accent: dark-mode ? #091a31 : #ffffff;
 
     // Functional semantic colors
-    out property <color> accent: dark-mode ? #68aeff : #005fb8;
+    out property <color> accent: dark-mode ? #7ab6ff : #185dcc;
     out property <color> accent-top: dark-mode ? #7ab8ff : #0a6dc8;
     out property <color> accent-bottom: dark-mode ? #589df0 : #0054a3;
-    out property <color> accent-hover: dark-mode ? #85c0ff : #004c94;
-    out property <color> accent-bg: dark-mode ? #68aeff20 : #005fb816;
-    out property <color> success: dark-mode ? #34d399 : #116632;
-    out property <color> success-bg: dark-mode ? #34d3991a : #11663212;
-    out property <color> warning: dark-mode ? #fbbf24 : #913f06;
-    out property <color> warning-bg: dark-mode ? #fbbf241c : #913f0612;
-    out property <color> danger: dark-mode ? #ff8787 : #b01818;
-    out property <color> danger-bg: dark-mode ? #ff87871e : #b0181814;
+    out property <color> accent-hover: dark-mode ? #96c7ff : #104fb6;
+    out property <color> accent-bg: dark-mode ? #76afff20 : #2468dc13;
+
+    // Button colors shared by the toolbar, option groups and dialog actions.
+    out property <color> button-icon: dark-mode ? #bbcee8 : #455e80;
+    out property <color> button-surface: dark-mode ? #283243 : #ffffff;
+    out property <color> button-border: dark-mode ? #46556b : #c6d1df;
+    out property <color> button-selected-text: dark-mode ? #b6d8ff : #124da9;
+    out property <color> accent-pressed: dark-mode ? #5da4ff : #10459e;
+
+    out property <color> success: dark-mode ? #52d8ac : #087453;
+    out property <color> success-bg: dark-mode ? #52d8ac1c : #0b906114;
+    out property <color> warning: dark-mode ? #fac66c : #9b5508;
+    out property <color> warning-bg: dark-mode ? #ffbe541f : #f299121a;
+    out property <color> danger: dark-mode ? #ff9097 : #bd303b;
+    out property <color> danger-bg: dark-mode ? #ff818d20 : #d83c4614;
     out property <color> info: dark-mode ? #5ec5f8 : #075985;
     out property <color> info-bg: dark-mode ? #5ec5f81a : #07598512;
-    out property <color> purple: dark-mode ? #bba1ff : #6d28d9;
-    out property <color> purple-bg: dark-mode ? #bba1ff1c : #6d28d912;
+    out property <color> purple: dark-mode ? #c1abff : #684bbd;
+    out property <color> purple-bg: dark-mode ? #b49aff22 : #785bdb16;
 
     // Explorer tree guides & restrained semantic file-icon palette
-    out property <color> guide: dark-mode ? #ffffff18 : #00000014;
-    out property <color> guide-active: dark-mode ? #ffffff3a : #00000038;
+    // Calibrated to VS Code listColors.ts (inactive ~40% of active guide contrast).
+    out property <color> guide: dark-mode ? #ffffff1d : #00000021;
+    out property <color> guide-active: dark-mode ? #ffffff48 : #00000054;
     out property <color> icon-folder: dark-mode ? #c8a86b : #9a7432;
     out property <color> icon-code: dark-mode ? #73b8f5 : #1d64a8;
     out property <color> icon-config: dark-mode ? #d1a970 : #925c1f;
@@ -149,6 +163,8 @@ export global Theme {
     out property <length> font-xs: 12px;
     out property <length> font-sm: 13px;
     out property <length> font-md: 14px;
-    out property <length> radius: 3px;
+    out property <length> radius: 5px;
+    out property <length> panel-radius: 8px;
+    out property <length> dialog-radius: 10px;
     out property <length> row-h: 26px;
 }

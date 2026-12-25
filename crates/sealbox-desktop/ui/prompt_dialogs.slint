@@ -1,8 +1,157 @@
 // SealBox Desktop UI — Prompt Dialogs & Inline Save-Password Banner
 
-import { Button, CheckBox, ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
+import { ComboBox, LineEdit, ScrollView } from "std-widgets.slint";
 import { Theme } from "./theme.slint";
-import { Divider, ModalShell, SegmentBtn, SegmentTrack } from "./components.slint";
+import { ToolbarIcon } from "./icons.slint";
+import { DialogButton, Divider, ModalShell, SegmentBtn, SegmentTrack } from "./components.slint";
+
+component PreferenceRow inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    in property <bool> enabled: true;
+    in property <bool> nested: false;
+    in-out property <bool> checked;
+    height: root.note == "" ? 40px : 60px;
+    border-radius: Theme.radius;
+    background: pointer.has-hover && root.enabled ? Theme.hover : transparent;
+    border-width: 1px;
+    border-color: keyboard.has-focus ? Theme.accent : transparent;
+    accessible-role: button;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+    accessible-label: root.title;
+    accessible-description: root.note;
+    accessible-action-default => { root.toggle(); }
+    function toggle() {
+        if (root.enabled) { root.checked = !root.checked; }
+    }
+    keyboard := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if (event.text == Key.Space || event.text == Key.Return) {
+                root.toggle();
+                return accept;
+            }
+            return reject;
+        }
+    }
+    pointer := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: MouseCursor.pointer;
+        clicked => { root.toggle(); }
+    }
+    HorizontalLayout {
+        padding-left: root.nested ? 30px : 12px;
+        padding-right: 12px;
+        spacing: 10px;
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            spacing: 4px;
+            Text {
+                text: root.title;
+                color: root.enabled ? Theme.text : Theme.text-disabled;
+                font-size: Theme.font-sm;
+                accessible-role: none;
+            }
+            if root.note != "" : Text {
+                text: root.note;
+                color: Theme.text-muted;
+                font-size: Theme.font-xs;
+                min-width: 0px;
+                horizontal-stretch: 1;
+                overflow: TextOverflow.elide;
+                accessible-role: none;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            Rectangle {
+                width: 36px;
+                height: 20px;
+                horizontal-stretch: 0;
+                border-radius: 10px;
+                background: root.checked ? (root.enabled ? Theme.accent : Theme.text-disabled) : Theme.panel;
+                border-width: root.checked ? 0px : 1px;
+                border-color: root.enabled ? Theme.text-muted : Theme.border;
+                Rectangle {
+                    x: root.checked ? 19px : 3px;
+                    y: 3px;
+                    width: 14px;
+                    height: 14px;
+                    border-radius: 7px;
+                    background: root.checked ? Theme.on-accent : root.enabled ? Theme.text-muted : Theme.text-disabled;
+                }
+            }
+        }
+    }
+}
+
+component ExtractionOptions inherits Rectangle {
+    in-out property <int> conflict-policy-idx;
+    in-out property <bool> smart-extract;
+    in-out property <bool> strip-redundant-dir;
+    in-out property <bool> open-folder-after;
+    in-out property <bool> preserve-paths;
+    in property <bool> show-preserve-paths;
+
+    background: Theme.rail;
+    border-radius: Theme.panel-radius;
+    border-width: 1px;
+    border-color: Theme.border;
+    VerticalLayout {
+        padding: 2px;
+        HorizontalLayout {
+            height: 48px;
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 12px;
+            Text {
+                text: "遇到同名文件";
+                color: Theme.text;
+                font-size: Theme.font-sm;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                ComboBox {
+                    width: 192px;
+                    height: 28px;
+                    horizontal-stretch: 0;
+                    model: ["覆盖", "跳过已有文件", "自动重命名", "覆盖较旧文件"];
+                    current-index <=> root.conflict-policy-idx;
+                    accessible-label: "同名文件处理方式";
+                }
+            }
+        }
+        Divider {}
+        PreferenceRow {
+            title: "智能解压";
+            note: "有多个顶层项目时自动新建文件夹，只有一项时直接解压。";
+            checked <=> root.smart-extract;
+        }
+        PreferenceRow {
+            title: "去掉多余的同名外层文件夹";
+            nested: true;
+            enabled: root.smart-extract;
+            checked <=> root.strip-redundant-dir;
+        }
+        Divider {}
+        if root.show-preserve-paths : PreferenceRow {
+            title: "保留目录结构";
+            checked <=> root.preserve-paths;
+        }
+        PreferenceRow {
+            title: "解压完成后打开目标文件夹";
+            checked <=> root.open-folder-after;
+        }
+    }
+}
 
 // ============================================================================
 // 1. Password Prompt Dialog
@@ -24,9 +173,10 @@ export component PasswordPromptDialog {
     height: 100%;
 
     if root.visible : ModalShell {
-        title: root.archive-title == "" ? "需要归档密码" : "密码: " + root.archive-title;
-        max-modal-width: 500px;
-        max-modal-height: 300px;
+        title: root.archive-title == "" ? "输入压缩包密码" : "输入密码 · " + root.archive-title;
+        icon: "key";
+        max-modal-width: 520px;
+        max-modal-height: root.error-message == "" ? 262px : 316px;
         close => { root.cancel(); }
 
         pw-sv := ScrollView {
@@ -35,19 +185,20 @@ export component PasswordPromptDialog {
 
             VerticalLayout {
                 width: pw-sv.visible-width;
-                padding: 12px;
+                padding: 16px;
                 spacing: 8px;
                 alignment: start;
 
                 HorizontalLayout {
                     spacing: 8px;
+                    height: 32px;
                     vertical-stretch: 0;
-                    Text { text: "密码"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
+                    Text { text: "密码"; color: Theme.text-dim; font-size: Theme.font-sm; horizontal-stretch: 0; width: 56px; vertical-alignment: center; }
                     LineEdit {
                         horizontal-stretch: 1;
                         min-width: 0px;
-                        height: 28px;
-                        placeholder-text: "输入归档密码...";
+                        height: 32px;
+                        placeholder-text: "输入压缩包密码";
                         input-type: InputType.password;
                         text <=> root.password;
                         accepted(_) => { root.confirm(); }
@@ -56,16 +207,34 @@ export component PasswordPromptDialog {
 
                 HorizontalLayout {
                     spacing: 8px;
+                    height: 32px;
                     vertical-stretch: 0;
-                    Text { text: "2FA 密钥"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
+                    Text { text: "密钥文件"; color: Theme.text-dim; font-size: Theme.font-sm; horizontal-stretch: 0; width: 56px; vertical-alignment: center; }
                     LineEdit {
                         horizontal-stretch: 1;
                         min-width: 0px;
-                        height: 28px;
-                        placeholder-text: "可选双因素密钥文件...";
+                        height: 32px;
+                        placeholder-text: "双重验证，可选";
                         text <=> root.keyfile-path;
                     }
-                    Button { height: 28px; text: "选择..."; clicked => { root.pick-keyfile(); } }
+                    DialogButton { text: "选择…"; button-height: 32px; clicked => { root.pick-keyfile(); } }
+                }
+
+                HorizontalLayout {
+                    padding-left: 64px;
+                    spacing: 8px;
+                    alignment: start;
+                    DialogButton {
+                        icon: "vault";
+                        text: "尝试密码本";
+                        enabled: root.vault-available;
+                        clicked => { root.try-vault(); }
+                    }
+                    DialogButton {
+                        icon: "copy";
+                        text: "尝试剪贴板密码";
+                        clicked => { root.try-clipboard(); }
+                    }
                 }
 
                 if root.error-message != "" : Text {
@@ -80,41 +249,16 @@ export component PasswordPromptDialog {
         Divider {}
 
         Rectangle {
-            height: 44px;
-            background: Theme.panel;
+            height: 56px;
+            background: Theme.surface;
 
             HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
+                padding-left: 16px;
+                padding-right: 16px;
                 spacing: 6px;
-                alignment: space-between;
-
-                HorizontalLayout {
-                    spacing: 6px;
-                    VerticalLayout {
-                        alignment: center;
-                        Button {
-                            height: 28px;
-                            text: "尝试密码本";
-                            enabled: root.vault-available;
-                            clicked => { root.try-vault(); }
-                        }
-                    }
-                    VerticalLayout {
-                        alignment: center;
-                        Button {
-                            height: 28px;
-                            text: "尝试剪贴板密码";
-                            clicked => { root.try-clipboard(); }
-                        }
-                    }
-                }
-
-                HorizontalLayout {
-                    spacing: 6px;
-                    VerticalLayout { alignment: center; Button { height: 28px; text: "取消"; clicked => { root.cancel(); } } }
-                    VerticalLayout { alignment: center; Button { height: 28px; text: "确定"; primary: true; clicked => { root.confirm(); } } }
-                }
+                alignment: end;
+                DialogButton { text: "取消"; button-height: 32px; clicked => { root.cancel(); } }
+                DialogButton { text: "确定"; button-height: 32px; primary: true; clicked => { root.confirm(); } }
             }
         }
     }
@@ -142,9 +286,10 @@ export component ExtractDialog {
     height: 100%;
 
     if root.visible : ModalShell {
-        title: root.archive-title == "" ? "解压归档" : "解压: " + root.archive-title;
-        max-modal-width: 520px;
-        max-modal-height: 400px;
+        title: root.archive-title == "" ? "解压选项" : "解压到 · " + root.archive-title;
+        icon: "extract-to";
+        max-modal-width: 570px;
+        max-modal-height: 478px;
         close => { root.cancel(); }
 
         ex-sv := ScrollView {
@@ -153,103 +298,69 @@ export component ExtractDialog {
 
             VerticalLayout {
                 width: ex-sv.visible-width;
-                padding: 12px;
-                spacing: 10px;
+                padding: 16px;
+                spacing: 12px;
                 alignment: LayoutAlignment.start;
 
                 HorizontalLayout {
                     spacing: 8px;
+                    height: 32px;
                     vertical-stretch: 0;
-                    Text { text: "目标目录"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
+                    Text { text: "目标目录"; color: Theme.text-dim; font-size: Theme.font-sm; horizontal-stretch: 0; width: 56px; vertical-alignment: center; }
                     LineEdit {
                         horizontal-stretch: 1;
                         min-width: 0px;
-                        height: 28px;
-                        placeholder-text: "解压输出目录...";
+                        height: 32px;
+                        placeholder-text: "选择解压位置";
                         text <=> root.output-dir;
                         accepted(_) => { root.start(); }
                     }
-                    Button { height: 28px; text: "浏览..."; clicked => { root.pick-output-dir(); } }
+                    DialogButton { text: "浏览…"; button-height: 32px; icon: "open"; clicked => { root.pick-output-dir(); } }
                 }
 
                 SegmentTrack {
-                    height: 28px;
+                    height: 32px;
                     vertical-stretch: 0;
 
                     HorizontalLayout {
                         padding: 2px;
                         spacing: 2px;
 
-                        SegmentBtn {
-                            grouped: true;
+                        VerticalLayout {
+                            alignment: center;
                             horizontal-stretch: 1;
-                            text: "全部条目";
-                            active: !root.selected-only;
-                            clicked => { root.selected-only = false; }
+                            SegmentBtn {
+                                grouped: true;
+                                height: 28px;
+                                horizontal-stretch: 1;
+                                text: "全部解压";
+                                active: !root.selected-only;
+                                clicked => { root.selected-only = false; }
+                            }
                         }
-                        SegmentBtn {
-                            grouped: true;
+                        VerticalLayout {
+                            alignment: center;
                             horizontal-stretch: 1;
-                            text: root.selected-count > 0 ? "仅所选 (" + root.selected-count + ")" : "仅所选";
-                            active: root.selected-only;
-                            clicked => { root.selected-only = true; }
+                            SegmentBtn {
+                                grouped: true;
+                                height: 28px;
+                                horizontal-stretch: 1;
+                                text: root.selected-count > 0 ? "仅解压所选 " + root.selected-count + " 项" : "仅解压所选项";
+                                enabled: root.selected-count > 0;
+                                active: root.selected-only;
+                                clicked => { root.selected-only = true; }
+                            }
                         }
                     }
                 }
 
-                Rectangle {
-                    vertical-stretch: 0;
-                    background: Theme.panel;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    border-radius: Theme.radius;
-
-                    VerticalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        padding-top: 8px;
-                        padding-bottom: 8px;
-                        spacing: 6px;
-
-                        CheckBox {
-                            text: "智能解压 (多顶层项自动建文件夹，单项直接展开)";
-                            checked <=> root.smart-extract;
-                        }
-                        HorizontalLayout {
-                            padding-left: 10px;
-                            spacing: 10px;
-                            Rectangle {
-                                width: 1px;
-                                background: root.smart-extract ? Theme.border-strong : Theme.border-subtle;
-                            }
-                            CheckBox {
-                                horizontal-stretch: 1;
-                                text: "剥离冗余同名顶层目录";
-                                enabled: root.smart-extract;
-                                checked <=> root.strip-redundant-dir;
-                            }
-                        }
-
-                        Divider { line-color: Theme.border-subtle; }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            vertical-stretch: 0;
-                            Text { text: "冲突策略"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
-                            ComboBox {
-                                horizontal-stretch: 1;
-                                height: 28px;
-                                model: ["覆盖", "跳过已存在", "自动重命名", "覆盖较旧文件"];
-                                current-index <=> root.conflict-policy-idx;
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 14px;
-                            CheckBox { text: "保留目录结构"; checked <=> root.preserve-paths; }
-                            CheckBox { text: "完成后打开目录"; checked <=> root.open-folder-after; }
-                        }
-                    }
+                ExtractionOptions {
+                    conflict-policy-idx <=> root.conflict-policy-idx;
+                    smart-extract <=> root.smart-extract;
+                    strip-redundant-dir <=> root.strip-redundant-dir;
+                    open-folder-after <=> root.open-folder-after;
+                    show-preserve-paths: true;
+                    preserve-paths <=> root.preserve-paths;
                 }
             }
         }
@@ -257,28 +368,29 @@ export component ExtractDialog {
         Divider {}
 
         Rectangle {
-            height: 44px;
-            background: Theme.panel;
+            height: 56px;
+            background: Theme.surface;
 
             HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
+                padding-left: 16px;
+                padding-right: 16px;
                 spacing: 8px;
                 alignment: space-between;
 
                 Text {
-                    text: "Zip-Slip 消毒 + MotW 传递已启用";
+                    text: "检查解压路径，保留文件来源标记";
                     color: Theme.text-muted;
                     font-size: Theme.font-xs;
                     vertical-alignment: center;
                     horizontal-stretch: 1;
                     overflow: TextOverflow.elide;
+                    min-width: 0px;
                 }
 
                 HorizontalLayout {
                     spacing: 6px;
-                    VerticalLayout { alignment: center; Button { height: 28px; text: "取消"; clicked => { root.cancel(); } } }
-                    VerticalLayout { alignment: center; Button { height: 28px; text: "开始解压"; primary: true; clicked => { root.start(); } } }
+                    DialogButton { text: "取消"; button-height: 32px; clicked => { root.cancel(); } }
+                    DialogButton { text: "开始解压"; button-height: 32px; icon: "smart-extract"; primary: true; clicked => { root.start(); } }
                 }
             }
         }
@@ -289,7 +401,7 @@ export component ExtractDialog {
 // 3. In-Archive Rename Dialog
 // ============================================================================
 export component RenameDialog {
-    in property <string> dialog-title: "重命名归档条目";
+    in property <string> dialog-title: "重命名压缩包内的项目";
     in property <string> confirm-label: "确认";
     in property <string> current-path: "";
     in-out property <string> new-path: "";
@@ -303,8 +415,9 @@ export component RenameDialog {
 
     if root.visible : ModalShell {
         title: root.dialog-title;
-        max-modal-width: 460px;
-        max-modal-height: 240px;
+        icon: root.dialog-title == "新建文件夹" ? "new-folder" : "rename";
+        max-modal-width: 520px;
+        max-modal-height: root.error-message == "" ? 220px : 278px;
         close => { root.cancel(); }
 
         rn-sv := ScrollView {
@@ -313,17 +426,18 @@ export component RenameDialog {
 
             VerticalLayout {
                 width: rn-sv.visible-width;
-                padding: 12px;
+                padding: 16px;
                 spacing: 8px;
                 alignment: start;
 
                 HorizontalLayout {
                     spacing: 8px;
+                    height: 32px;
                     vertical-stretch: 0;
-                    Text { text: "当前"; color: Theme.text-dim; font-size: Theme.font-xs; width: 44px; vertical-alignment: center; }
+                    Text { text: "原路径"; color: Theme.text-dim; font-size: Theme.font-sm; horizontal-stretch: 0; width: 56px; vertical-alignment: center; }
                     Rectangle {
                         horizontal-stretch: 1;
-                        height: 28px;
+                        height: 32px;
                         background: Theme.input;
                         border-width: 1px;
                         border-color: Theme.border;
@@ -339,6 +453,7 @@ export component RenameDialog {
                                 vertical-alignment: center;
                                 horizontal-stretch: 1;
                                 overflow: TextOverflow.elide;
+                                min-width: 0px;
                             }
                         }
                     }
@@ -346,13 +461,14 @@ export component RenameDialog {
 
                 HorizontalLayout {
                     spacing: 8px;
+                    height: 32px;
                     vertical-stretch: 0;
-                    Text { text: "新路径"; color: Theme.text-dim; font-size: Theme.font-xs; width: 44px; vertical-alignment: center; }
+                    Text { text: "新路径"; color: Theme.text-dim; font-size: Theme.font-sm; horizontal-stretch: 0; width: 56px; vertical-alignment: center; }
                     LineEdit {
                         horizontal-stretch: 1;
                         min-width: 0px;
-                        height: 28px;
-                        placeholder-text: "归档内相对路径 (/ 分隔)...";
+                        height: 32px;
+                        placeholder-text: "输入压缩包内的相对路径，用 / 分隔";
                         text <=> root.new-path;
                         accepted(_) => { root.confirm(); }
                     }
@@ -370,17 +486,74 @@ export component RenameDialog {
         Divider {}
 
         Rectangle {
-            height: 44px;
-            background: Theme.panel;
+            height: 56px;
+            background: Theme.surface;
 
             HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
+                padding-left: 16px;
+                padding-right: 16px;
                 spacing: 6px;
                 alignment: end;
-                VerticalLayout { alignment: center; Button { height: 28px; text: "取消"; clicked => { root.cancel(); } } }
-                VerticalLayout { alignment: center; Button { height: 28px; text: root.confirm-label; primary: true; clicked => { root.confirm(); } } }
+                DialogButton { text: "取消"; button-height: 32px; clicked => { root.cancel(); } }
+                DialogButton { text: root.confirm-label; button-height: 32px; primary: true; clicked => { root.confirm(); } }
             }
+        }
+    }
+}
+
+// Archive edits are written back to the source. Never confirm with the Delete key itself.
+export component DeletePrompt inherits ModalShell {
+    in property <string> archive;
+    in property <string> selection;
+    callback confirm();
+
+    title: "从压缩包中删除";
+    icon: "delete";
+    max-modal-width: 464px;
+    max-modal-height: 208px;
+
+    VerticalLayout {
+        padding: 16px;
+        spacing: 6px;
+        vertical-stretch: 1;
+        Text {
+            text: root.selection;
+            color: Theme.text;
+            font-size: Theme.font-md;
+            font-weight: 600;
+            overflow: TextOverflow.elide;
+            min-width: 0px;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.archive;
+            color: Theme.text-dim;
+            font-size: Theme.font-xs;
+            overflow: TextOverflow.elide;
+            min-width: 0px;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: "会直接修改压缩包，删除的内容不会进入回收站。";
+            color: Theme.text-muted;
+            font-size: Theme.font-xs;
+            wrap: TextWrap.word-wrap;
+        }
+    }
+    Divider {}
+    HorizontalLayout {
+        height: 56px;
+        alignment: end;
+        padding-right: 16px;
+        spacing: 8px;
+        DialogButton { text: "取消"; button-height: 32px; clicked => { root.close(); } }
+        DialogButton {
+            text: "确认删除";
+            icon: "delete";
+            button-height: 32px;
+            primary: true;
+            danger: true;
+            clicked => { root.confirm(); }
         }
     }
 }
@@ -391,6 +564,7 @@ export component RenameDialog {
 export component SavePasswordBanner {
     in-out property <string> label: "";
     in property <string> archive-hint: "";
+    in property <bool> interactive: true;
 
     callback save();
     callback dismiss();
@@ -417,7 +591,7 @@ export component SavePasswordBanner {
             spacing: 8px;
 
             Text {
-                text: "保存本次密码到密码本" + (root.archive-hint != "" ? " (" + root.archive-hint + ")" : "");
+                text: "将密码保存到密码本" + (root.archive-hint != "" ? " (" + root.archive-hint + ")" : "");
                 color: Theme.text;
                 font-size: Theme.font-xs;
                 font-weight: 500;
@@ -430,15 +604,17 @@ export component SavePasswordBanner {
             VerticalLayout {
                 alignment: center;
                 LineEdit {
+                    horizontal-stretch: 0;
+                    enabled: root.interactive;
                     width: root.width < 700px ? 128px : 180px;
-                    placeholder-text: "标签名称...";
+                    placeholder-text: "记录名称";
                     text <=> root.label;
                     accepted(_) => { root.save(); }
                 }
             }
 
-            VerticalLayout { alignment: center; Button { text: "保存"; primary: true; clicked => { root.save(); } } }
-            VerticalLayout { alignment: center; Button { text: "忽略"; clicked => { root.dismiss(); } } }
+            DialogButton { text: "保存"; keyboard: root.interactive; primary: true; clicked => { root.save(); } }
+            DialogButton { text: "忽略"; keyboard: root.interactive; clicked => { root.dismiss(); } }
         }
     }
 }
@@ -446,6 +622,25 @@ export component SavePasswordBanner {
 // ============================================================================
 // 5. Application Settings Dialog (Non-Secret Preferences Only)
 // ============================================================================
+component SettingsSection inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> icon;
+    height: 32px;
+    spacing: 8px;
+    VerticalLayout {
+        horizontal-stretch: 0;
+        alignment: center;
+        ToolbarIcon { horizontal-stretch: 0; name: root.icon; icon-color: Theme.accent; }
+    }
+    Text {
+        text: root.title;
+        font-size: Theme.font-md;
+        font-weight: 600;
+        color: Theme.text;
+        vertical-alignment: center;
+    }
+}
+
 export component SettingsDialog {
     in-out property <int> conflict-policy-idx: 0;
     in-out property <bool> smart-extract: true;
@@ -462,206 +657,143 @@ export component SettingsDialog {
     height: 100%;
 
     if root.visible : ModalShell {
-        title: "偏好设置";
-        max-modal-width: 520px;
-        max-modal-height: 420px;
+        title: "设置";
+        icon: "settings";
+        max-modal-width: 570px;
+        max-modal-height: 504px;
         close => { root.cancel(); }
 
         st-sv := ScrollView {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-
             VerticalLayout {
                 width: st-sv.visible-width;
-                padding: 12px;
-                spacing: 10px;
+                padding: 16px;
+                spacing: 12px;
                 alignment: start;
 
-                Rectangle {
-                    vertical-stretch: 0;
-                    background: Theme.panel;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    border-radius: Theme.radius;
+                VerticalLayout {
+                    spacing: 4px;
+                    SettingsSection { title: "默认解压行为"; icon: "smart-extract"; }
+                    ExtractionOptions {
+                        conflict-policy-idx <=> root.conflict-policy-idx;
+                        smart-extract <=> root.smart-extract;
+                        strip-redundant-dir <=> root.strip-redundant-dir;
+                        open-folder-after <=> root.open-folder-after;
+                    }
+                }
 
-                    VerticalLayout {
-                        padding: 10px;
-                        spacing: 8px;
-
-                        Text {
-                            text: "密码本安全";
-                            color: Theme.text;
-                            font-size: Theme.font-xs;
-                            font-weight: 500;
-                        }
-
-                        HorizontalLayout {
+                VerticalLayout {
+                    spacing: 4px;
+                    SettingsSection { title: "密码本"; icon: "vault"; }
+                    Rectangle {
+                        background: Theme.rail;
+                        border-radius: Theme.panel-radius;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        VerticalLayout {
+                            padding: 14px;
                             spacing: 8px;
-                            vertical-stretch: 0;
-                            Text {
-                                text: "空闲锁定";
-                                color: Theme.text-dim;
-                                font-size: Theme.font-xs;
-                                width: 56px;
-                                vertical-alignment: center;
-                            }
-                            ComboBox {
-                                horizontal-stretch: 1;
-                                height: 28px;
-                                model: ["关闭 (0 分钟)", "5 分钟", "15 分钟 (默认)", "30 分钟", "60 分钟", "自定义分钟"];
-                                current-index <=> root.vault-auto-lock-preset-idx;
-                                selected(_) => {
-                                    if (root.vault-auto-lock-preset-idx == 0) {
-                                        root.vault-auto-lock-minutes-text = "0";
-                                    } else if (root.vault-auto-lock-preset-idx == 1) {
-                                        root.vault-auto-lock-minutes-text = "5";
-                                    } else if (root.vault-auto-lock-preset-idx == 2) {
-                                        root.vault-auto-lock-minutes-text = "15";
-                                    } else if (root.vault-auto-lock-preset-idx == 3) {
-                                        root.vault-auto-lock-minutes-text = "30";
-                                    } else if (root.vault-auto-lock-preset-idx == 4) {
-                                        root.vault-auto-lock-minutes-text = "60";
-                                    }
+                            HorizontalLayout {
+                                height: 30px;
+                                spacing: 8px;
+                                Text {
+                                    text: "空闲后自动锁定";
+                                    color: Theme.text;
+                                    font-size: Theme.font-sm;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 1;
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 0;
+                                    ComboBox {
+                                            horizontal-stretch: 0;
+                                        width: 148px;
+                                            height: 28px;
+                                            model: ["从不", "5 分钟", "15 分钟（默认）", "30 分钟", "60 分钟", "自定义"];
+                                            current-index <=> root.vault-auto-lock-preset-idx;
+                                            selected(_) => {
+                                                if (root.vault-auto-lock-preset-idx == 0) {
+                                                    root.vault-auto-lock-minutes-text = "0";
+                                                } else if (root.vault-auto-lock-preset-idx == 1) {
+                                                    root.vault-auto-lock-minutes-text = "5";
+                                                } else if (root.vault-auto-lock-preset-idx == 2) {
+                                                    root.vault-auto-lock-minutes-text = "15";
+                                                } else if (root.vault-auto-lock-preset-idx == 3) {
+                                                    root.vault-auto-lock-minutes-text = "30";
+                                                } else if (root.vault-auto-lock-preset-idx == 4) {
+                                                    root.vault-auto-lock-minutes-text = "60";
+                                                }
+                                            }
+                                        }
+                                }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 0;
+                                    LineEdit {
+                                            width: 74px;
+                                        horizontal-stretch: 0;
+                                        accessible-label: "空闲锁定分钟数";
+                                            height: 28px;
+                                            placeholder-text: "0-1440";
+                                            text <=> root.vault-auto-lock-minutes-text;
+                                            edited(val) => {
+                                                if (val == "0") {
+                                                    root.vault-auto-lock-preset-idx = 0;
+                                                } else if (val == "5") {
+                                                    root.vault-auto-lock-preset-idx = 1;
+                                                } else if (val == "15") {
+                                                    root.vault-auto-lock-preset-idx = 2;
+                                                } else if (val == "30") {
+                                                    root.vault-auto-lock-preset-idx = 3;
+                                                } else if (val == "60") {
+                                                    root.vault-auto-lock-preset-idx = 4;
+                                                } else {
+                                                    root.vault-auto-lock-preset-idx = 5;
+                                                }
+                                            }
+                                            accepted(_) => { root.save(); }
+                                        }
+                                }
+                                Text {
+                                    text: "分钟";
+                                    color: Theme.text-muted;
+                                    font-size: Theme.font-xs;
+                                    vertical-alignment: center;
+                                    horizontal-stretch: 0;
                                 }
                             }
-                            LineEdit {
-                                width: 72px;
-                                height: 28px;
-                                placeholder-text: "0-1440";
-                                text <=> root.vault-auto-lock-minutes-text;
-                                edited(val) => {
-                                    if (val == "0") {
-                                        root.vault-auto-lock-preset-idx = 0;
-                                    } else if (val == "5") {
-                                        root.vault-auto-lock-preset-idx = 1;
-                                    } else if (val == "15") {
-                                        root.vault-auto-lock-preset-idx = 2;
-                                    } else if (val == "30") {
-                                        root.vault-auto-lock-preset-idx = 3;
-                                    } else if (val == "60") {
-                                        root.vault-auto-lock-preset-idx = 4;
-                                    } else {
-                                        root.vault-auto-lock-preset-idx = 5;
-                                    }
-                                }
-                                accepted(_) => { root.save(); }
-                            }
                             Text {
-                                text: "分钟";
+                                text: "锁定时清除内存中的主密钥。可设为 0 至 1440 分钟，0 表示从不锁定。";
                                 color: Theme.text-muted;
                                 font-size: Theme.font-xs;
-                                vertical-alignment: center;
-                            }
-                        }
-
-                        Text {
-                            text: "超过设定时间后自动锁定并清零内存密钥（0 关闭，上限 1440 分钟）。";
-                            color: Theme.text-muted;
-                            font-size: Theme.font-xs;
-                            wrap: TextWrap.word-wrap;
-                        }
-                    }
-                }
-
-                Rectangle {
-                    vertical-stretch: 0;
-                    background: Theme.panel;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    border-radius: Theme.radius;
-
-                    VerticalLayout {
-                        padding: 10px;
-                        spacing: 8px;
-
-                        Text {
-                            text: "默认解压行为";
-                            color: Theme.text;
-                            font-size: Theme.font-xs;
-                            font-weight: 500;
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            vertical-stretch: 0;
-                            Text {
-                                text: "冲突策略";
-                                color: Theme.text-dim;
-                                font-size: Theme.font-xs;
-                                width: 56px;
-                                vertical-alignment: center;
-                            }
-                            ComboBox {
-                                horizontal-stretch: 1;
-                                height: 28px;
-                                model: ["覆盖", "跳过已存在", "自动重命名", "覆盖较旧文件"];
-                                current-index <=> root.conflict-policy-idx;
-                            }
-                        }
-
-                        VerticalLayout {
-                            spacing: 5px;
-                            CheckBox {
-                                text: "默认启用智能解压 (多顶层项自动建文件夹，单项直接展开)";
-                                checked <=> root.smart-extract;
-                            }
-                            HorizontalLayout {
-                                padding-left: 10px;
-                                spacing: 10px;
-                                Rectangle {
-                                    width: 1px;
-                                    background: root.smart-extract ? Theme.border-strong : Theme.border-subtle;
-                                }
-                                CheckBox {
-                                    horizontal-stretch: 1;
-                                    text: "剥离冗余同名顶层目录";
-                                    enabled: root.smart-extract;
-                                    checked <=> root.strip-redundant-dir;
-                                }
-                            }
-                            CheckBox {
-                                text: "解压完成后自动打开输出目录";
-                                checked <=> root.open-folder-after;
+                                wrap: TextWrap.word-wrap;
                             }
                         }
                     }
-                }
-
-                if root.error-message != "" : Text {
-                    text: root.error-message;
-                    color: Theme.danger;
-                    font-size: Theme.font-xs;
-                    wrap: TextWrap.word-wrap;
                 }
             }
         }
-
         Divider {}
-
         Rectangle {
-            height: 44px;
-            background: Theme.panel;
-
+            height: 56px;
+            background: Theme.rail;
             HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
+                padding-left: 16px;
+                padding-right: 16px;
                 spacing: 8px;
-                alignment: space-between;
-
                 Text {
-                    text: "settings.json 仅保存非敏感偏好，不存储任何密码";
-                    color: Theme.text-muted;
+                    text: root.error-message == "" ? "设置文件不保存密码" : root.error-message;
+                    color: root.error-message == "" ? Theme.text-muted : Theme.danger;
                     font-size: Theme.font-xs;
                     vertical-alignment: center;
+                    min-width: 0px;
                     horizontal-stretch: 1;
-                    overflow: TextOverflow.elide;
+                    wrap: TextWrap.char-wrap;
                 }
-
-                HorizontalLayout {
-                    spacing: 6px;
-                    VerticalLayout { alignment: center; Button { height: 28px; text: "取消"; clicked => { root.cancel(); } } }
-                    VerticalLayout { alignment: center; Button { height: 28px; text: "保存设置"; primary: true; clicked => { root.save(); } } }
-                }
+                DialogButton { text: "取消"; button-height: 32px; clicked => { root.cancel(); } }
+                DialogButton { text: "保存设置"; button-height: 32px; primary: true; clicked => { root.save(); } }
             }
         }
     }

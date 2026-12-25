@@ -1,16 +1,44 @@
-// SealBox Desktop UI — Compress Dialog (Flat Geek Form)
+// SealBox Desktop UI — Compression options and command preview
 
-import { Button, CheckBox, ComboBox, LineEdit, ScrollView, Slider, TextEdit } from "std-widgets.slint";
+import { CheckBox, ComboBox, LineEdit, ScrollView, Slider, TextEdit } from "std-widgets.slint";
 import { Theme, PresetOption } from "./theme.slint";
-import { Divider, FlatBtn, ModalShell, SegmentBtn, SegmentTrack } from "./components.slint";
+import { DialogButton, Divider, FlatBtn, MethodPicker, ModalShell, SegmentBtn, SegmentTrack } from "./components.slint";
+
+// Only translate the original built-in descriptions.
+export global PresetLabels {
+    public pure function description(summary: string) -> string {
+        if (summary == "Balanced compression ratio and speed using 7z LZMA2 (level 5).") { return "7z · LZMA2 级别 5，兼顾体积和速度"; }
+        if (summary == "Maximum compression ratio with solid 7z LZMA2 (level 9).") { return "7z · LZMA2 级别 9，固实压缩，优先减小体积"; }
+        if (summary == "High-speed multi-threaded 7z archive using Zstd compression.") { return "7z · Zstd 多线程压缩，优先提高速度"; }
+        if (summary == "Broadly compatible ZIP archive using Deflate compression.") { return "ZIP · Deflate，适合跨平台分享"; }
+        if (summary == "Zero-compression packaging for already compressed media or instant bundling.") { return "ZIP · 仅打包，适合已压缩的图片和视频"; }
+        return summary;
+    }
+}
 
 component GroupLabel inherits Text {
     color: Theme.text;
-    font-size: Theme.font-xs;
-    font-weight: 500;
+    font-size: Theme.font-sm;
+    font-weight: 600;
+}
+
+component OptionGroup inherits Rectangle {
+    background: Theme.rail;
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.panel-radius;
+    VerticalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+        spacing: 6px;
+        @children
+    }
 }
 
 component FieldLabel inherits Text {
+    horizontal-stretch: 0;
     width: 60px;
     color: Theme.text-dim;
     font-size: Theme.font-xs;
@@ -51,7 +79,54 @@ export component CompressDialog {
     in-out property <string> comment: "";
     in property <string> cli-preview: "";
     in-out property <bool> cli-dialect-ps: true;
-    private property <bool> narrow: root.width < 680px;
+    private property <bool> narrow: root.width < 740px;
+    private property <bool> show-command: false;
+    private property <bool> seven-zip: root.format-idx == 0 || root.format-idx >= 4;
+    private property <bool> supports-encryption: root.seven-zip || root.format-idx == 1;
+    private property <bool> incompatible-secret: !root.supports-encryption && (root.password != "" || root.keyfile-path != "");
+    private property <bool> missing-input: root.input-summary == "" || root.output-path == "";
+    private property <bool> bad-zip-method: root.format-idx == 1 && root.method-idx != 0 && root.method-idx != 3
+        && root.method-idx != 6 && root.method-idx != 7;
+
+    // The ZIP comment is appended only after a single output file is closed.
+    // Keep text when changing format, and let the user resolve the conflict.
+    private property <bool> split-output: root.volume-size-mb.to-float() > 0;
+    // A u64 byte count can hold less than 2^44 MiB.
+    private property <bool> invalid-volume: root.volume-size-mb != ""
+        && (!root.volume-size-mb.is-float() || root.volume-size-mb.to-float() >= 17592186044416);
+    private property <string> option-error:
+        root.incompatible-secret ? "当前格式无法使用密码或密钥文件"
+        : root.bad-zip-method ? "请选择 ZIP 支持的算法"
+        : root.invalid-volume ? "分卷大小超出范围"
+        : root.comment != "" && root.format-idx != 1 ? "只有 ZIP 支持注释，请清空注释或切换格式"
+        : root.comment != "" && root.split-output ? "分卷 ZIP 不支持注释，请清空注释或分卷大小"
+        : root.format-idx >= 4 && root.split-output ? "自解压包不支持分卷，请清空分卷大小"
+        : "";
+
+    function choose-format() {
+        root.selected-preset-idx = -1;
+        root.method-idx = root.format-idx == 1 ? 6 : root.format-idx == 2 ? 0 : root.format-idx == 3 ? 3 : 1;
+        root.solid = root.seven-zip;
+        root.encrypt-headers = root.seven-zip;
+        if (root.format-idx == 2) { root.level = 0; }
+        else if (root.level == 0) { root.level = 5; }
+        // -1 keeps the custom format and updates only the suggested output extension.
+        root.apply-preset(-1);
+    }
+
+    function customize-preset() {
+        root.selected-preset-idx = -1;
+        root.refresh-cli-preview();
+    }
+
+    function choose-method(index: int) {
+        root.method-idx = index;
+        if (index == 7) { root.level = 0; }
+        else if (root.level == 0) { root.level = 5; }
+        root.customize-preset();
+    }
+
+    private property <bool> has-preset: root.selected-preset-idx >= 0 && root.selected-preset-idx < root.presets.length;
 
     callback close();
     callback pick-inputs-files();
@@ -66,200 +141,65 @@ export component CompressDialog {
     height: 100%;
 
     if root.visible : ModalShell {
-        title: "新建压缩归档";
-        max-modal-width: 740px;
-        max-modal-height: 660px;
+        title: "新建压缩包";
+        icon: "compress";
+        max-modal-width: 780px;
+        max-modal-height: 628px;
         close => { root.close(); }
 
-        sv := ScrollView {
+        if !root.show-command : sv := ScrollView {
             vertical-stretch: 1;
             horizontal-stretch: 1;
             horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
 
             VerticalLayout {
                 width: sv.visible-width;
-                padding-left: 10px;
-                padding-right: 10px;
-                padding-top: root.narrow ? 6px : 8px;
-                padding-bottom: root.narrow ? 6px : 8px;
-                spacing: root.narrow ? 5px : 6px;
+                padding-left: 14px;
+                padding-right: 14px;
+                padding-top: 12px;
+                padding-bottom: 12px;
+                spacing: 8px;
                 alignment: start;
 
-                // Presets
                 if root.presets.length > 0 : VerticalLayout {
-                    spacing: 4px;
-
+                    spacing: 6px;
                     HorizontalLayout {
-                        spacing: 6px;
-
-                        GroupLabel {
-                            text: "预设";
+                        spacing: 12px;
+                        GroupLabel { text: "压缩预设"; vertical-alignment: center; }
+                        Text {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            text: root.has-preset ? PresetLabels.description(root.presets[root.selected-preset-idx].summary)
+                                : "自定义参数";
+                            color: Theme.text-muted;
+                            font-size: Theme.font-xs;
                             vertical-alignment: center;
-                        }
-
-                        if root.selected-preset-idx >= 0 && root.selected-preset-idx < root.presets.length && root.presets[root.selected-preset-idx].summary != "" : HorizontalLayout {
-                            horizontal-stretch: 1;
-                            min-width: 0px;
-                            spacing: 6px;
-
-                            VerticalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    width: 1px;
-                                    height: 10px;
-                                    background: Theme.border;
-                                }
-                            }
-
-                            Text {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                text: root.presets[root.selected-preset-idx].summary;
-                                color: Theme.text-muted;
-                                font-size: Theme.font-xs;
-                                vertical-alignment: center;
-                                overflow: TextOverflow.elide;
-                            }
-                        }
-
-                        if root.selected-preset-idx < 0 || root.selected-preset-idx >= root.presets.length : HorizontalLayout {
-                            horizontal-stretch: 1;
-                            min-width: 0px;
-                            spacing: 6px;
-
-                            VerticalLayout {
-                                alignment: center;
-                                Rectangle {
-                                    width: 1px;
-                                    height: 10px;
-                                    background: Theme.border;
-                                }
-                            }
-
-                            Text {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                text: "点击预设快速填充格式、算法与压缩级别";
-                                color: Theme.text-muted;
-                                font-size: Theme.font-xs;
-                                vertical-alignment: center;
-                                overflow: TextOverflow.elide;
-                            }
+                            overflow: TextOverflow.elide;
                         }
                     }
 
-                    if !root.narrow : Flickable {
-                        height: 28px;
-                        content-width: max(self.width, root.presets.length * 124px + max(0, root.presets.length - 1) * 5px);
-                        content-height: self.height;
+                    SegmentTrack {
+                        height: 32px;
 
                         HorizontalLayout {
-                            x: 0px;
-                            y: 0px;
-                            width: max(parent.width, root.presets.length * 124px + max(0, root.presets.length - 1) * 5px);
-                            height: 28px;
-                            spacing: 5px;
+                            padding: 2px;
+                            spacing: 2px;
 
-                            for preset[idx] in root.presets : Rectangle {
+                            for preset[idx] in root.presets : VerticalLayout {
+                                alignment: center;
                                 horizontal-stretch: 1;
-                                min-width: 0px;
-                                height: 28px;
-                                border-radius: Theme.radius;
-                                border-width: 1px;
-                                clip: true;
-                                background: idx == root.selected-preset-idx
-                                    ? (p-ta.has-hover ? Theme.selected-hover : Theme.selected)
-                                    : (p-ta.has-hover ? Theme.hover : Theme.panel);
-                                border-color: idx == root.selected-preset-idx ? Theme.accent
-                                    : (p-ta.has-hover ? Theme.border-strong : Theme.border);
-
-                                if idx == root.selected-preset-idx : Rectangle {
-                                    x: 0px;
-                                    y: 0px;
-                                    width: parent.width;
-                                    height: 2px;
-                                    background: Theme.accent;
-                                }
-
-                                HorizontalLayout {
-                                    padding-left: 6px;
-                                    padding-right: 6px;
-
-                                    Text {
-                                        horizontal-stretch: 1;
-                                        min-width: 0px;
-                                        text: preset.name;
-                                        color: idx == root.selected-preset-idx ? Theme.text : Theme.text-dim;
-                                        font-size: Theme.font-xs;
-                                        font-weight: idx == root.selected-preset-idx ? 500 : 400;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                        overflow: TextOverflow.elide;
-                                    }
-                                }
-
-                                p-ta := TouchArea {
-                                    mouse-cursor: MouseCursor.pointer;
-                                    clicked => {
-                                        root.selected-preset-idx = idx;
-                                        root.apply-preset(idx);
-                                        root.refresh-cli-preview();
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    if root.narrow : Rectangle {
-                        height: root.presets.length > 3 ? 60px : 28px;
-                        private property <length> w1: (self.width - 8px) / 3;
-                        private property <length> w2: (self.width - 4px) / 2;
-
-                        for preset[idx] in root.presets : Rectangle {
-                            x: idx < 3 ? idx * (parent.w1 + 4px) : (idx - 3) * (parent.w2 + 4px);
-                            y: idx < 3 ? 0px : 32px;
-                            width: idx < 3 ? parent.w1 : parent.w2;
-                            height: 28px;
-                            border-radius: Theme.radius;
-                            border-width: 1px;
-                            clip: true;
-                            background: idx == root.selected-preset-idx
-                                ? (pn-ta.has-hover ? Theme.selected-hover : Theme.selected)
-                                : (pn-ta.has-hover ? Theme.hover : Theme.panel);
-                            border-color: idx == root.selected-preset-idx ? Theme.accent
-                                : (pn-ta.has-hover ? Theme.border-strong : Theme.border);
-
-                            if idx == root.selected-preset-idx : Rectangle {
-                                x: 0px;
-                                y: 0px;
-                                width: parent.width;
-                                height: 2px;
-                                background: Theme.accent;
-                            }
-
-                            HorizontalLayout {
-                                padding-left: 4px;
-                                padding-right: 4px;
-
-                                Text {
+                                SegmentBtn {
+                                    height: 28px;
+                                    grouped: true;
+                                    side-padding: 4px;
                                     horizontal-stretch: 1;
                                     min-width: 0px;
                                     text: preset.name;
-                                    color: idx == root.selected-preset-idx ? Theme.text : Theme.text-dim;
-                                    font-size: Theme.font-xs;
-                                    font-weight: idx == root.selected-preset-idx ? 500 : 400;
-                                    horizontal-alignment: center;
-                                    vertical-alignment: center;
-                                    overflow: TextOverflow.elide;
-                                }
-                            }
-
-                            pn-ta := TouchArea {
-                                mouse-cursor: MouseCursor.pointer;
-                                clicked => {
-                                    root.selected-preset-idx = idx;
-                                    root.apply-preset(idx);
-                                    root.refresh-cli-preview();
+                                    active: idx == root.selected-preset-idx;
+                                    clicked => {
+                                        root.selected-preset-idx = idx;
+                                        root.apply-preset(idx);
+                                    }
                                 }
                             }
                         }
@@ -267,207 +207,132 @@ export component CompressDialog {
                 }
 
                 // Inputs & Output
-                Rectangle {
-                    background: Theme.panel;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    border-radius: Theme.radius;
+                OptionGroup {
+                    GroupLabel { text: "输入与输出"; }
 
-                    VerticalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        padding-top: 6px;
-                        padding-bottom: 6px;
-                        spacing: 4px;
+                    HorizontalLayout {
+                        height: 28px;
+                        spacing: 8px;
 
-                        GroupLabel { text: "输入与输出"; }
+                        FieldLabel { text: "输入来源"; }
 
-                        HorizontalLayout {
-                            spacing: 8px;
-
-                            FieldLabel { text: "输入来源"; }
-
-                            Rectangle {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                height: 28px;
-                                background: Theme.input;
-                                border-width: 1px;
-                                border-color: Theme.border;
-                                border-radius: Theme.radius;
-
-                                HorizontalLayout {
-                                    padding-left: 8px;
-                                    padding-right: 8px;
-                                    Text {
-                                        horizontal-stretch: 1;
-                                        text: root.input-summary == "" ? "未选择文件或文件夹" : root.input-summary;
-                                        color: root.input-summary == "" ? Theme.text-muted : Theme.text;
-                                        font-family: Theme.mono;
-                                        font-size: Theme.font-xs;
-                                        vertical-alignment: center;
-                                        overflow: TextOverflow.elide;
-                                    }
-                                }
-                            }
+                        Rectangle {
+                            horizontal-stretch: 1;
+                            min-width: 0px;
+                            height: 28px;
+                            background: Theme.input;
+                            border-width: 1px;
+                            border-color: Theme.border;
+                            border-radius: Theme.radius;
 
                             HorizontalLayout {
-                                spacing: 6px;
-                                Button { height: 28px; text: "文件..."; clicked => { root.pick-inputs-files(); } }
-                                Button { height: 28px; text: "文件夹..."; clicked => { root.pick-inputs-folder(); } }
+                                padding-left: 8px;
+                                padding-right: 8px;
+                                Text {
+                                    horizontal-stretch: 1;
+                                    min-width: 0px;
+                                    text: root.input-summary == "" ? "未选择文件或文件夹" : root.input-summary;
+                                    color: root.input-summary == "" ? Theme.text-muted : Theme.text;
+                                    font-family: Theme.mono;
+                                    font-size: Theme.font-xs;
+                                    vertical-alignment: center;
+                                    overflow: TextOverflow.elide;
+                                }
                             }
                         }
 
                         HorizontalLayout {
-                            spacing: 8px;
-
-                            FieldLabel { text: "输出路径"; }
-
-                            LineEdit {
-                                horizontal-stretch: 1;
-                                min-width: 80px;
-                                height: 28px;
-                                placeholder-text: "D:\\Archives\\backup.7z";
-                                text <=> root.output-path;
-                                edited(_) => { root.refresh-cli-preview(); }
-                            }
-
-                            Button { height: 28px; text: "浏览..."; clicked => { root.pick-output-path(); } }
+                            horizontal-stretch: 0;
+                            spacing: 6px;
+                            DialogButton { text: "选择文件…"; clicked => { root.pick-inputs-files(); } }
+                            DialogButton { text: "选择文件夹…"; clicked => { root.pick-inputs-folder(); } }
                         }
+                    }
+
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        FieldLabel { text: "输出路径"; }
+
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            min-width: 80px;
+                            height: 28px;
+                            placeholder-text: "D:\\Archives\\backup.7z";
+                            text <=> root.output-path;
+                            edited(_) => { root.refresh-cli-preview(); }
+                        }
+
+                        DialogButton { text: "浏览…"; clicked => { root.pick-output-path(); } }
                     }
                 }
 
                 // Format, Method & Level
-                Rectangle {
-                    background: Theme.panel;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    border-radius: Theme.radius;
+                OptionGroup {
+                    GroupLabel { text: "格式与参数"; }
 
-                    VerticalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        padding-top: 6px;
-                        padding-bottom: 6px;
-                        spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 8px;
 
-                        GroupLabel { text: "格式与参数"; }
-
-                        if !root.narrow : HorizontalLayout {
-                            spacing: 8px;
-
-                            FieldLabel { text: "格式"; }
-                            ComboBox {
-                                horizontal-stretch: 1;
-                                min-width: 96px;
-                                height: 28px;
-                                model: [
-                                    "7z (.7z)",
-                                    "ZIP (.zip)",
-                                    "TAR (.tar)",
-                                    "Zstd (.tar.zst / .zst)",
-                                    "SFX 图形自解压 (.exe)",
-                                    "SFX 控制台自解压 (.exe)",
-                                ];
-                                current-index <=> root.format-idx;
-                                selected(_) => { root.refresh-cli-preview(); }
-                            }
-
-                            Rectangle { width: 4px; }
-
-                            Text {
-                                text: "算法";
-                                color: Theme.text-dim;
-                                font-size: Theme.font-xs;
-                                vertical-alignment: center;
-                            }
-                            ComboBox {
-                                horizontal-stretch: 1;
-                                min-width: 96px;
-                                height: 28px;
-                                model: [
-                                    "Default",
-                                    "LZMA2",
-                                    "Fast-LZMA2",
-                                    "Zstd",
-                                    "Brotli",
-                                    "LZ4",
-                                    "Deflate",
-                                    "Store",
-                                ];
-                                current-index <=> root.method-idx;
-                                selected(_) => { root.refresh-cli-preview(); }
-                            }
+                        FieldLabel { text: "格式"; }
+                        ComboBox {
+                            horizontal-stretch: 1;
+                            min-width: 206px;
+                            height: 28px;
+                            model: [
+                                "7z (.7z)",
+                                "ZIP (.zip)",
+                                "TAR (.tar)",
+                                "Zstd（单文件 .zst）",
+                                "SFX 图形自解压 (.exe)",
+                                "SFX 控制台自解压 (.exe)",
+                            ];
+                            current-index <=> root.format-idx;
+                            selected(_) => { root.choose-format(); }
                         }
 
-                        if root.narrow : VerticalLayout {
-                            spacing: 6px;
+                        Rectangle { horizontal-stretch: 0; width: 4px; }
 
-                            HorizontalLayout {
-                                spacing: 8px;
-                                FieldLabel { text: "格式"; }
-                                ComboBox {
-                                    horizontal-stretch: 1;
-                                    min-width: 96px;
-                                    height: 28px;
-                                    model: [
-                                        "7z (.7z)",
-                                        "ZIP (.zip)",
-                                        "TAR (.tar)",
-                                        "Zstd (.tar.zst / .zst)",
-                                        "SFX 图形自解压 (.exe)",
-                                        "SFX 控制台自解压 (.exe)",
-                                    ];
-                                    current-index <=> root.format-idx;
-                                    selected(_) => { root.refresh-cli-preview(); }
-                                }
-                            }
+                        Text {
+                            text: "算法";
+                            color: Theme.text-dim;
+                            font-size: Theme.font-xs;
+                            vertical-alignment: center;
+                        }
+                        MethodPicker {
+                            format-idx: root.format-idx;
+                            method-idx <=> root.method-idx;
+                            selected(index) => { root.choose-method(index); }
+                        }
+                    }
 
-                            HorizontalLayout {
-                                spacing: 8px;
-                                FieldLabel { text: "算法"; }
-                                ComboBox {
-                                    horizontal-stretch: 1;
-                                    min-width: 96px;
-                                    height: 28px;
-                                    model: [
-                                        "Default",
-                                        "LZMA2",
-                                        "Fast-LZMA2",
-                                        "Zstd",
-                                        "Brotli",
-                                        "LZ4",
-                                        "Deflate",
-                                        "Store",
-                                    ];
-                                    current-index <=> root.method-idx;
-                                    selected(_) => { root.refresh-cli-preview(); }
-                                }
-                            }
+                    HorizontalLayout {
+                        spacing: 8px;
+
+                        Text {
+                            text: "级别 " + root.level + " (" + (
+                                root.level == 0 ? "仅存储" :
+                                root.level <= 2 ? "极速" :
+                                root.level <= 4 ? "快速" :
+                                root.level <= 6 ? "平衡" :
+                                root.level <= 8 ? "高压缩" : "极限"
+                            ) + ")";
+                            color: Theme.accent;
+                            font-family: Theme.mono;
+                            font-size: Theme.font-xs;
+                            font-weight: 500;
+                            horizontal-stretch: 0;
+                            width: 110px;
+                            vertical-alignment: center;
                         }
 
-                        HorizontalLayout {
-                            spacing: 8px;
-
-                            Text {
-                                text: "级别 " + root.level + " (" + (
-                                    root.level == 0 ? "Store" :
-                                    root.level <= 2 ? "极速" :
-                                    root.level <= 4 ? "快速" :
-                                    root.level <= 6 ? "平衡" :
-                                    root.level <= 8 ? "高压缩" : "极限"
-                                ) + ")";
-                                color: Theme.accent;
-                                font-family: Theme.mono;
-                                font-size: Theme.font-xs;
-                                font-weight: 500;
-                                width: 110px;
-                                vertical-alignment: center;
-                            }
-
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 1;
                             Slider {
                                 horizontal-stretch: 1;
                                 height: 20px;
+                                enabled: root.format-idx != 2 && root.method-idx != 7;
                                 minimum: 0;
                                 maximum: 9;
                                 step: 1;
@@ -476,314 +341,211 @@ export component CompressDialog {
                                     let rounded = round(val);
                                     if (root.level != rounded) {
                                         root.level = rounded;
-                                        root.refresh-cli-preview();
+                                        root.customize-preset();
                                     }
                                 }
                             }
                         }
+                    }
 
-                        if !root.narrow : HorizontalLayout {
-                            spacing: 12px;
+                    HorizontalLayout {
+                        spacing: 12px;
 
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                spacing: 0px;
-                                OptionCheck { text: "固实压缩 (Solid, 7z)"; checked <=> root.solid; toggled => { root.refresh-cli-preview(); } }
-                                OptionCheck { text: "排除系统垃圾 (.DS_Store / Thumbs.db)"; checked <=> root.exclude-junk; toggled => { root.refresh-cli-preview(); } }
-                                OptionCheck { text: "隐私脱敏（剥离图片 EXIF/元数据）"; checked <=> root.strip-metadata; toggled => { root.refresh-cli-preview(); } }
-                            }
-
-                            VerticalLayout {
-                                horizontal-stretch: 1;
-                                spacing: 0px;
-                                OptionCheck { text: "高速模式 (跳过已压缩媒体)"; checked <=> root.high-speed; toggled => { root.refresh-cli-preview(); } }
-                                OptionCheck { text: "遵循 .gitignore"; checked <=> root.respect-gitignore; toggled => { root.refresh-cli-preview(); } }
-                                OptionCheck { text: "确定性打包（固定时间戳，相同输入产出一致 SHA-256）"; checked <=> root.deterministic; toggled => { root.refresh-cli-preview(); } }
-                            }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            OptionCheck { compact: root.narrow; text: "固实压缩（7z）"; enabled: root.seven-zip; checked <=> root.solid; toggled => { root.customize-preset(); } }
+                            OptionCheck { compact: root.narrow; text: "排除 .DS_Store 和 Thumbs.db"; checked <=> root.exclude-junk; toggled => { root.customize-preset(); } }
+                            OptionCheck { compact: root.narrow; text: "移除图片 EXIF 等元数据"; checked <=> root.strip-metadata; toggled => { root.refresh-cli-preview(); } }
                         }
 
-                        if root.narrow : VerticalLayout {
-                            spacing: 2px;
-                            OptionCheck { compact: true; text: "固实压缩 (Solid, 7z)"; checked <=> root.solid; toggled => { root.refresh-cli-preview(); } }
-                            OptionCheck { compact: true; text: "高速模式 (跳过已压缩媒体)"; checked <=> root.high-speed; toggled => { root.refresh-cli-preview(); } }
-                            OptionCheck { compact: true; text: "排除系统垃圾 (.DS_Store / Thumbs.db)"; checked <=> root.exclude-junk; toggled => { root.refresh-cli-preview(); } }
-                            OptionCheck { compact: true; text: "遵循 .gitignore"; checked <=> root.respect-gitignore; toggled => { root.refresh-cli-preview(); } }
-                            OptionCheck { compact: true; text: "隐私脱敏（剥离图片 EXIF/元数据）"; checked <=> root.strip-metadata; toggled => { root.refresh-cli-preview(); } }
-                            OptionCheck { compact: true; text: "确定性打包（固定时间戳，相同输入产出一致 SHA-256）"; checked <=> root.deterministic; toggled => { root.refresh-cli-preview(); } }
-                        }
-
-                        if !root.narrow : HorizontalLayout {
-                            spacing: 8px;
-
-                            FieldLabel { text: "分卷(MB)"; }
-                            LineEdit {
-                                width: 110px;
-                                height: 28px;
-                                placeholder-text: "留空不分卷";
-                                input-type: InputType.number;
-                                text <=> root.volume-size-mb;
-                                edited(_) => { root.refresh-cli-preview(); }
-                            }
-
-                            Text { text: "注释"; color: Theme.text-dim; font-size: Theme.font-xs; vertical-alignment: center; }
-                            LineEdit {
-                                horizontal-stretch: 1;
-                                min-width: 80px;
-                                height: 28px;
-                                placeholder-text: "可选归档注释";
-                                text <=> root.comment;
-                                edited(_) => { root.refresh-cli-preview(); }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            spacing: 4px;
+                            OptionCheck { compact: root.narrow; text: "高速模式（跳过已压缩的媒体）"; checked <=> root.high-speed; toggled => { root.customize-preset(); } }
+                            OptionCheck { compact: root.narrow; text: "遵循 .gitignore"; checked <=> root.respect-gitignore; toggled => { root.refresh-cli-preview(); } }
+                            OptionCheck {
+                                compact: root.narrow;
+                                text: "确定性打包（固定时间戳）";
+                                checked <=> root.deterministic;
+                                toggled => { root.refresh-cli-preview(); }
                             }
                         }
+                    }
 
-                        if root.narrow : VerticalLayout {
-                            spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 8px;
 
-                            HorizontalLayout {
-                                spacing: 8px;
-                                FieldLabel { text: "分卷(MB)"; }
-                                LineEdit {
-                                    horizontal-stretch: 1;
-                                    min-width: 80px;
-                                    height: 28px;
-                                    placeholder-text: "留空不分卷";
-                                    input-type: InputType.number;
-                                    text <=> root.volume-size-mb;
-                                    edited(_) => { root.refresh-cli-preview(); }
-                                }
-                            }
+                        FieldLabel { text: "分卷 (MB)"; }
+                        LineEdit {
+                            horizontal-stretch: 0;
+                            width: 110px;
+                            height: 28px;
+                            placeholder-text: "留空不分卷";
+                            input-type: InputType.number;
+                            text <=> root.volume-size-mb;
+                            edited(_) => { root.customize-preset(); }
+                        }
 
-                            HorizontalLayout {
-                                spacing: 8px;
-                                FieldLabel { text: "注释"; }
-                                LineEdit {
-                                    horizontal-stretch: 1;
-                                    min-width: 80px;
-                                    height: 28px;
-                                    placeholder-text: "可选归档注释";
-                                    text <=> root.comment;
-                                    edited(_) => { root.refresh-cli-preview(); }
-                                }
-                            }
+                        Text { text: "注释"; color: Theme.text-dim; font-size: Theme.font-xs; vertical-alignment: center; }
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            min-width: 80px;
+                            height: 28px;
+                            placeholder-text: "可选 ZIP 注释";
+                            enabled: root.format-idx == 1 || root.comment != "";
+                            text <=> root.comment;
+                            edited(_) => { root.refresh-cli-preview(); }
                         }
                     }
                 }
 
                 // Encryption & 2FA Keyfile
-                Rectangle {
-                    background: Theme.panel;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    border-radius: Theme.radius;
+                OptionGroup {
+                    GroupLabel {
+                        text: root.supports-encryption ? "加密选项"
+                            : root.incompatible-secret ? "此格式不支持加密，请切换为 7z 或 ZIP，或清空以下两项"
+                            : "此格式不支持加密，可改用 7z 或 ZIP";
+                        color: root.incompatible-secret ? Theme.warning : Theme.text;
+                    }
 
-                    VerticalLayout {
-                        padding-left: 10px;
-                        padding-right: 10px;
-                        padding-top: 6px;
-                        padding-bottom: 6px;
-                        spacing: 4px;
+                    HorizontalLayout {
+                        spacing: 8px;
 
-                        GroupLabel { text: "加密与 2FA 密钥文件"; }
-
-                        if !root.narrow : HorizontalLayout {
-                            spacing: 8px;
-
-                            FieldLabel { text: "密码"; }
-                            LineEdit {
-                                horizontal-stretch: 1;
-                                min-width: 80px;
-                                height: 28px;
-                                placeholder-text: "留空不加密";
-                                input-type: InputType.password;
-                                text <=> root.password;
-                                edited(_) => { root.refresh-cli-preview(); }
-                            }
-
-                            OptionCheck {
-                                text: "加密文件名 (-mhe)";
-                                checked <=> root.encrypt-headers;
-                                toggled => { root.refresh-cli-preview(); }
-                            }
+                        FieldLabel { text: "密码"; }
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            min-width: 80px;
+                            height: 28px;
+                            enabled: root.supports-encryption || root.password != "";
+                            placeholder-text: "留空不加密";
+                            input-type: InputType.password;
+                            text <=> root.password;
+                            edited(_) => { root.refresh-cli-preview(); }
                         }
 
-                        if root.narrow : VerticalLayout {
-                            spacing: 6px;
-
-                            HorizontalLayout {
-                                spacing: 8px;
-                                FieldLabel { text: "密码"; }
-                                LineEdit {
-                                    horizontal-stretch: 1;
-                                    min-width: 80px;
-                                    height: 28px;
-                                    placeholder-text: "留空不加密";
-                                    input-type: InputType.password;
-                                    text <=> root.password;
-                                    edited(_) => { root.refresh-cli-preview(); }
-                                }
-                            }
-
-                            OptionCheck {
-                                compact: true;
-                                text: "加密文件名 (-mhe)";
-                                checked <=> root.encrypt-headers;
-                                toggled => { root.refresh-cli-preview(); }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-
-                            FieldLabel { text: "2FA 密钥"; }
-                            LineEdit {
-                                horizontal-stretch: 1;
-                                min-width: 80px;
-                                height: 28px;
-                                placeholder-text: "可选 .sbkey 或任意密钥文件";
-                                text <=> root.keyfile-path;
-                                edited(_) => { root.refresh-cli-preview(); }
-                            }
-                            Button { height: 28px; text: "选择..."; clicked => { root.pick-keyfile(); } }
+                        OptionCheck {
+                            horizontal-stretch: 0;
+                            compact: root.narrow;
+                            text: "加密文件名（7z）";
+                            enabled: root.seven-zip;
+                            checked <=> root.encrypt-headers;
+                            toggled => { root.customize-preset(); }
                         }
                     }
-                }
 
-                // Equivalent CLI Preview
-                Rectangle {
-                    background: Theme.input;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    border-radius: Theme.radius;
-                    clip: true;
+                    HorizontalLayout {
+                        spacing: 8px;
 
-                    VerticalLayout {
-                        spacing: 0px;
-
-                        Rectangle {
-                            height: 30px;
-                            background: Theme.panel;
-
-                            HorizontalLayout {
-                                padding-left: 8px;
-                                padding-right: 6px;
-                                spacing: 8px;
-
-                                GroupLabel {
-                                    horizontal-stretch: 1;
-                                    min-width: 0px;
-                                    text: "等效 CLI 命令 (密码已脱敏)";
-                                    vertical-alignment: center;
-                                    overflow: TextOverflow.elide;
-                                }
-
-                                HorizontalLayout {
-                                    spacing: 4px;
-
-                                    VerticalLayout {
-                                        alignment: center;
-                                        SegmentTrack {
-                                            height: 24px;
-
-                                            HorizontalLayout {
-                                                padding: 1px;
-                                                spacing: 1px;
-
-                                                SegmentBtn {
-                                                    compact: true;
-                                                    grouped: true;
-                                                    height: 22px;
-                                                    text: "PowerShell";
-                                                    active: root.cli-dialect-ps;
-                                                    clicked => {
-                                                        root.cli-dialect-ps = true;
-                                                        root.refresh-cli-preview();
-                                                    }
-                                                }
-
-                                                SegmentBtn {
-                                                    compact: true;
-                                                    grouped: true;
-                                                    height: 22px;
-                                                    text: "Bash";
-                                                    active: !root.cli-dialect-ps;
-                                                    clicked => {
-                                                        root.cli-dialect-ps = false;
-                                                        root.refresh-cli-preview();
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-
-                                    VerticalLayout {
-                                        alignment: center;
-                                        padding-left: 2px;
-                                        padding-right: 2px;
-                                        Rectangle {
-                                            width: 1px;
-                                            height: 12px;
-                                            background: Theme.border;
-                                        }
-                                    }
-
-                                    VerticalLayout {
-                                        alignment: center;
-                                        FlatBtn {
-                                            compact: true;
-                                            outlined: true;
-                                            text: "刷新";
-                                            clicked => { root.refresh-cli-preview(); }
-                                        }
-                                    }
-                                }
-                            }
+                        FieldLabel { text: "密钥文件"; }
+                        LineEdit {
+                            horizontal-stretch: 1;
+                            min-width: 80px;
+                            height: 28px;
+                            enabled: root.supports-encryption || root.keyfile-path != "";
+                            placeholder-text: "可选 .sbkey 或其他密钥文件";
+                            text <=> root.keyfile-path;
+                            edited(_) => { root.refresh-cli-preview(); }
                         }
-
-                        Divider { line-color: Theme.border; }
-
-                        TextEdit {
-                            height: 60px;
-                            read-only: true;
-                            font-family: Theme.mono;
-                            font-size: Theme.font-xs;
-                            wrap: TextWrap.word-wrap;
-                            text: root.cli-preview == "" ? "sealbox compress ..." : root.cli-preview;
-                        }
+                        DialogButton { text: "选择…"; enabled: root.supports-encryption; clicked => { root.pick-keyfile(); } }
                     }
                 }
             }
         }
 
-        Divider { line-color: Theme.border; }
-
-        // Footer
-        Rectangle {
-            height: 44px;
-            background: Theme.panel;
-
+        if root.show-command : VerticalLayout {
+            vertical-stretch: 1;
+            padding: 16px;
+            spacing: 12px;
             HorizontalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                spacing: 8px;
-                alignment: space-between;
-
-                Text {
-                    text: root.format-idx >= 4
-                        ? "生成 SFX 自解压包需配置对应 SFX 存根"
-                        : "后台流式执行，可随时取消";
-                    color: Theme.text-muted;
-                    font-size: Theme.font-xs;
-                    vertical-alignment: center;
+                height: 32px;
+                spacing: 10px;
+                GroupLabel {
+                    text: "等效命令 · 已隐藏密码";
                     horizontal-stretch: 1;
+                    min-width: 0px;
                     overflow: TextOverflow.elide;
+                    vertical-alignment: center;
                 }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    SegmentTrack {
+                        height: 30px;
+                        horizontal-stretch: 0;
+                        HorizontalLayout {
+                            padding: 2px;
+                            spacing: 2px;
+                            for name[i] in ["PowerShell", "Bash"] : VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                SegmentBtn {
+                                    grouped: true;
+                                    height: 26px;
+                                    text: name;
+                                    active: root.cli-dialect-ps == (i == 0);
+                                    clicked => {
+                                        root.cli-dialect-ps = i == 0;
+                                        root.refresh-cli-preview();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                DialogButton { text: "刷新"; icon: "sync"; clicked => { root.refresh-cli-preview(); } }
+            }
+            TextEdit {
+                vertical-stretch: 1;
+                read-only: true;
+                font-family: Theme.mono;
+                font-size: Theme.font-sm;
+                wrap: TextWrap.word-wrap;
+                text: root.cli-preview == "" ? "sealbox compress ..." : root.cli-preview;
+            }
+        }
 
-                HorizontalLayout {
-                    spacing: 6px;
-                    alignment: end;
-                    VerticalLayout { alignment: center; Button { height: 28px; text: "取消"; clicked => { root.close(); } } }
-                    VerticalLayout { alignment: center; Button { height: 28px; text: "开始压缩"; primary: true; clicked => { root.start-compress(); } } }
+        Divider {}
+        HorizontalLayout {
+            height: 56px;
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 10px;
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 0;
+                FlatBtn {
+                    command: true;
+                    text: root.show-command ? "返回选项" : "命令预览";
+                    icon: root.show-command ? "left" : "terminal";
+                    clicked => {
+                        root.show-command = !root.show-command;
+                        if (root.show-command) { root.refresh-cli-preview(); }
+                    }
                 }
+            }
+            Text {
+                text: root.option-error != "" ? root.option-error
+                    : root.input-summary == "" ? "请先选择文件或文件夹"
+                    : root.output-path == "" ? "请选择保存位置"
+                    : root.format-idx >= 4 ? "生成自解压包需配置对应的 SFX 存根"
+                    : root.format-idx == 3 ? "仅支持单个文件，多个文件请用快速 Zstd"
+                    : "压缩时可随时取消";
+                color: root.option-error != "" || root.format-idx >= 4 ? Theme.warning : Theme.text-muted;
+                font-size: Theme.font-xs;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                overflow: TextOverflow.elide;
+            }
+            DialogButton { text: "取消"; button-height: 32px; clicked => { root.close(); } }
+            DialogButton {
+                text: "开始压缩";
+                button-height: 32px;
+                icon: "compress";
+                enabled: !root.missing-input && root.option-error == "";
+                primary: true;
+                clicked => { root.start-compress(); }
             }
         }
     }

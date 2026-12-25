@@ -1,6 +1,6 @@
 // SealBox Desktop UI — Material Icon Theme Multi-Color Atlas + Crisp Vector Icons
 // Single shared PNG sprite atlas (zero new Cargo deps, O(1) TextureCache slot)
-// plus Codicon-inspired 14px linear vector icons for main toolbar actions.
+// plus Codicon-inspired 16px linear vector icons for main toolbar actions.
 
 import { Theme } from "./theme.slint";
 
@@ -66,54 +66,6 @@ export component ChevronIcon inherits Rectangle {
         viewbox-height: 16;
         fill: root.icon-color;
         commands: "M 3.2 6.2 L 4.2 5.2 L 8 9 L 11.8 5.2 L 12.8 6.2 L 8 11 Z";
-    }
-}
-
-export component ArchiveIcon inherits Rectangle {
-    in property <color> icon-color: Theme.accent;
-
-    width: 16px;
-    height: 16px;
-    background: transparent;
-    accessible-role: none;
-
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: root.icon-color.with-alpha(Theme.dark-mode ? 0.18 : 0.12);
-        stroke: root.icon-color;
-        stroke-width: 1px;
-        commands: "M 2.5 2.5 L 13.5 2.5 L 13.5 13.5 L 2.5 13.5 Z";
-    }
-
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1px;
-        commands: "M 2.5 5.5 L 13.5 5.5";
-    }
-
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: root.icon-color.with-alpha(Theme.dark-mode ? 0.34 : 0.22);
-        stroke: root.icon-color;
-        stroke-width: 1px;
-        commands: "M 6.5 5.5 L 9.5 5.5 L 9.5 9.5 L 6.5 9.5 Z";
     }
 }
 
@@ -208,260 +160,95 @@ export component FileIcon inherits Rectangle {
     }
 }
 
+export component ArrowUpIcon inherits Rectangle {
+    in property <color> icon-color: Theme.text-dim;
+
+    width: 16px;
+    height: 16px;
+    background: transparent;
+    accessible-role: none;
+
+    Path {
+        width: 100%;
+        height: 100%;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 16;
+        viewbox-height: 16;
+        fill: transparent;
+        stroke: root.icon-color;
+        stroke-width: 1px;
+        commands: "M 7.5 12.5 L 7.5 3.5 M 4 7 L 7.5 3.5 L 11 7";
+    }
+}
+
 export component ToolbarIcon inherits Rectangle {
     in property <string> name: "";
     in property <color> icon-color: Theme.text;
 
-    width: 14px;
-    height: 14px;
+    width: 16px;
+    height: 16px;
     background: transparent;
     accessible-role: none;
 
-    if root.name == "open" : Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1.1px;
-        commands: "M 2 12.5 L 2 3.5 L 6.5 3.5 L 8 5 L 13.5 5 L 13.5 7 M 2 12.5 L 4 7 L 14.5 7 L 12.5 12.5 Z";
+    horizontal-stretch: 0;
+
+    // Draw one path per icon, regardless of how many commands the toolbar offers.
+    pure function outline(kind: string) -> string {
+        if (kind == "up") { return "M 8 14 V 2.5 M 3.5 7 L 8 2.5 L 12.5 7"; }
+        if (kind == "home") { return "M 1 7.5 L 8 1.5 L 15 7.5 M 3 6 V 14 H 6.5 V 9.5 H 9.5 V 14 H 13 V 6"; }
+        if (kind == "convert") { return "M 2 5 H 13.5 M 10.5 2 L 13.5 5 L 10.5 8 M 14 11 H 2.5 M 5.5 8 L 2.5 11 L 5.5 14"; }
+        if (kind == "find") { return "M 11.5 6.5 A 5 5 0 1 0 1.5 6.5 A 5 5 0 1 0 11.5 6.5 M 10 10 L 14.5 14.5"; }
+        if (kind == "open") { return "M 2 12.5 L 2 3.5 L 6.5 3.5 L 8 5 L 13.5 5 L 13.5 7 M 2 12.5 L 4 7 L 14.5 7 L 12.5 12.5 Z"; }
+        if (kind == "smart-extract") { return "M 8 2.5 L 8 10.5 M 4.8 7.5 L 8 10.7 L 11.2 7.5 M 2.5 11.5 L 2.5 13.5 L 13.5 13.5 L 13.5 11.5"; }
+        if (kind == "extract-to") { return "M 2 12.5 L 2 3.5 L 6.2 3.5 L 7.6 5 L 13.5 5 L 13.5 12.5 Z M 8 7.5 L 11.5 7.5 M 9.8 5.8 L 11.5 7.5 L 9.8 9.2"; }
+        if (kind == "compress") { return "M 1.5 3 H 6 L 7.5 4.5 H 14.5 V 13.5 H 1.5 Z M 10 5 V 8.5 M 8.5 6 H 10 M 10 7.5 H 11.5 M 9 9 H 11 L 11.5 11.5 H 8.5 Z"; }
+        if (kind == "terminal") { return "M 1.5 2.5 H 14.5 V 13.5 H 1.5 Z M 4 5.5 L 6.5 8 L 4 10.5 M 8 10.5 H 12"; }
+        if (kind == "add") { return "M 3 8 L 13 8 M 8 3 L 8 13"; }
+        if (kind == "new-folder") { return "M 2 3.5 L 6.2 3.5 L 7.6 5 L 14 5 L 14 12.5 L 2 12.5 Z M 8 7 L 8 10.8 M 6.1 8.9 L 9.9 8.9"; }
+        if (kind == "rename") { return "M 3 13 L 6 12.2 L 13 5.2 L 10.8 3 L 3.8 10 Z M 9.4 4.4 L 11.6 6.6"; }
+        if (kind == "delete") { return "M 2.5 4.5 L 13.5 4.5 M 6 4.5 L 6 2.8 L 10 2.8 L 10 4.5 M 4 4.5 L 4.5 13.5 L 11.5 13.5 L 12 4.5 M 6.8 7 L 6.8 11 M 9.2 7 L 9.2 11"; }
+        if (kind == "drag-out") { return "M 7 3.5 L 3 3.5 L 3 13 L 12.5 13 L 12.5 9 M 9 3 L 13 3 L 13 7 M 13 3 L 7 9"; }
+        if (kind == "copy") { return "M 5.5 5.5 L 12.5 5.5 L 12.5 13.5 L 5.5 13.5 Z M 3.5 10.5 L 3.5 2.5 L 10.5 2.5"; }
+        if (kind == "verify") { return "M 8 2 L 13 4 L 13 8.2 C 13 11.2 10.8 13.2 8 14 C 5.2 13.2 3 11.2 3 8.2 L 3 4 Z M 5.5 8 L 7.2 9.8 L 10.8 6.2"; }
+        if (kind == "preview") { return "M 1.5 8 C 3.4 4.8 5.6 3.5 8 3.5 C 10.4 3.5 12.6 4.8 14.5 8 C 12.6 11.2 10.4 12.5 8 12.5 C 5.6 12.5 3.4 11.2 1.5 8 Z M 8 6 A 2 2 0 1 1 7.99 6 Z"; }
+        if (kind == "probe") { return "M 9.2 1.8 L 3.8 9 L 8 9 L 6.8 14.2 L 12.2 7 L 8 7 Z"; }
+        if (kind == "vault") { return "M 5 7 L 5 5 C 5 3.4 6.3 2.5 8 2.5 C 9.7 2.5 11 3.4 11 5 L 11 7 M 3.5 7 L 12.5 7 L 12.5 13.5 L 3.5 13.5 Z M 8 9.5 L 8 11.3"; }
+        if (kind == "tools") { return "M 9.8 2.8 A 3.4 3.4 0 0 0 6.5 7.2 L 2.5 11.2 L 4.8 13.5 L 8.8 9.5 A 3.4 3.4 0 0 0 13.2 6.2 L 11 8.4 L 8.6 6 L 10.8 3.8 Z"; }
+        if (kind == "settings") { return "M 2 4.5 H 8 M 11 4.5 H 14 M 2 11.5 H 5 M 8 11.5 H 14 M 11.5 4.5 A 2 2 0 1 1 7.5 4.5 A 2 2 0 1 1 11.5 4.5 Z M 8.5 11.5 A 2 2 0 1 1 4.5 11.5 A 2 2 0 1 1 8.5 11.5 Z"; }
+        if (kind == "sun") { return "M 11 8 A 3 3 0 1 1 5 8 A 3 3 0 1 1 11 8 Z M 8 1 V 3 M 8 13 V 15 M 1 8 H 3 M 13 8 H 15 M 3 3 L 4.5 4.5 M 11.5 11.5 L 13 13 M 13 3 L 11.5 4.5 M 4.5 11.5 L 3 13"; }
+        if (kind == "moon") { return "M 7 2 A 6 6 0 1 0 14 9 A 5.5 5.5 0 0 1 7 2 Z"; }
+        if (kind == "mini") { return "M 13.5 7 V 2.5 H 2.5 V 12.5 H 6 M 7.5 8.5 H 14.5 V 13.5 H 7.5 Z"; }
+        if (kind == "expand") { return "M 2.5 6 V 2.5 H 6 M 10 2.5 H 13.5 V 6 M 13.5 10 V 13.5 H 10 M 6 13.5 H 2.5 V 10"; }
+        if (kind == "dir-tree") { return "M 2.5 2.5 L 13.5 2.5 L 13.5 13.5 L 2.5 13.5 Z M 6.2 2.5 L 6.2 13.5 M 8.5 6 L 11.5 6 M 8.5 9 L 11.5 9"; }
+        if (kind == "gallery") { return "M 2.5 2.5 L 7 2.5 L 7 7 L 2.5 7 Z M 9 2.5 L 13.5 2.5 L 13.5 7 L 9 7 Z M 2.5 9 L 7 9 L 7 13.5 L 2.5 13.5 Z M 9 9 L 13.5 9 L 13.5 13.5 L 9 13.5 Z"; }
+        if (kind == "list") { return "M 2.5 4 L 4 4 M 6 4 L 13.5 4 M 2.5 8 L 4 8 M 6 8 L 13.5 8 M 2.5 12 L 4 12 M 6 12 L 13.5 12"; }
+        if (kind == "picture") { return "M 2 2.5 H 14 V 13.5 H 2 Z M 2 11 L 6 7 L 9 10 L 11 8 L 14 11 M 11 5.6 A 1 1 0 1 1 9 5.6 A 1 1 0 1 1 11 5.6 Z"; }
+        if (kind == "compare") { return "M 7 3 H 2 V 13 H 7 Z M 9 3 H 14 V 13 H 9 Z M 8 1 V 15"; }
+        if (kind == "key") { return "M 8.8 8.6 A 3.9 3.9 0 1 0 7.4 7.2 L 2 12.6 V 14 H 5 V 12 H 7 V 10.4 Z M 11 5 H 12"; }
+        if (kind == "repair") { return "M 2 7 A 6 6 0 1 1 3 11 M 2 2 V 7 H 7 M 6 9 L 8 11 L 11 7"; }
+        if (kind == "system") { return "M 1.5 2 H 14.5 V 11.5 H 1.5 Z M 8 11.5 V 14 M 5 14 H 11"; }
+        if (kind == "history") { return "M 2 7 A 6 6 0 1 1 3.5 12 M 2 2 V 7 H 6 M 8 4 V 8 L 11 10"; }
+        if (kind == "check") { return "M 2.5 8.5 L 6 12 L 13.5 4"; }
+        if (kind == "close") { return "M 3.5 3.5 L 12.5 12.5 M 12.5 3.5 L 3.5 12.5"; }
+        if (kind == "left") { return "M 10.5 2 L 4.5 8 L 10.5 14"; }
+        if (kind == "right") { return "M 5.5 2 L 11.5 8 L 5.5 14"; }
+        if (kind == "minus") { return "M 2.5 8 H 13.5"; }
+        if (kind == "import") { return "M 2 6 V 2 H 14 V 6 M 2 10 V 14 H 14 V 10 M 8 4 V 11 M 5 8 L 8 11 L 11 8"; }
+        if (kind == "hash") { return "M 6 1.5 L 4.5 14.5 M 11.5 1.5 L 10 14.5 M 2 5.5 H 14 M 2 10.5 H 14"; }
+        if (kind == "sync") { return "M 2 7 A 6 6 0 0 1 13 4.5 L 14 6 M 14 2 V 6 H 10 M 14 9 A 6 6 0 0 1 3 11.5 L 2 10 M 2 14 V 10 H 6"; }
+        return "";
     }
 
-    if root.name == "smart-extract" : Path {
+    Path {
         width: 100%;
         height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
         viewbox-width: 16;
         viewbox-height: 16;
         fill: transparent;
         stroke: root.icon-color;
-        stroke-width: 1.2px;
-        commands: "M 8 2.5 L 8 10.5 M 4.8 7.5 L 8 10.7 L 11.2 7.5 M 2.5 11.5 L 2.5 13.5 L 13.5 13.5 L 13.5 11.5";
-    }
-
-    if root.name == "extract-to" : Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1.1px;
-        commands: "M 2 12.5 L 2 3.5 L 6.2 3.5 L 7.6 5 L 13.5 5 L 13.5 12.5 Z M 8 7.5 L 11.5 7.5 M 9.8 5.8 L 11.5 7.5 L 9.8 9.2";
-    }
-
-    if root.name == "compress" : Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1.1px;
-        commands: "M 2.5 3 L 13.5 3 L 13.5 13 L 2.5 13 Z M 2.5 6 L 13.5 6 M 6.5 6 L 9.5 6 L 9.5 9.5 L 6.5 9.5 Z";
-    }
-
-    if root.name == "add" : Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1.1px;
-        commands: "M 3 8 L 13 8 M 8 3 L 8 13";
-    }
-
-    if root.name == "new-folder" : Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1.1px;
-        commands: "M 2 3.5 L 6.2 3.5 L 7.6 5 L 14 5 L 14 12.5 L 2 12.5 Z M 8 7 L 8 10.8 M 6.1 8.9 L 9.9 8.9";
-    }
-
-    if root.name == "rename" : Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1.1px;
-        commands: "M 3 13 L 6 12.2 L 13 5.2 L 10.8 3 L 3.8 10 Z M 9.4 4.4 L 11.6 6.6";
-    }
-
-    if root.name == "delete" : Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1.1px;
-        commands: "M 2.5 4.5 L 13.5 4.5 M 6 4.5 L 6 2.8 L 10 2.8 L 10 4.5 M 4 4.5 L 4.5 13.5 L 11.5 13.5 L 12 4.5 M 6.8 7 L 6.8 11 M 9.2 7 L 9.2 11";
-    }
-
-    if root.name == "drag-out" : Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1.1px;
-        commands: "M 7 3.5 L 3 3.5 L 3 13 L 12.5 13 L 12.5 9 M 9 3 L 13 3 L 13 7 M 13 3 L 7 9";
-    }
-
-    if root.name == "copy" : Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1.1px;
-        commands: "M 5.5 5.5 L 12.5 5.5 L 12.5 13.5 L 5.5 13.5 Z M 3.5 10.5 L 3.5 2.5 L 10.5 2.5";
-    }
-
-    if root.name == "verify" : Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1.1px;
-        commands: "M 8 2 L 13 4 L 13 8.2 C 13 11.2 10.8 13.2 8 14 C 5.2 13.2 3 11.2 3 8.2 L 3 4 Z M 5.5 8 L 7.2 9.8 L 10.8 6.2";
-    }
-
-    if root.name == "preview" : Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1.1px;
-        commands: "M 1.5 8 C 3.4 4.8 5.6 3.5 8 3.5 C 10.4 3.5 12.6 4.8 14.5 8 C 12.6 11.2 10.4 12.5 8 12.5 C 5.6 12.5 3.4 11.2 1.5 8 Z M 8 6 A 2 2 0 1 1 7.99 6 Z";
-    }
-
-    if root.name == "probe" : Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1.1px;
-        commands: "M 9.2 1.8 L 3.8 9 L 8 9 L 6.8 14.2 L 12.2 7 L 8 7 Z";
-    }
-
-    if root.name == "vault" : Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1.1px;
-        commands: "M 5 7 L 5 5 C 5 3.4 6.3 2.5 8 2.5 C 9.7 2.5 11 3.4 11 5 L 11 7 M 3.5 7 L 12.5 7 L 12.5 13.5 L 3.5 13.5 Z M 8 9.5 L 8 11.3";
-    }
-
-    if root.name == "tools" : Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1.1px;
-        commands: "M 9.8 2.8 A 3.4 3.4 0 0 0 6.5 7.2 L 2.5 11.2 L 4.8 13.5 L 8.8 9.5 A 3.4 3.4 0 0 0 13.2 6.2 L 11 8.4 L 8.6 6 L 10.8 3.8 Z";
-    }
-
-    if root.name == "settings" : Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1.1px;
-        commands: "M 8 5.2 A 2.8 2.8 0 1 1 7.99 5.2 Z M 8 2 L 8 3.6 M 8 12.4 L 8 14 M 2 8 L 3.6 8 M 12.4 8 L 14 8 M 3.8 3.8 L 4.9 4.9 M 11.1 11.1 L 12.2 12.2 M 12.2 3.8 L 11.1 4.9 M 4.9 11.1 L 3.8 12.2";
-    }
-
-    if root.name == "dir-tree" : Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1.1px;
-        commands: "M 2.5 2.5 L 13.5 2.5 L 13.5 13.5 L 2.5 13.5 Z M 6.2 2.5 L 6.2 13.5 M 8.5 6 L 11.5 6 M 8.5 9 L 11.5 9";
-    }
-
-    if root.name == "gallery" : Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1.1px;
-        commands: "M 2.5 2.5 L 7 2.5 L 7 7 L 2.5 7 Z M 9 2.5 L 13.5 2.5 L 13.5 7 L 9 7 Z M 2.5 9 L 7 9 L 7 13.5 L 2.5 13.5 Z M 9 9 L 13.5 9 L 13.5 13.5 L 9 13.5 Z";
-    }
-
-    if root.name == "list" : Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1.1px;
-        commands: "M 2.5 4 L 4 4 M 6 4 L 13.5 4 M 2.5 8 L 4 8 M 6 8 L 13.5 8 M 2.5 12 L 4 12 M 6 12 L 13.5 12";
+        stroke-width: 1.25px;
+        commands: root.outline(root.name);
     }
 }
 
@@ -561,28 +348,6 @@ export component ExpandAllIcon inherits Rectangle {
     }
 }
 
-export component ArrowUpIcon inherits Rectangle {
-    in property <color> icon-color: Theme.text-dim;
-
-    width: 16px;
-    height: 16px;
-    background: transparent;
-    accessible-role: none;
-
-    Path {
-        width: 100%;
-        height: 100%;
-        viewbox-x: 0;
-        viewbox-y: 0;
-        viewbox-width: 16;
-        viewbox-height: 16;
-        fill: transparent;
-        stroke: root.icon-color;
-        stroke-width: 1px;
-        commands: "M 7.5 12.5 L 7.5 3.5 M 4 7 L 7.5 3.5 L 11 7";
-    }
-}
-
 export component PlusIcon inherits Rectangle {
     in property <color> icon-color: Theme.text-dim;
 
@@ -625,4 +390,9 @@ export component CloseIcon inherits Rectangle {
         stroke-width: 1px;
         commands: "M 4.5 4.5 L 11.5 11.5 M 11.5 4.5 L 4.5 11.5";
     }
+}
+
+export component ArchiveIcon inherits ToolbarIcon {
+    name: "compress";
+    icon-color: Theme.accent;
 }

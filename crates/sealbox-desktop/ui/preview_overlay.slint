@@ -2,34 +2,21 @@
 
 import { ProgressIndicator, ScrollView, TextEdit } from "std-widgets.slint";
 import { Theme } from "./theme.slint";
-import { Divider, FlatBtn, Tag } from "./components.slint";
+import { Divider, FlatBtn, IconButton, Tag } from "./components.slint";
+import { ToolbarIcon } from "./icons.slint";
 
-component NavBtn inherits Rectangle {
-    in property <string> glyph: "<";
+component PreviewAction inherits VerticalLayout {
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> enabled: true;
     callback clicked();
 
-    width: 28px;
-    height: 44px;
-    border-radius: Theme.radius;
-    background: ta.pressed ? Theme.accent
-        : ta.has-hover ? Theme.hover : Theme.panel.with-alpha(0.85);
-    border-width: 1px;
-    border-color: ta.pressed ? Theme.accent
-        : ta.has-hover ? Theme.border-strong : Theme.border;
-    opacity: ta.has-hover || ta.pressed ? 1.0 : 0.88;
-
-    Text {
-        text: root.glyph;
-        color: ta.pressed ? Theme.on-accent : Theme.text;
-        font-family: Theme.mono;
-        font-size: 14px;
-        font-weight: 600;
-        horizontal-alignment: center;
-        vertical-alignment: center;
-    }
-
-    ta := TouchArea {
-        mouse-cursor: MouseCursor.pointer;
+    alignment: center;
+    horizontal-stretch: 0;
+    IconButton {
+        text: root.label;
+        icon: root.icon;
+        enabled: root.enabled;
         clicked => { root.clicked(); }
     }
 }
@@ -47,6 +34,11 @@ export component PreviewOverlay {
     in property <string> encoding-label: "";
     in property <bool> truncated: false;
     in property <string> error-text: "";
+
+    // Use decoded pixels for 1:1, including on scaled displays. Fit large images by default.
+    private property <length> pixel-width: root.preview-image.width * 1phx;
+    private property <length> pixel-height: root.preview-image.height * 1phx;
+    private property <bool> fit: root.pixel-width > root.width - 44px || root.pixel-height > root.height - 136px;
 
     callback close();
     callback prev-image();
@@ -95,14 +87,14 @@ export component PreviewOverlay {
             TouchArea { clicked => { root.close(); } }
 
             Rectangle {
-                width: max(280px, parent.width - 36px);
-                height: max(240px, parent.height - 32px);
+                width: max(280px, parent.width - 20px);
+                height: max(240px, parent.height - 20px);
                 x: round((parent.width - self.width) / 2px) * 1px;
                 y: round((parent.height - self.height) / 2px) * 1px;
                 background: Theme.surface;
                 border-width: 1px;
                 border-color: Theme.border-strong;
-                border-radius: Theme.radius;
+                border-radius: Theme.dialog-radius;
                 clip: true;
 
                 TouchArea {}
@@ -111,65 +103,66 @@ export component PreviewOverlay {
                     padding: 0px;
                     spacing: 0px;
 
-                    // Compact header toolbar
-                    Rectangle {
-                        height: 36px;
-                        background: @linear-gradient(180deg, Theme.panel 0%, Theme.surface 100%);
-
-                        HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 8px;
-                            spacing: 6px;
-                            alignment: space-between;
-
-                            Text {
-                                text: root.title == "" ? "快速预览" : root.title;
-                                color: Theme.text;
-                                font-family: Theme.mono;
-                                font-size: Theme.font-sm;
-                                font-weight: 600;
-                                vertical-alignment: center;
-                                overflow: TextOverflow.elide;
-                                horizontal-stretch: 1;
-                            }
-
-                            HorizontalLayout {
-                                spacing: 4px;
-                                alignment: end;
-
-                                if root.mode == "image" : Rectangle {
-                                    height: 22px;
-                                    border-radius: 4px;
-                                    border-width: 1px;
-                                    border-color: Theme.border;
-                                    background: Theme.input;
-                                    clip: true;
-
-                                    HorizontalLayout {
-                                        padding: 1px;
-                                        spacing: 0px;
-                                        FlatBtn { compact: true; height: 20px; text: "-"; clicked => { root.zoom-out(); } }
-                                        VerticalLayout { alignment: center; Divider { vertical: true; height: 12px; line-color: Theme.border; } }
-                                        FlatBtn { compact: true; height: 20px; text: root.zoom-percent + "%"; clicked => { root.zoom-reset(); } }
-                                        VerticalLayout { alignment: center; Divider { vertical: true; height: 12px; line-color: Theme.border; } }
-                                        FlatBtn { compact: true; height: 20px; text: "+"; clicked => { root.zoom-in(); } }
-                                    }
-                                }
-
-                                if root.mode == "text" || root.mode == "hex" || root.mode == "external" : VerticalLayout {
-                                    alignment: center;
-                                    FlatBtn {
-                                        compact: true;
-                                        outlined: true;
-                                        text: root.mode == "hex" ? "Text" : "Hex";
-                                        clicked => { root.toggle-hex(); }
-                                    }
-                                }
-
-                                VerticalLayout { alignment: center; FlatBtn { compact: true; outlined: true; text: "外部打开"; clicked => { root.open-external(); } } }
-                                VerticalLayout { alignment: center; FlatBtn { compact: true; primary: true; text: "关闭"; clicked => { root.close(); } } }
+                    HorizontalLayout {
+                        height: 46px;
+                        padding-left: 16px;
+                        padding-right: 10px;
+                        spacing: 10px;
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            ToolbarIcon {
+                                name: root.mode == "image" ? "picture" : "preview";
+                                icon-color: Theme.accent;
+                                width: 20px;
+                                height: 20px;
+                                horizontal-stretch: 0;
                             }
                         }
+                        Text {
+                            text: root.title == "" ? "快速预览" : root.title;
+                            color: Theme.text;
+                            font-size: Theme.font-md;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                            overflow: TextOverflow.elide;
+                            min-width: 0px;
+                            horizontal-stretch: 1;
+                        }
+                        if root.mode == "image" : VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            FlatBtn {
+                                command: true;
+                                outlined: true;
+                                text: root.fit ? "原始大小" : "适应窗口";
+                                clicked => {
+                                    root.fit = !root.fit;
+                                    root.zoom-reset();
+                                }
+                            }
+                        }
+                        if root.mode == "text" || root.mode == "hex" || root.mode == "external" : VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            FlatBtn {
+                                command: true;
+                                outlined: true;
+                                text: root.mode == "hex" ? "文本视图" : "十六进制";
+                                clicked => { root.toggle-hex(); }
+                            }
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            horizontal-stretch: 0;
+                            FlatBtn {
+                                command: true;
+                                icon: "drag-out";
+                                text: "外部打开";
+                                clicked => { root.open-external(); }
+                            }
+                        }
+                        PreviewAction { icon: "close"; label: "关闭预览"; clicked => { root.close(); } }
                     }
 
                     Divider {}
@@ -188,7 +181,11 @@ export component PreviewOverlay {
 
                             HorizontalLayout {
                                 alignment: center;
-                                ProgressIndicator { width: 200px; height: 4px; indeterminate: true; }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 0;
+                                    ProgressIndicator { width: 200px; height: 4px; horizontal-stretch: 0; indeterminate: true; }
+                                }
                             }
 
                             Text {
@@ -206,39 +203,31 @@ export component PreviewOverlay {
                             background: Theme.input;
                             clip: true;
 
+                            private property <float> fit-scale: min(
+                                (self.width - 24px) / max(1px, root.pixel-width),
+                                (self.height - 24px) / max(1px, root.pixel-height)
+                            );
+                            private property <float> scale: (root.fit ? self.fit-scale : 1.0) * root.zoom-percent / 100;
+                            private property <length> drawn-width: max(1px, root.pixel-width * self.scale);
+                            private property <length> drawn-height: max(1px, root.pixel-height * self.scale);
+
                             ScrollView {
                                 width: 100%;
                                 height: 100%;
-                                content-width: max(img-stage.width - 12px, (img-stage.width - 12px) * root.zoom-percent / 100);
-                                content-height: max(img-stage.height - 12px, (img-stage.height - 12px) * root.zoom-percent / 100);
-
+                                content-width: max(img-stage.width - 12px, img-stage.drawn-width + 12px);
+                                content-height: max(img-stage.height - 12px, img-stage.drawn-height + 12px);
                                 Rectangle {
-                                    width: max(img-stage.width - 12px, (img-stage.width - 12px) * root.zoom-percent / 100);
-                                    height: max(img-stage.height - 12px, (img-stage.height - 12px) * root.zoom-percent / 100);
-
+                                    width: max(img-stage.width - 12px, img-stage.drawn-width + 12px);
+                                    height: max(img-stage.height - 12px, img-stage.drawn-height + 12px);
                                     Image {
                                         x: round((parent.width - self.width) / 2px) * 1px;
                                         y: round((parent.height - self.height) / 2px) * 1px;
-                                        width: max(64px, (img-stage.width - 24px) * root.zoom-percent / 100);
-                                        height: max(64px, (img-stage.height - 24px) * root.zoom-percent / 100);
+                                        width: img-stage.drawn-width;
+                                        height: img-stage.drawn-height;
                                         source: root.preview-image;
                                         image-fit: ImageFit.contain;
                                     }
                                 }
-                            }
-
-                            if root.can-prev : NavBtn {
-                                x: 8px;
-                                y: round((parent.height - self.height) / 2px) * 1px;
-                                glyph: "<";
-                                clicked => { root.prev-image(); }
-                            }
-
-                            if root.can-next : NavBtn {
-                                x: parent.width - self.width - 8px;
-                                y: round((parent.height - self.height) / 2px) * 1px;
-                                glyph: ">";
-                                clicked => { root.next-image(); }
                             }
                         }
 
@@ -262,7 +251,7 @@ export component PreviewOverlay {
                             padding: 20px;
 
                             Text {
-                                text: "不支持内嵌预览 — 可用系统程序临时打开 (保留 MotW) 或查看 Hex 转储";
+                                text: "暂不支持预览此格式。可用系统程序打开临时副本，或查看十六进制内容。";
                                 color: Theme.text-dim;
                                 font-size: Theme.font-sm;
                                 horizontal-alignment: center;
@@ -272,8 +261,8 @@ export component PreviewOverlay {
                             HorizontalLayout {
                                 alignment: center;
                                 spacing: 8px;
-                                FlatBtn { primary: true; text: "外部打开"; clicked => { root.open-external(); } }
-                                FlatBtn { outlined: true; text: "Hex 转储"; clicked => { root.toggle-hex(); } }
+                                VerticalLayout { alignment: center; FlatBtn { primary: true; text: "外部打开"; clicked => { root.open-external(); } } }
+                                VerticalLayout { alignment: center; FlatBtn { outlined: true; text: "查看十六进制"; clicked => { root.toggle-hex(); } } }
                             }
                         }
 
@@ -294,91 +283,102 @@ export component PreviewOverlay {
                             HorizontalLayout {
                                 alignment: center;
                                 spacing: 8px;
-                                FlatBtn { outlined: true; text: "外部打开"; clicked => { root.open-external(); } }
-                                FlatBtn { primary: true; text: "关闭"; clicked => { root.close(); } }
-                            }
-                        }
-
-                        if root.mode == "image" && root.image-dims != "" : HorizontalLayout {
-                            x: 8px;
-                            y: 8px;
-                            width: parent.width - 16px;
-                            height: 18px;
-                            spacing: 4px;
-                            alignment: start;
-
-                            Tag {
-                                text: root.image-dims;
-                                bg: Theme.panel.with-alpha(0.9);
+                                VerticalLayout { alignment: center; FlatBtn { outlined: true; text: "外部打开"; clicked => { root.open-external(); } } }
+                                VerticalLayout { alignment: center; FlatBtn { primary: true; text: "关闭"; clicked => { root.close(); } } }
                             }
                         }
                     }
 
-                    Divider {}
-
-                    // Status strip
-                    Rectangle {
-                        height: 24px;
-                        background: Theme.panel;
-
+                    if root.mode == "image" : VerticalLayout {
+                        Divider {}
                         HorizontalLayout {
-                            padding-left: 10px;
-                            padding-right: 10px;
-                            spacing: 8px;
-                            alignment: space-between;
-
+                            height: 44px;
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 6px;
+                            // Equal side columns keep paging controls centered as the counter changes.
+                            HorizontalLayout {
+                                preferred-width: 0px;
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                Text {
+                                    text: root.image-dims;
+                                    color: Theme.text-dim;
+                                    font-family: Theme.mono;
+                                    font-size: Theme.font-xs;
+                                    vertical-alignment: center;
+                                    overflow: TextOverflow.elide;
+                                    min-width: 0px;
+                                    horizontal-stretch: 1;
+                                }
+                            }
+                            PreviewAction { icon: "left"; label: "上一张"; enabled: root.can-prev; clicked => { root.prev-image(); } }
                             Text {
-                                text: root.mode == "image"
-                                    ? "Left/Right 翻页 | +/- 缩放 | 0 重置 | Esc 关闭"
-                                    : root.mode == "hex"
-                                        ? (root.truncated ? "只读 Hex (64 KiB 截断)" : "只读 Hex")
-                                        : root.mode == "text"
-                                            ? (root.truncated ? "只读文本 (2 MiB 截断)" : "只读文本")
-                                            : "Esc 关闭";
-                                color: Theme.text-muted;
+                                text: root.image-index-text;
+                                horizontal-stretch: 0;
+                                color: Theme.text;
                                 font-family: Theme.mono;
-                                font-size: Theme.font-badge;
+                                font-size: Theme.font-sm;
+                                horizontal-alignment: center;
                                 vertical-alignment: center;
+                            }
+                            PreviewAction { icon: "right"; label: "下一张"; enabled: root.can-next; clicked => { root.next-image(); } }
+                            HorizontalLayout {
+                                preferred-width: 0px;
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                alignment: end;
+                                spacing: 2px;
+                                PreviewAction { icon: "minus"; label: "缩小"; enabled: root.zoom-percent > 25; clicked => { root.zoom-out(); } }
+                                VerticalLayout {
+                                    alignment: center;
+                                    horizontal-stretch: 0;
+                                    FlatBtn {
+                                        command: true;
+                                        width: 64px;
+                                        text: self.hovered ? "重置" : root.zoom-percent + "%";
+                                        accessible-label: "缩放 " + root.zoom-percent + "%，重置缩放";
+                                        clicked => { root.zoom-reset(); }
+                                    }
+                                }
+                                PreviewAction { icon: "add"; label: "放大"; enabled: root.zoom-percent < 400; clicked => { root.zoom-in(); } }
+                            }
+                        }
+                    }
+
+                    if root.mode == "text" || root.mode == "hex" : VerticalLayout {
+                        Divider {}
+                        HorizontalLayout {
+                            height: 34px;
+                            padding-left: 14px;
+                            padding-right: 14px;
+                            spacing: 8px;
+                            Text {
+                                text: root.mode == "hex" ? "十六进制 · 只读" : "文本 · 只读";
+                                color: Theme.text-dim;
+                                font-size: Theme.font-xs;
+                                vertical-alignment: center;
+                                min-width: 0px;
                                 horizontal-stretch: 1;
                                 overflow: TextOverflow.elide;
                             }
-
-                            if (root.mode == "text" || root.mode == "hex") && (root.encoding-label != "" || root.truncated) : HorizontalLayout {
-                                spacing: 4px;
-                                alignment: end;
-
-                                if root.encoding-label != "" : VerticalLayout {
-                                    alignment: center;
-                                    Tag { text: root.encoding-label; }
-                                }
-
-                                if root.truncated : VerticalLayout {
-                                    alignment: center;
-                                    Tag {
-                                        text: "TRUNCATED";
-                                        fg: Theme.warning;
-                                        stroke: Theme.warning;
-                                    }
-                                }
+                            if root.encoding-label != "" : VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                Tag { text: root.encoding-label; }
                             }
-
-                            if root.mode == "image" && root.image-index-text != "" : Text {
-                                text: root.image-index-text;
-                                color: Theme.text-dim;
-                                font-family: Theme.mono;
-                                font-size: Theme.font-badge;
-                                vertical-alignment: center;
+                            if root.truncated : VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                Tag {
+                                    text: root.mode == "hex" ? "仅显示前 64 KiB" : "仅显示前 2 MiB";
+                                    cjk: true;
+                                    fg: Theme.warning;
+                                    stroke: Theme.warning;
+                                }
                             }
                         }
                     }
-                }
-
-                Rectangle {
-                    x: 1px;
-                    y: 1px;
-                    width: parent.width - 2px;
-                    height: 1px;
-                    background: Theme.specular;
                 }
             }
         }

@@ -1,8 +1,229 @@
-// SealBox Desktop UI — Encrypted Password Vault Dialog (Flat Geek Layout)
+// SealBox Desktop UI — Local password book
 
-import { Button, CheckBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
+import { CheckBox, LineEdit, ListView, ScrollView } from "std-widgets.slint";
 import { Theme, VaultRow } from "./theme.slint";
-import { Divider, FlatBtn, ModalShell } from "./components.slint";
+import { ToolbarIcon } from "./icons.slint";
+import { DialogButton, Divider, FlatBtn, ModalShell, NavButton, SegmentTrack } from "./components.slint";
+
+component FieldLabel inherits Text {
+    color: Theme.text;
+    font-size: Theme.font-sm;
+    font-weight: 500;
+    vertical-alignment: center;
+}
+
+component Hint inherits Text {
+    color: Theme.text-muted;
+    font-size: Theme.font-xs;
+    vertical-alignment: center;
+    overflow: TextOverflow.elide;
+    min-width: 0px;
+    horizontal-stretch: 1;
+}
+
+component VaultCell inherits HorizontalLayout {
+    in property <string> value;
+    in property <color> ink: Theme.text-dim;
+    min-width: 0px;
+    preferred-width: 0px;
+    horizontal-stretch: 1;
+    Text {
+        text: root.value;
+        color: root.ink;
+        font-size: Theme.font-xs;
+        vertical-alignment: center;
+        overflow: TextOverflow.elide;
+        min-width: 0px;
+        horizontal-stretch: 1;
+    }
+}
+
+// Identical column geometry for the header, virtualized records and search results.
+component VaultLine inherits Rectangle {
+    in property <VaultRow> entry;
+    in property <bool> heading;
+    in property <bool> striped;
+    in property <bool> busy;
+    in property <bool> pending;
+    callback request-delete();
+    callback cancel-delete();
+    callback confirm-delete();
+
+    height: root.heading ? 32px : 36px;
+    background: root.heading ? Theme.rail : root.pending ? Theme.danger-bg
+        : root.striped ? Theme.stripe : Theme.surface;
+
+    HorizontalLayout {
+        padding-left: 10px;
+        padding-right: 6px;
+        spacing: 10px;
+        VaultCell {
+            horizontal-stretch: 3;
+            value: root.heading ? "名称" : root.entry.label;
+            ink: root.heading ? Theme.text-muted : Theme.text;
+        }
+        if !root.pending : VaultCell {
+            horizontal-stretch: 2;
+            value: root.heading ? "分类" : root.entry.tags == "" ? "—" : root.entry.tags;
+            ink: Theme.text-muted;
+        }
+        if !root.pending : Text {
+            width: 80px;
+            horizontal-stretch: 0;
+            text: root.heading ? "优先级" : "" + root.entry.priority;
+            color: root.heading || root.entry.priority == 0 ? Theme.text-muted : Theme.accent;
+            font-size: Theme.font-xs;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+        if !root.pending : VaultCell {
+            horizontal-stretch: 4;
+            value: root.heading ? "使用情况" : root.entry.stats;
+            ink: root.heading ? Theme.text-muted : Theme.text-dim;
+        }
+        // Keep confirm away from the initial delete target so a double-click cannot delete.
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            width: root.pending ? 84px : 52px;
+            if root.heading : Text {
+                text: "操作";
+                color: Theme.text-muted;
+                font-size: Theme.font-xs;
+                horizontal-alignment: center;
+            }
+            if !root.heading : FlatBtn {
+                compact: true;
+                danger: true;
+                outlined: root.pending;
+                enabled: !root.busy;
+                text: root.pending ? "确认删除" : "删除";
+                clicked => {
+                    if (root.pending) { root.confirm-delete(); }
+                    else { root.request-delete(); }
+                }
+            }
+        }
+        if root.pending : VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 0;
+            width: 52px;
+            FlatBtn {
+                text: "取消";
+                compact: true;
+                clicked => { root.cancel-delete(); }
+            }
+        }
+    }
+}
+
+component RecordTable inherits Rectangle {
+    in property <[VaultRow]> records;
+    in property <string> query;
+    in property <bool> busy;
+    in property <bool> adding;
+    callback remove(int);
+    callback add();
+
+    private property <int> pending-id: -1;
+    private property <string> term: root.query.to-lowercase();
+    changed query => { root.pending-id = -1; }
+    changed records => { root.pending-id = -1; }
+
+    pure function matches(row: VaultRow) -> bool {
+        return row.label.to-lowercase().replace-all(root.term, "") != row.label.to-lowercase()
+            || row.tags.to-lowercase().replace-all(root.term, "") != row.tags.to-lowercase();
+    }
+
+    border-width: 1px;
+    border-color: Theme.border;
+    border-radius: Theme.panel-radius;
+    background: Theme.surface;
+    clip: true;
+    vertical-stretch: 1;
+    min-height: 108px;
+
+    VerticalLayout {
+        padding: 1px;
+        VaultLine { heading: true; }
+        Divider {}
+
+        if root.records.length == 0 : VerticalLayout {
+            alignment: center;
+            spacing: 7px;
+            if !root.adding : HorizontalLayout {
+                alignment: center;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    ToolbarIcon {
+                        width: 32px;
+                        height: 32px;
+                        horizontal-stretch: 0;
+                        name: "key";
+                        icon-color: Theme.text-muted;
+                    }
+                }
+            }
+            FieldLabel { text: "还没有密码记录"; font-weight: 600; horizontal-alignment: center; }
+            Hint { text: "添加常用密码后，可在解压时尝试匹配。"; horizontal-alignment: center; }
+            if !root.adding : HorizontalLayout {
+                alignment: center;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    FlatBtn {
+                        icon: "add";
+                        text: "添加第一条密码";
+                        enabled: !root.busy;
+                        outlined: true;
+                        clicked => { root.add(); }
+                    }
+                }
+            }
+        }
+
+        if root.records.length > 0 && root.query == "" : ListView {
+            vertical-stretch: 1;
+            for row[i] in root.records : VaultLine {
+                entry: row;
+                striped: mod(i, 2) == 1;
+                busy: root.busy;
+                pending: root.pending-id == row.id;
+                request-delete => { root.pending-id = row.id; }
+                cancel-delete => { root.pending-id = -1; }
+                confirm-delete => { root.pending-id = -1; root.remove(row.id); }
+            }
+        }
+
+        // Only labels and categories are available to the UI. Never search password values.
+        if root.records.length > 0 && root.query != "" : results := ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            VerticalLayout {
+                width: results.visible-width;
+                if matches-list.preferred-height < 1px : VerticalLayout {
+                    height: 90px;
+                    alignment: center;
+                    Hint { text: "没有匹配的名称或分类"; horizontal-alignment: center; }
+                }
+                matches-list := VerticalLayout {
+                    for row[i] in root.records : VerticalLayout {
+                        if root.matches(row) : VaultLine {
+                            entry: row;
+                            striped: mod(i, 2) == 1;
+                            busy: root.busy;
+                            pending: root.pending-id == row.id;
+                            request-delete => { root.pending-id = row.id; }
+                            cancel-delete => { root.pending-id = -1; }
+                            confirm-delete => { root.pending-id = -1; root.remove(row.id); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
 export component VaultDialog {
     in property <bool> unlocked: false;
@@ -35,517 +256,472 @@ export component VaultDialog {
     callback change-master-password();
     callback import-passwords();
 
-    private property <bool> narrow: root.width < 700px;
+    private property <bool> managing: false;
+    private property <bool> adding: false;
+    private property <string> query;
+    private property <bool> can-add: !root.busy && root.new-label != "" && root.new-password != "";
+    private property <bool> can-change: !root.busy && root.current-master-password != ""
+        && root.new-master-password != "" && root.new-master-password == root.confirm-master-password;
+    private property <bool> unlocking: root.status-message.starts-with("正在使用 Argon2id");
+    private property <bool> problem: root.status-message.replace-all("失败", "") != root.status-message
+        || root.status-message.replace-all("不正确", "") != root.status-message;
+    private property <bool> alert: root.status-message != "" && !root.status-message.starts-with("密码本已解锁（");
+    private property <string> lock-policy: root.auto-lock-minutes > 0
+        ? "空闲 " + root.auto-lock-minutes + " 分钟后自动锁定" : "未开启自动锁定";
 
+    function dismiss-master-form() {
+        root.current-master-password = "";
+        root.new-master-password = "";
+        root.confirm-master-password = "";
+        root.change-master-open = false;
+    }
+    function show-records() {
+        root.dismiss-master-form();
+        root.managing = false;
+    }
+    function submit-password() {
+        if (root.can-add) {
+            root.query = "";
+            root.add-password();
+        }
+    }
+    changed unlocked => {
+        root.managing = false;
+        root.adding = false;
+        root.query = "";
+    }
     width: 100%;
     height: 100%;
 
     if root.visible : ModalShell {
-        title: "本地加密密码本 (Argon2id + AES-256-GCM)";
-        max-modal-width: root.unlocked ? 740px : 600px;
-        max-modal-height: root.unlocked ? 620px : 292px;
-        status-badge: root.unlocked ? "UNLOCKED" : "LOCKED";
-        status-badge-color: root.unlocked ? Theme.success : Theme.text-muted;
-        header-action-text: root.unlocked ? "锁定" : "";
+        title: root.unlocked ? "密码本" : "解锁密码本";
+        icon: "vault";
+        max-modal-width: root.unlocked ? 816px : 528px;
+        max-modal-height: root.unlocked ? 564px : root.alert ? 386px : 338px;
+        status-badge: root.unlocked ? "已解锁" : "";
+        status-badge-color: Theme.success;
+        header-action-text: root.unlocked ? "立即锁定" : "";
         close => { root.close(); }
         header-action => { root.lock-vault(); }
 
-        if root.status-message != "" : Rectangle {
-            background: Theme.accent-bg;
-
-            VerticalLayout {
-                padding-left: 12px;
-                padding-right: 12px;
-                padding-top: 6px;
-                padding-bottom: 6px;
-
-                Text {
-                    text: root.status-message;
-                    color: Theme.accent;
-                    font-size: Theme.font-xs;
-                    wrap: TextWrap.word-wrap;
-                }
-            }
-        }
-
-        if root.status-message != "" : Divider {}
-
-        // Locked state
-        if !root.unlocked : locked-sv := ScrollView {
+        if !root.unlocked : VerticalLayout {
             vertical-stretch: 1;
-            horizontal-stretch: 1;
-            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-
-            VerticalLayout {
-                width: locked-sv.visible-width;
-                min-height: locked-sv.visible-height;
-                alignment: center;
-                padding: 12px;
-
-                Rectangle {
-                    vertical-stretch: 0;
-                    background: Theme.panel;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    border-radius: Theme.radius;
-                    clip: true;
-
-                    Rectangle {
-                        x: 0px;
-                        y: 0px;
-                        width: parent.width;
-                        height: 1px;
-                        background: Theme.specular;
-                    }
+            locked := ScrollView {
+                vertical-stretch: 1;
+                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                VerticalLayout {
+                    width: locked.visible-width;
+                    min-height: locked.visible-height;
+                    padding-left: 22px;
+                    padding-right: 22px;
+                    padding-top: 16px;
+                    padding-bottom: 16px;
+                    spacing: 16px;
+                    alignment: center;
 
                     VerticalLayout {
-                        padding: 16px;
-                        spacing: 10px;
-
-                        VerticalLayout {
-                            spacing: 2px;
-                            Text {
-                                text: "解锁或初始化 .sbvault";
-                                color: Theme.text;
-                                font-size: Theme.font-md;
-                                font-weight: 600;
-                                overflow: TextOverflow.elide;
-                            }
-                            Text {
-                                text: "本地 Argon2id + AES-256-GCM 加密，密码不落明文。";
-                                color: Theme.text-muted;
-                                font-size: Theme.font-xs;
-                                overflow: TextOverflow.elide;
-                            }
-                        }
-
+                        spacing: 5px;
+                        FieldLabel { text: "密码本文件"; font-weight: 600; }
                         HorizontalLayout {
-                            spacing: 8px;
-                            vertical-stretch: 0;
-                            Text { text: "库路径"; color: Theme.text-dim; font-size: Theme.font-xs; width: 48px; vertical-alignment: center; }
+                            spacing: 6px;
                             LineEdit {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                height: 28px;
-                                placeholder-text: ".sbvault 路径 (不存在时自动创建)";
                                 text <=> root.vault-path;
-                            }
-                            Button { height: 28px; text: "浏览..."; clicked => { root.pick-vault-path(); } }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 8px;
-                            vertical-stretch: 0;
-                            Text { text: "主密码"; color: Theme.text-dim; font-size: Theme.font-xs; width: 48px; vertical-alignment: center; }
-                            LineEdit {
-                                horizontal-stretch: 1;
+                                enabled: !root.unlocking;
+                                placeholder-text: "留空使用默认密码本";
+                                accessible-label: "密码本文件路径";
                                 min-width: 0px;
-                                height: 28px;
-                                placeholder-text: "输入主密码...";
-                                input-type: InputType.password;
-                                text <=> root.master-password;
-                                accepted(_) => { root.unlock-vault(); }
+                                horizontal-stretch: 1;
+                            }
+                            DialogButton {
+                                icon: "open";
+                                button-height: 32px;
+                                text: "浏览…";
+                                enabled: !root.unlocking;
+                                clicked => { root.pick-vault-path(); }
                             }
                         }
-
-                        CheckBox {
-                            text: "保存主密码到系统凭据库 (免密)";
-                            checked <=> root.remember-in-keyring;
-                        }
-
-                        Divider { line-color: Theme.border-subtle; }
-
+                    }
+                    VerticalLayout {
+                        spacing: 5px;
                         HorizontalLayout {
-                            alignment: space-between;
-                            spacing: 8px;
-                            vertical-stretch: 0;
-                            Button { height: 28px; text: "生成 2FA 密钥..."; clicked => { root.generate-keyfile(); } }
-                            Button { height: 28px; text: "解锁"; primary: true; clicked => { root.unlock-vault(); } }
+                            spacing: 12px;
+                            FieldLabel { text: "主密码"; horizontal-stretch: 0; font-weight: 600; }
+                            Hint {
+                                text: "首次使用时，请为新密码本设置主密码";
+                                horizontal-alignment: right;
+                            }
                         }
+                        LineEdit {
+                            height: 32px;
+                            input-type: InputType.password;
+                            text <=> root.master-password;
+                            enabled: !root.unlocking;
+                            placeholder-text: "输入主密码";
+                            accessible-label: "主密码";
+                            init => { self.focus(); }
+                            accepted(_) => {
+                                if (!root.unlocking && root.master-password != "") { root.unlock-vault(); }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        spacing: 3px;
+                        CheckBox {
+                            text: "在这台设备上记住主密码";
+                            checked <=> root.remember-in-keyring;
+                            enabled: !root.unlocking;
+                        }
+                        HorizontalLayout {
+                            padding-left: 28px;
+                            Hint { text: "保存到系统凭据库，下次启动时自动解锁。"; }
+                        }
+                    }
+                }
+            }
+            Divider {}
+            Rectangle {
+                height: 56px;
+                background: Theme.rail;
+                HorizontalLayout {
+                    padding-left: 14px;
+                    padding-right: 16px;
+                    spacing: 8px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        FlatBtn {
+                            icon: "key";
+                            text: "生成压缩密钥文件…";
+                            enabled: !root.unlocking;
+                            clicked => { root.generate-keyfile(); }
+                        }
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    DialogButton { text: "取消"; button-height: 32px; clicked => { root.close(); } }
+                    DialogButton {
+                        text: root.unlocking ? "解锁中…" : "解锁";
+                        button-height: 32px;
+                        primary: true;
+                        enabled: !root.unlocking && root.master-password != "";
+                        clicked => { root.unlock-vault(); }
                     }
                 }
             }
         }
 
-        // Unlocked state
-        if root.unlocked : unlocked-sv := ScrollView {
+        if root.unlocked : VerticalLayout {
+            padding: 16px;
+            spacing: 12px;
             vertical-stretch: 1;
-            horizontal-stretch: 1;
-            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
 
-            VerticalLayout {
-                min-height: max(0px, unlocked-sv.height - 4px);
-                padding: 12px;
-                spacing: 8px;
-
-                // Vault file strip
-                if !root.narrow : HorizontalLayout {
-                    spacing: 6px;
-
-                    Text {
-                        text: root.vault-path == "" ? "默认密码本" : root.vault-path;
-                        color: Theme.text-dim;
-                        font-family: Theme.mono;
-                        font-size: Theme.font-xs;
-                        vertical-alignment: center;
-                        overflow: TextOverflow.elide;
-                        min-width: 0px;
-                        horizontal-stretch: 1;
+            HorizontalLayout {
+                height: 34px;
+                spacing: 14px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    SegmentTrack {
+                        height: 34px;
+                        horizontal-stretch: 0;
+                        HorizontalLayout {
+                            padding: 2px;
+                            spacing: 2px;
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                NavButton {
+                                    height: 28px;
+                                    horizontal-stretch: 0;
+                                    width: 138px;
+                                    icon: "list";
+                                    centered: true;
+                                    text: "密码记录 (" + root.records.length + ")";
+                                    active: !root.managing;
+                                    enabled: !root.busy;
+                                    clicked => { root.show-records(); }
+                                }
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                horizontal-stretch: 0;
+                                NavButton {
+                                    height: 28px;
+                                    horizontal-stretch: 0;
+                                    centered: true;
+                                    width: 122px;
+                                    icon: "settings";
+                                    text: "管理与同步";
+                                    active: root.managing;
+                                    enabled: !root.busy;
+                                    clicked => {
+                                        root.new-password = "";
+                                        root.adding = false;
+                                        root.managing = true;
+                                    }
+                                }
+                            }
+                        }
                     }
+                }
+                Hint { text: root.lock-policy; horizontal-alignment: right; }
+            }
 
-                    Button {
-                        text: "批量导入...";
+            if !root.managing : VerticalLayout {
+                spacing: 10px;
+                vertical-stretch: 1;
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 8px;
+                    LineEdit {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text <=> root.query;
+                        placeholder-text: "按名称或分类搜索";
+                        accessible-label: "搜索密码记录";
+                    }
+                    DialogButton {
+                        icon: "import";
+                        button-height: 32px;
+                        text: "批量导入…";
                         enabled: !root.busy;
                         clicked => { root.import-passwords(); }
                     }
-                    Button {
-                        text: root.change-master-open ? "收起改密" : "修改主密码";
+                    DialogButton {
+                        icon: root.adding ? "minus" : "add";
+                        button-height: 32px;
+                        text: root.adding ? "收起表单" : "添加密码";
+                        primary: !root.adding;
                         enabled: !root.busy;
                         clicked => {
-                            root.change-master-open = !root.change-master-open;
-                            if (!root.change-master-open) {
-                                root.current-master-password = "";
-                                root.new-master-password = "";
-                                root.confirm-master-password = "";
-                            }
+                            root.adding = !root.adding;
+                            if (!root.adding) { root.new-password = ""; }
                         }
-                    }
-                    Button { text: "切换库..."; enabled: !root.busy; clicked => { root.pick-vault-path(); } }
-                    Button { text: "生成 2FA 密钥..."; enabled: !root.busy; clicked => { root.generate-keyfile(); } }
-                }
-
-                if root.narrow : VerticalLayout {
-                    spacing: 6px;
-
-                    Text {
-                        text: root.vault-path == "" ? "默认密码本" : root.vault-path;
-                        color: Theme.text-dim;
-                        font-family: Theme.mono;
-                        font-size: Theme.font-xs;
-                        overflow: TextOverflow.elide;
-                    }
-
-                    HorizontalLayout {
-                        spacing: 6px;
-                        alignment: start;
-
-                        Button {
-                            text: "批量导入...";
-                            enabled: !root.busy;
-                            clicked => { root.import-passwords(); }
-                        }
-                        Button {
-                            text: root.change-master-open ? "收起改密" : "修改主密码";
-                            enabled: !root.busy;
-                            clicked => {
-                                root.change-master-open = !root.change-master-open;
-                                if (!root.change-master-open) {
-                                    root.current-master-password = "";
-                                    root.new-master-password = "";
-                                    root.confirm-master-password = "";
-                                }
-                            }
-                        }
-                        Button { text: "切换库..."; enabled: !root.busy; clicked => { root.pick-vault-path(); } }
-                        Button { text: "生成 2FA 密钥..."; enabled: !root.busy; clicked => { root.generate-keyfile(); } }
                     }
                 }
 
-                // Auto-lock indicator strip
-                Text {
-                    text: root.auto-lock-minutes > 0
-                        ? "安全策略：空闲 " + root.auto-lock-minutes + " 分钟后自动锁定并清零内存密钥（可在偏好设置调整）"
-                        : "安全策略：空闲自动锁定已关闭（可在偏好设置开启）";
-                    color: Theme.text-muted;
-                    font-size: Theme.font-xs;
-                    overflow: TextOverflow.elide;
-                }
-
-                // Toggleable Master Password Rotation panel
-                if root.change-master-open : Rectangle {
-                    background: Theme.panel;
+                if root.adding : Rectangle {
+                    height: 112px;
+                    background: Theme.rail;
                     border-width: 1px;
                     border-color: Theme.border;
-                    border-radius: Theme.radius;
-                    clip: true;
-
-                    Rectangle {
-                        x: 0px;
-                        y: 0px;
-                        width: 3px;
-                        height: parent.height;
-                        background: Theme.accent;
-                    }
-
+                    border-radius: Theme.panel-radius;
                     VerticalLayout {
-                        padding-left: 12px;
-                        padding-right: 10px;
-                        padding-top: 8px;
-                        padding-bottom: 8px;
-                        spacing: 6px;
-
-                        Text {
-                            text: "修改主密码（重新派生 Argon2id 盐值并原子重加密全部记录）";
-                            color: Theme.text;
-                            font-size: Theme.font-xs;
-                            font-weight: 500;
-                            overflow: TextOverflow.elide;
-                        }
-
+                        padding: 12px;
+                        spacing: 7px;
                         HorizontalLayout {
-                            spacing: 6px;
-                            Text { text: "当前密码"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
+                            height: 28px;
+                            spacing: 8px;
+                            FieldLabel { width: 44px; horizontal-stretch: 0; text: "名称"; }
                             LineEdit {
                                 horizontal-stretch: 1;
                                 min-width: 0px;
-                                placeholder-text: "输入当前主密码...";
-                                input-type: InputType.password;
-                                text <=> root.current-master-password;
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 6px;
-                            Text { text: "新主密码"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
-                            LineEdit {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                placeholder-text: "输入新主密码...";
-                                input-type: InputType.password;
-                                text <=> root.new-master-password;
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 6px;
-                            Text { text: "确认密码"; color: Theme.text-dim; font-size: Theme.font-xs; width: 56px; vertical-alignment: center; }
-                            LineEdit {
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                placeholder-text: "再次输入新主密码...";
-                                input-type: InputType.password;
-                                text <=> root.confirm-master-password;
-                                accepted(_) => { root.change-master-password(); }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 6px;
-                            alignment: end;
-                            Button {
-                                text: "取消";
+                                placeholder-text: "例如项目名称或来源";
+                                text <=> root.new-label;
                                 enabled: !root.busy;
-                                clicked => {
-                                    root.current-master-password = "";
-                                    root.new-master-password = "";
-                                    root.confirm-master-password = "";
-                                    root.change-master-open = false;
+                                init => { self.focus(); }
+                            }
+                            FieldLabel { width: 44px; horizontal-stretch: 0; text: "密码"; }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                placeholder-text: "压缩包密码";
+                                input-type: InputType.password;
+                                text <=> root.new-password;
+                                enabled: !root.busy;
+                                accepted(_) => { root.submit-password(); }
+                            }
+                        }
+                        HorizontalLayout {
+                            height: 28px;
+                            spacing: 8px;
+                            FieldLabel { width: 44px; horizontal-stretch: 0; text: "分类"; }
+                            LineEdit {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                placeholder-text: "选填，用英文逗号分隔";
+                                text <=> root.new-tags;
+                                enabled: !root.busy;
+                            }
+                            FieldLabel { width: 44px; horizontal-stretch: 0; text: "优先级"; }
+                            VerticalLayout {
+                                horizontal-stretch: 0;
+                                alignment: center;
+                                LineEdit {
+                                    horizontal-stretch: 0;
+                                    width: 72px;
+                                    text <=> root.new-priority;
+                                    enabled: !root.busy;
                                 }
                             }
-                            Button {
+                            DialogButton {
+                                text: "保存密码";
+                                primary: true;
+                                enabled: root.can-add;
+                                clicked => { root.submit-password(); }
+                            }
+                        }
+                        Hint { text: "名称和分类会显示在列表里，请勿填入密码。"; }
+                    }
+                }
+                RecordTable {
+                    adding: root.adding;
+                    query: root.query;
+                    records: root.records;
+                    busy: root.busy;
+                    remove(id) => { root.delete-password(id); }
+                    add => { root.adding = true; }
+                }
+            }
+
+            if root.managing : options := ScrollView {
+                vertical-stretch: 1;
+                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                VerticalLayout {
+                    width: options.visible-width;
+                    padding-right: 8px;
+                    spacing: 16px;
+                    alignment: start;
+
+                    FieldLabel { text: "密码本文件"; font-weight: 600; }
+                    HorizontalLayout {
+                        height: 28px;
+                        spacing: 8px;
+                        Hint { text: root.vault-path == "" ? "默认密码本" : root.vault-path; }
+                        DialogButton {
+                            icon: "open"; text: "切换密码本…";
+                            enabled: !root.busy;
+                            clicked => { root.pick-vault-path(); }
+                        }
+                    }
+                    Divider {}
+                    HorizontalLayout {
+                        height: 28px;
+                        spacing: 8px;
+                        FieldLabel { text: "主密码"; horizontal-stretch: 0; font-weight: 600; }
+                        Hint { text: "本地加密 · Argon2id + AES-256-GCM"; }
+                        if !root.change-master-open : DialogButton {
+                            icon: "rename"; text: "修改主密码";
+                            enabled: !root.busy;
+                            clicked => { root.change-master-open = true; }
+                        }
+                    }
+                    if root.change-master-open : VerticalLayout {
+                        spacing: 8px;
+                        HorizontalLayout {
+                            height: 28px;
+                            spacing: 8px;
+                            FieldLabel { text: "当前主密码"; width: 86px; horizontal-stretch: 0; }
+                            LineEdit {
+                                input-type: InputType.password;
+                                text <=> root.current-master-password;
+                                enabled: !root.busy;
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                init => { self.focus(); }
+                            }
+                        }
+                        HorizontalLayout {
+                            height: 28px;
+                            spacing: 8px;
+                            FieldLabel { text: "新主密码"; width: 86px; horizontal-stretch: 0; }
+                            LineEdit {
+                                input-type: InputType.password;
+                                text <=> root.new-master-password;
+                                enabled: !root.busy;
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                            }
+                        }
+                        HorizontalLayout {
+                            height: 28px;
+                            spacing: 8px;
+                            FieldLabel { text: "确认新主密码"; width: 86px; horizontal-stretch: 0; }
+                            LineEdit {
+                                input-type: InputType.password;
+                                text <=> root.confirm-master-password;
+                                enabled: !root.busy;
+                                min-width: 0px;
+                                horizontal-stretch: 1;
+                                accepted(_) => { if (root.can-change) { root.change-master-password(); } }
+                            }
+                        }
+                        HorizontalLayout {
+                            height: 28px;
+                            spacing: 8px;
+                            Hint {
+                                text: root.confirm-master-password != "" && root.confirm-master-password != root.new-master-password
+                                    ? "两次输入的新主密码不一致" : "修改后将重新加密所有记录";
+                            }
+                            DialogButton { text: "取消"; enabled: !root.busy; clicked => { root.dismiss-master-form(); } }
+                            DialogButton {
                                 text: "确认修改";
                                 primary: true;
-                                enabled: !root.busy;
+                                enabled: root.can-change;
                                 clicked => { root.change-master-password(); }
                             }
                         }
                     }
-                }
-
-                // Records table (metadata only)
-                Rectangle {
-                    vertical-stretch: 1;
-                    min-height: 120px;
-                    background: Theme.bg;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    border-radius: Theme.radius;
-                    clip: true;
-
+                    Divider {}
                     VerticalLayout {
-                        padding: 0px;
-                        spacing: 0px;
-
-                        Rectangle {
-                            height: Theme.row-h;
-                            background: Theme.panel;
-
-                            HorizontalLayout {
-                                padding-left: 8px;
-                                padding-right: 8px;
-                                spacing: 8px;
-
-                                Text { text: "标签 (" + root.records.length + ")"; color: Theme.text-muted; font-size: Theme.font-xs; font-weight: 500; min-width: 0px; horizontal-stretch: 3; vertical-alignment: center; overflow: TextOverflow.elide; }
-                                Text { text: "分类"; color: Theme.text-muted; font-size: Theme.font-xs; font-weight: 500; min-width: 0px; horizontal-stretch: 2; vertical-alignment: center; overflow: TextOverflow.elide; }
-                                Text { text: "优先级"; color: Theme.text-muted; font-size: Theme.font-xs; font-weight: 500; width: 48px; horizontal-alignment: center; vertical-alignment: center; }
-                                Text { text: "命中统计"; color: Theme.text-muted; font-size: Theme.font-xs; font-weight: 500; min-width: 0px; horizontal-stretch: 2; vertical-alignment: center; overflow: TextOverflow.elide; }
-                                Text { text: "操作"; color: Theme.text-muted; font-size: Theme.font-xs; font-weight: 500; width: 48px; horizontal-alignment: center; vertical-alignment: center; }
-                            }
-                        }
-
-                        Divider {}
-
-                        if root.records.length == 0 : VerticalLayout {
-                            vertical-stretch: 1;
-                            alignment: center;
-                            padding: 12px;
-                            Text {
-                                text: "暂无密码记录，可在下方添加以启用自动试密。";
-                                color: Theme.text-muted;
-                                font-size: Theme.font-xs;
-                                horizontal-alignment: center;
-                                wrap: TextWrap.word-wrap;
-                            }
-                        }
-
-                        if root.records.length > 0 : ListView {
-                            vertical-stretch: 1;
-
-                            for row[idx] in root.records : Rectangle {
-                                height: 28px;
-                                background: r-ta.has-hover ? Theme.hover : (mod(idx, 2) == 1 ? Theme.stripe : transparent);
-
-                                r-ta := TouchArea {}
-
-                                HorizontalLayout {
-                                    padding-left: 8px;
-                                    padding-right: 8px;
-                                    spacing: 8px;
-
-                                    Text {
-                                        text: row.label;
-                                        color: Theme.text;
-                                        font-size: Theme.font-sm;
-                                        min-width: 0px;
-                                        horizontal-stretch: 3;
-                                        vertical-alignment: center;
-                                        overflow: TextOverflow.elide;
-                                    }
-
-                                    Text {
-                                        text: row.tags == "" ? "-" : row.tags;
-                                        color: Theme.text-dim;
-                                        font-family: Theme.mono;
-                                        font-size: Theme.font-xs;
-                                        min-width: 0px;
-                                        horizontal-stretch: 2;
-                                        vertical-alignment: center;
-                                        overflow: TextOverflow.elide;
-                                    }
-
-                                    Text {
-                                        text: "" + row.priority;
-                                        color: row.priority > 0 ? Theme.accent : Theme.text-muted;
-                                        font-family: Theme.mono;
-                                        font-size: Theme.font-xs;
-                                        font-weight: row.priority > 0 ? 600 : 400;
-                                        width: 48px;
-                                        horizontal-alignment: center;
-                                        vertical-alignment: center;
-                                    }
-
-                                    Text {
-                                        text: row.stats;
-                                        color: Theme.text-muted;
-                                        font-family: Theme.mono;
-                                        font-size: Theme.font-xs;
-                                        min-width: 0px;
-                                        horizontal-stretch: 2;
-                                        vertical-alignment: center;
-                                        overflow: TextOverflow.elide;
-                                    }
-
-                                    VerticalLayout {
-                                        width: 48px;
-                                        alignment: center;
-                                        FlatBtn {
-                                            compact: true;
-                                            danger: true;
-                                            text: "删除";
-                                            clicked => { root.delete-password(row.id); }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Add entry strip
-                Rectangle {
-                    background: Theme.panel;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    border-radius: Theme.radius;
-
-                    VerticalLayout {
-                        padding: 8px;
                         spacing: 6px;
-
+                        FieldLabel { text: "加密同步"; font-weight: 600; }
+                        Hint { text: "选择共享目录，手动合并本地和远端的密码记录。"; }
                         HorizontalLayout {
-                            spacing: 6px;
-                            LineEdit {
-                                horizontal-stretch: 2;
-                                min-width: 0px;
-                                placeholder-text: "标签名称";
-                                text <=> root.new-label;
-                            }
-                            LineEdit {
-                                horizontal-stretch: 3;
-                                min-width: 0px;
-                                placeholder-text: "待加密保存的密码...";
-                                input-type: InputType.password;
-                                text <=> root.new-password;
-                                accepted(_) => { root.add-password(); }
-                            }
-                        }
-
-                        HorizontalLayout {
-                            spacing: 6px;
+                            height: 28px;
+                            spacing: 8px;
                             LineEdit {
                                 horizontal-stretch: 1;
                                 min-width: 0px;
-                                placeholder-text: "分类标签 (逗号分隔)";
-                                text <=> root.new-tags;
+                                text <=> root.sync-dir;
+                                placeholder-text: "共享目录";
+                                enabled: !root.busy;
                             }
-                            LineEdit {
-                                width: 82px;
-                                placeholder-text: "优先级 (0)";
-                                text <=> root.new-priority;
-                            }
-                            Button {
-                                text: "添加";
-                                primary: true;
-                                clicked => { root.add-password(); }
+                            DialogButton { text: "浏览…"; enabled: !root.busy; clicked => { root.pick-sync-dir(); } }
+                            DialogButton {
+                                icon: "sync"; text: "立即同步";
+                                enabled: !root.busy && root.sync-dir != "";
+                                clicked => { root.sync-now(); }
                             }
                         }
                     }
-                }
-
-                // Sync strip
-                Rectangle {
-                    background: Theme.panel;
-                    border-width: 1px;
-                    border-color: Theme.border;
-                    border-radius: Theme.radius;
-
+                    Divider {}
                     HorizontalLayout {
-                        padding-left: 10px;
-                        padding-right: 8px;
-                        padding-top: 6px;
-                        padding-bottom: 6px;
-                        spacing: 6px;
-
-                        Text { text: "加密同步"; color: Theme.text-dim; font-size: Theme.font-xs; vertical-alignment: center; }
-                        LineEdit {
+                        spacing: 12px;
+                        VerticalLayout {
                             horizontal-stretch: 1;
                             min-width: 0px;
-                            height: 28px;
-                            placeholder-text: "共享同步目录 (OneDrive / Syncthing / LAN)";
-                            text <=> root.sync-dir;
+                            spacing: 4px;
+                            FieldLabel { text: "压缩密钥文件"; font-weight: 600; }
+                            Hint { text: "用于压缩包的双重验证，解锁密码本无需此文件。"; }
                         }
-                        Button { height: 28px; text: "目录..."; clicked => { root.pick-sync-dir(); } }
-                        Button { height: 28px; text: "同步"; clicked => { root.sync-now(); } }
+                        DialogButton {
+                            icon: "key"; text: "生成密钥文件…";
+                            enabled: !root.busy;
+                            clicked => { root.generate-keyfile(); }
+                        }
+                    }
+                }
+            }
+        }
+
+        if root.alert : Rectangle {
+            height: 48px;
+            background: root.problem ? Theme.danger-bg : Theme.accent-bg;
+            message := ScrollView {
+                x: 14px;
+                y: 4px;
+                width: parent.width - 24px;
+                height: parent.height - 8px;
+                horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                VerticalLayout {
+                    width: message.visible-width;
+                    min-height: message.visible-height;
+                    alignment: center;
+                    Text {
+                        text: root.status-message;
+                        color: root.problem ? Theme.danger : Theme.button-selected-text;
+                        font-size: Theme.font-xs;
+                        wrap: TextWrap.char-wrap;
                     }
                 }
             }

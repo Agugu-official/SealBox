@@ -141,7 +141,7 @@ impl Model for LazyExplorerTreeModel {
             .tabs
             .borrow()
             .active_tab()
-            .and_then(|tab| tab.view.get_explorer_row(row, &tab.display_title))?;
+            .and_then(|tab| tab.view.get_explorer_row(row))?;
         Some(explorer_node_to_slint(data))
     }
 
