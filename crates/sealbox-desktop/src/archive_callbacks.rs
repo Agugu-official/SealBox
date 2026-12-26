@@ -577,24 +577,14 @@ pub(crate) fn wire_archive_and_tab_callbacks(app: &MainWindow, state: &SharedSta
             let target = {
                 let guard = st.borrow();
                 let tm = guard.tabs.borrow();
-                tm.active_tab().and_then(|tab| {
+                tm.active_tab().map(|tab| {
                     if tab.is_nested() || tab.root_temp_dir.is_some() {
-                        return Some(Err("嵌套归档或双层 tar 暂不支持原地重命名"));
+                        return Err("嵌套归档或双层 tar 暂不支持原地重命名");
                     }
-                    let entry_idx = if focused_row >= 0 {
-                        tab.view
-                            .get_node(focused_row as usize)
-                            .and_then(|n| n.entry_index)
-                    } else {
-                        None
-                    }
-                    .or_else(|| tab.view.selected_indices_vec().first().copied());
-
-                    let Some(idx) = entry_idx else {
-                        return Some(Err("请选择一个可重命名的归档条目（虚拟隐式目录无法直接重命名）"));
+                    let Some(entry) = tab.view.focused_entry(focused_row) else {
+                        return Err("请选择一个可重命名的条目，虚拟目录无法直接重命名");
                     };
-                    let entry = tab.view.entry_by_index(idx)?;
-                    Some(Ok((tab.tab_id, idx, entry.path.clone())))
+                    Ok((tab.tab_id, entry.index, entry.path.clone()))
                 })
             };
             match target {

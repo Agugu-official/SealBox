@@ -2,7 +2,7 @@
 
 ## 1. 前端与内核的职责
 
-本仓维护产品界面和平台集成。[内核仓](https://github.com/Agugu-official/sealbox-core)维护 C++17 适配层、Rust 绑定、Core、SDK、CLI、UniFFI 和原生库构建。[内核架构](https://github.com/Agugu-official/sealbox-core/blob/v0.1.0/docs/ARCHITECTURE.md)与[历史坑点](https://github.com/Agugu-official/sealbox-core/blob/v0.1.0/docs/HISTORICAL_PITFALLS.md)记录 ABI 和安全约束。
+本仓维护产品界面和平台集成。[内核仓](https://github.com/Agugu-official/sealbox-core)维护 C++17 适配层、Rust 绑定、Core、SDK、CLI、UniFFI 和原生库构建。[内核架构](https://github.com/Agugu-official/sealbox-core/blob/v0.1.1/docs/ARCHITECTURE.md)与[历史坑点](https://github.com/Agugu-official/sealbox-core/blob/v0.1.1/docs/HISTORICAL_PITFALLS.md)记录 ABI 和安全约束。
 
 - **桌面**　`sealbox-desktop → sealbox-sdk → sealbox-core → sealbox-7z-sys`。Slint 模型只保留可见分页、选择及窗口状态。后台任务、取消、进度与脱敏错误摘要由 SDK 编排。归档会话、虚拟树和密码本留在 Core。
 - **Android**　Kotlin 通过 UniFFI 调用内核仓的 `sealbox-ffi`。SAF 传递文件描述符，FFI 侧复制并持有副本。`-CoreRepoDir` 或 `SEALBOX_CORE_DIR` 指定构建源码，JNI 和 Kotlin 文件输出到本仓。

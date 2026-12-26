@@ -2,7 +2,7 @@
 
 轻量、高效率、跨平台的解压缩软件与本地加密密码本。
 
-本仓维护 [Slint 桌面](crates/sealbox-desktop)、[系统集成](platform)和 [Android 客户端](android/README.md)。[SealBox Core](https://github.com/Agugu-official/sealbox-core) 提供 SDK、CLI、UniFFI 和原生引擎。普通桌面构建按 HTTPS 标签 `v0.1.0` 获取 SDK，无需另行克隆内核仓或配置 SSH。
+本仓维护 [Slint 桌面](crates/sealbox-desktop)、[系统集成](platform)和 [Android 客户端](android/README.md)。[SealBox Core](https://github.com/Agugu-official/sealbox-core) 提供 SDK、CLI、UniFFI 和原生引擎。普通桌面构建按 HTTPS 标签 `v0.1.1` 获取 SDK，无需另行克隆内核仓或配置 SSH。
 
 ## 核心设计目标
 
@@ -10,6 +10,10 @@
 - **全格式原生解压内核**：底层内嵌官方 7-Zip / 7-Zip-zstd 共享库（`7z.dll` / `7z.so` / `7z.dylib`），彻底告别外部调用 `7z.exe`。
 - **智能加密密码本**：本地加密存储（`rusqlite(bundled)` + Argon2id + AES-256-GCM + `zeroize` 内存清零）、多因素候选排序、进程内纯内存并发试密。
 - **差异化跨平台发布**：核心 100% 共享，各端按平台最佳实践独立集成与分发。
+
+## 在压缩包里找文件
+
+在桌面文件列表按 `/` 输入关键词可筛选当前目录。按回车或点「整个压缩包」可搜索所有文件名和路径。点击结果下方的路径可定位到原目录。跨目录选择会保留，点状态栏的「清除选择」可一次取消。
 
 ## 技术栈
 
@@ -24,7 +28,7 @@
 
 ## 构建 Windows 桌面版
 
-准备稳定版 Rust、Visual Studio C++ 桌面开发组件、CMake、PowerShell 和 Git。首次组装会下载[内核发行包](https://github.com/Agugu-official/sealbox-core/releases/tag/v0.1.0)，之后复用按版本缓存的文件。
+准备稳定版 Rust、Visual Studio C++ 桌面开发组件、CMake、PowerShell 和 Git。首次组装会下载[内核发行包](https://github.com/Agugu-official/sealbox-core/releases/tag/v0.1.1)，之后复用按版本缓存的文件。
 
 ```powershell
 # 开发版使用隔离的配置和密码本
@@ -103,6 +107,6 @@ cargo check -p sealbox-desktop --features foss --locked
 
 ## 许可证与第三方声明
 
-- C++ 适配层、`sealbox-7z-sys`、`sealbox-core`、`sealbox-sdk`、`sealbox-cli`、`sealbox-ffi` 的自有源码可任选 [Apache-2.0](https://github.com/Agugu-official/sealbox-core/blob/v0.1.0/LICENSE-APACHE) 或 [MIT](https://github.com/Agugu-official/sealbox-core/blob/v0.1.0/LICENSE-MIT)。FFI 使用的 UniFFI 按 `MPL-2.0` 许可。
+- C++ 适配层、`sealbox-7z-sys`、`sealbox-core`、`sealbox-sdk`、`sealbox-cli`、`sealbox-ffi` 的自有源码可任选 [Apache-2.0](https://github.com/Agugu-official/sealbox-core/blob/v0.1.1/LICENSE-APACHE) 或 [MIT](https://github.com/Agugu-official/sealbox-core/blob/v0.1.1/LICENSE-MIT)。FFI 使用的 UniFFI 按 `MPL-2.0` 许可。
 - `sealbox-desktop` 前端源码采用 [GPL-3.0-or-later](LICENSE)。包含 Slint 的桌面程序按 GPLv3 分发。
 - 动态加载的 `7z.dll`、`7z.so`、`7z.dylib` 主要采用 `LGPL-2.1-or-later`。`full` 包含非 OSI 的 unRAR 限制，`foss` 排除该部分，仅使用 OSI 开源及公有领域组件。详细边界见[第三方声明](THIRD_PARTY_NOTICES.md)。

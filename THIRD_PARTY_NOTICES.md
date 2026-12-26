@@ -4,7 +4,7 @@ Licensing depends on the component. The following terms cover SealBox's own code
 
 | Source component | License |
 | --- | --- |
-| C++ adapter (`engine/sealbox-engine-7z`), `sealbox-7z-sys`, `sealbox-core`, `sealbox-sdk`, `sealbox-cli` and `sealbox-ffi` | [Apache-2.0](https://github.com/Agugu-official/sealbox-core/blob/v0.1.0/LICENSE-APACHE) **OR** [MIT](https://github.com/Agugu-official/sealbox-core/blob/v0.1.0/LICENSE-MIT), at your option |
+| C++ adapter (`engine/sealbox-engine-7z`), `sealbox-7z-sys`, `sealbox-core`, `sealbox-sdk`, `sealbox-cli` and `sealbox-ffi` | [Apache-2.0](https://github.com/Agugu-official/sealbox-core/blob/v0.1.1/LICENSE-APACHE) **OR** [MIT](https://github.com/Agugu-official/sealbox-core/blob/v0.1.1/LICENSE-MIT), at your option |
 | Desktop frontend (`sealbox-desktop`) | [GPL-3.0-or-later](LICENSE). The combined desktop binary uses Slint's GPLv3 option. |
 
 The `sealbox-ffi` crate uses Mozilla's [UniFFI](https://github.com/mozilla/uniffi-rs) under [MPL-2.0](https://www.mozilla.org/MPL/2.0/). Its license applies to the covered files. The Rust crate licenses do not replace it.
@@ -13,7 +13,7 @@ This document summarizes the licenses of native and Rust third-party components 
 
 ---
 
-The [SealBox Core source tree](https://github.com/Agugu-official/sealbox-core/tree/v0.1.0) supplies the SDK, CLI, native adapter, UniFFI bindings and the `scripts/build-7z.*` tools referenced below. The product pins the SDK revision in `Cargo.lock` and the matching native release in `scripts/core-release.json`. Windows and Linux distributions include `LICENSE` (GPL), `LICENSE-APACHE`, `LICENSE-MIT` and this combined notice.
+The [SealBox Core source tree](https://github.com/Agugu-official/sealbox-core/tree/v0.1.1) supplies the SDK, CLI, native adapter, UniFFI bindings and the `scripts/build-7z.*` tools referenced below. The product pins the SDK revision in `Cargo.lock` and the matching native release in `scripts/core-release.json`. Windows and Linux distributions include `LICENSE` (GPL), `LICENSE-APACHE`, `LICENSE-MIT` and this combined notice.
 
 ## 1. Dual-Flavor Distribution (`full` vs `foss`) & UnRAR Isolation
 
@@ -82,7 +82,7 @@ The Windows, Linux and macOS archive libraries (`7z.dll`, `7z.so` and `7z.dylib`
 
 ---
 
-Selected dependencies from the [product workspace](Cargo.toml) and the [Core workspace](https://github.com/Agugu-official/sealbox-core/blob/v0.1.0/Cargo.toml) are listed below.
+Selected dependencies from the [product workspace](Cargo.toml) and the [Core workspace](https://github.com/Agugu-official/sealbox-core/blob/v0.1.1/Cargo.toml) are listed below.
 
 Direct third-party dependencies declared in the root workspace [`Cargo.toml`](Cargo.toml) (SPDX identifiers verified against `cargo metadata`):
 

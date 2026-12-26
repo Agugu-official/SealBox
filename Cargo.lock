@@ -4220,16 +4220,16 @@ dependencies = [
 
 [[package]]
 name = "sealbox-7z-sys"
-version = "0.1.0"
-source = "git+https://github.com/Agugu-official/sealbox-core.git?tag=v0.1.0#ba02bb75a367df801af8f7a49f0f8ab2f0d36a8b"
+version = "0.1.1"
+source = "git+https://github.com/Agugu-official/sealbox-core.git?tag=v0.1.1#ea0ea19f06d32ff1d3af5a8439e3f16f9f4c958e"
 dependencies = [
  "cmake",
 ]
 
 [[package]]
 name = "sealbox-core"
-version = "0.1.0"
-source = "git+https://github.com/Agugu-official/sealbox-core.git?tag=v0.1.0#ba02bb75a367df801af8f7a49f0f8ab2f0d36a8b"
+version = "0.1.1"
+source = "git+https://github.com/Agugu-official/sealbox-core.git?tag=v0.1.1#ea0ea19f06d32ff1d3af5a8439e3f16f9f4c958e"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -4268,8 +4268,8 @@ dependencies = [
 
 [[package]]
 name = "sealbox-sdk"
-version = "0.1.0"
-source = "git+https://github.com/Agugu-official/sealbox-core.git?tag=v0.1.0#ba02bb75a367df801af8f7a49f0f8ab2f0d36a8b"
+version = "0.1.1"
+source = "git+https://github.com/Agugu-official/sealbox-core.git?tag=v0.1.1#ea0ea19f06d32ff1d3af5a8439e3f16f9f4c958e"
 dependencies = [
  "log",
  "sealbox-core",

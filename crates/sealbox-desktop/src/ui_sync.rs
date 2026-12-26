@@ -80,6 +80,7 @@ pub(crate) fn sync_tabs_and_active_view(app: &MainWindow, state: &SharedState, r
                 sort_col_to_idx(tab.view.sort_col()),
                 tab.view.sort_order() == SortOrder::Asc,
                 tab.view.filter_query().to_string(),
+                tab.view.searching_archive(),
                 codepage_to_idx(tab.view.codepage()),
                 tab.view.selected_count() as i32,
                 tab.view.has_selection(),
@@ -112,6 +113,7 @@ pub(crate) fn sync_tabs_and_active_view(app: &MainWindow, state: &SharedState, r
         sort_col,
         sort_asc,
         filter_q,
+        archive_search,
         cp_idx,
         selected_count,
         has_selection,
@@ -134,7 +136,7 @@ pub(crate) fn sync_tabs_and_active_view(app: &MainWindow, state: &SharedState, r
             }
             .into(),
         );
-        app.set_can_navigate_up(!cur_dir.is_empty() || is_nested);
+        app.set_can_navigate_up(archive_search || !cur_dir.is_empty() || is_nested);
         app.set_is_nested_archive(is_nested);
         app.set_nested_stack_label(if is_nested { full_title } else { String::new() }.into());
         app.set_breadcrumbs(ModelRc::new(VecModel::from(breadcrumbs)));
@@ -143,6 +145,7 @@ pub(crate) fn sync_tabs_and_active_view(app: &MainWindow, state: &SharedState, r
         if app.get_filter_query().as_str() != filter_q {
             app.set_filter_query(filter_q.into());
         }
+        app.set_archive_search(archive_search);
         app.set_codepage_index(cp_idx);
         app.set_selected_count(selected_count);
         app.set_has_selection(has_selection);
@@ -157,6 +160,8 @@ pub(crate) fn sync_tabs_and_active_view(app: &MainWindow, state: &SharedState, r
         app.set_current_archive("".into());
         app.set_current_archive_title("".into());
         app.set_current_dir("/".into());
+        app.set_filter_query("".into());
+        app.set_archive_search(false);
         app.set_can_navigate_up(false);
         app.set_is_nested_archive(false);
         app.set_nested_stack_label("".into());

@@ -301,6 +301,7 @@ component TableValue inherits HorizontalLayout {
 component ColumnHeaderCell inherits Rectangle {
     in property <string> label: "";
     in property <int> col-id: 0;
+    in property <string> hint: "右键查看详情";
     in property <int> active-sort-col: 0;
     in property <bool> sort-ascending: true;
     in property <TextHorizontalAlignment> text-align: TextHorizontalAlignment.left;
@@ -349,7 +350,7 @@ component ColumnHeaderCell inherits Rectangle {
     if root.col-id == 0 && root.width >= 168px : Text {
         x: parent.width - 98px;
         width: 90px;
-        text: "右键查看详情";
+        text: root.hint;
         horizontal-alignment: right;
         vertical-alignment: center;
         color: Theme.text-muted;
@@ -450,6 +451,9 @@ component DirTreeRow inherits Rectangle {
 component FileListRow inherits Rectangle {
     in property <FileRow> item;
     in property <bool> striped: false;
+    in property <bool> focused: false;
+    in property <bool> archive-search: false;
+    callback locate-result(int);
     in property <bool> show-packed: true;
     in property <bool> show-modified: true;
     in property <bool> show-crc: true;
@@ -459,7 +463,8 @@ component FileListRow inherits Rectangle {
     callback row-drag-out(int);
     callback inspect(length, length);
 
-    height: Theme.row-h;
+    border-width: root.focused && !item.selected ? 1px : 0px;
+    border-color: Theme.accent;
     background: item.selected
         ? (row-ta.has-hover ? Theme.selected-hover : Theme.selected)
         : (row-ta.has-hover ? Theme.hover : (striped ? Theme.stripe : Theme.canvas));
@@ -502,6 +507,8 @@ component FileListRow inherits Rectangle {
     }
 
     HorizontalLayout {
+        y: 0px;
+        height: Theme.row-h;
         padding-left: 6px;
         padding-right: TableColumns.gutter;
         spacing: 0px;
@@ -576,6 +583,38 @@ component FileListRow inherits Rectangle {
         if root.show-crc : TableValue {
             width: TableColumns.crc;
             value: item.crc-text;
+        }
+    }
+
+    if root.archive-search : Rectangle {
+        x: 32px;
+        y: 24px;
+        width: max(0px, parent.width - self.x - TableColumns.gutter);
+        height: 20px;
+        accessible-role: button;
+        accessible-label: "定位到 " + root.item.full-path;
+        accessible-action-default => { root.locate-result(root.item.row-index); }
+        Text {
+            x: 0px;
+            width: 100%;
+            height: 100%;
+            text: root.item.full-path == root.item.name ? "压缩包根目录" : root.item.full-path;
+            horizontal-alignment: left;
+            color: locate.has-hover ? Theme.accent : Theme.text-muted;
+            font-size: Theme.font-xs;
+            vertical-alignment: center;
+            overflow: TextOverflow.elide;
+            min-width: 0px;
+            horizontal-stretch: 1;
+        }
+        locate := TouchArea {
+            mouse-cursor: MouseCursor.pointer;
+            clicked => { root.locate-result(root.item.row-index); }
+            pointer-event(event) => {
+                if (event.button == PointerEventButton.right && event.kind == PointerEventKind.up) {
+                    root.inspect(self.mouse-x + parent.x, self.mouse-y + parent.y);
+                }
+            }
         }
     }
 }
@@ -735,6 +774,10 @@ component DetailLine inherits HorizontalLayout {
 component VirtualizedFileList inherits Rectangle {
     in property <[FileRow]> rows: [];
     in property <int> focused-row: -1;
+    in property <bool> archive-search: false;
+    in property <string> query;
+    private property <length> row-height: root.archive-search ? 44px : Theme.row-h;
+    callback locate-result(int);
     in property <bool> show-packed: true;
     in property <bool> show-modified: true;
     in property <bool> show-crc: true;
@@ -745,12 +788,21 @@ component VirtualizedFileList inherits Rectangle {
 
     background: transparent;
 
-    changed focused-row => {
+    changed focused-row => { root.reveal-focus(); }
+    changed query => { root.reset-scroll(); }
+    changed archive-search => { root.reset-scroll(); }
+
+    function reset-scroll() {
+        lv.content-y = 0px;
+        root.reveal-focus();
+    }
+
+    function reveal-focus() {
         if (root.focused-row >= 0) {
-            if (-(root.focused-row * Theme.row-h) > lv.content-y) {
-                lv.content-y = -(root.focused-row * Theme.row-h);
-            } else if (lv.content-y > -((root.focused-row + 1) * Theme.row-h - lv.visible-height)) {
-                lv.content-y = min(0px, -((root.focused-row + 1) * Theme.row-h - lv.visible-height));
+            if (-(root.focused-row * root.row-height) > lv.content-y) {
+                lv.content-y = -(root.focused-row * root.row-height);
+            } else if (lv.content-y > -((root.focused-row + 1) * root.row-height - lv.visible-height)) {
+                lv.content-y = min(0px, -((root.focused-row + 1) * root.row-height - lv.visible-height));
             }
         }
     }
@@ -798,6 +850,16 @@ component VirtualizedFileList inherits Rectangle {
                         min-width: 0px;
                         horizontal-stretch: 1;
                     }
+                    if root.archive-search : VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        FlatBtn {
+                            compact: true;
+                            horizontal-stretch: 0;
+                            text: "定位";
+                            clicked => { info.close(); root.locate-result(root.detail.row-index); }
+                        }
+                    }
                     VerticalLayout {
                         alignment: center;
                         horizontal-stretch: 0;
@@ -840,6 +902,10 @@ component VirtualizedFileList inherits Rectangle {
 
         for row[idx] in root.rows : FileListRow {
             item: row;
+            height: root.row-height;
+            focused: idx == root.focused-row;
+            archive-search: root.archive-search;
+            locate-result(r) => { root.locate-result(r); }
             striped: mod(idx, 2) == 1;
             show-packed: root.show-packed;
             show-modified: root.show-modified;
@@ -847,7 +913,7 @@ component VirtualizedFileList inherits Rectangle {
             inspect(x, y) => {
                 root.detail = row;
                 root.detail-x = x;
-                root.detail-y = lv.content-y + idx * Theme.row-h + y;
+                root.detail-y = lv.content-y + idx * root.row-height + y;
                 info.show();
             }
             row-clicked(r) => { root.row-clicked(r); }
@@ -1210,8 +1276,8 @@ component FilterBoxHost inherits Rectangle {
         enabled: root.enabled;
         width: 100%;
         height: 28px;
-        placeholder-text: "筛选文件名";
-        accessible-label: "筛选文件名";
+        placeholder-text: "搜索文件名";
+        accessible-label: "筛选当前目录，回车搜索整个压缩包";
         text <=> root.query;
         edited(q) => { root.edited(q); }
         accepted(_) => { root.accepted(); }
@@ -1261,7 +1327,15 @@ export component MainWindow inherits Window {
     private property <int> filter-focus-seq: 0;
     private property <bool> filter-input-focused: false;
 
+    function set-search-scope(whole: bool) {
+        if (root.gallery-mode) { root.toggle-gallery-mode(); }
+        root.archive-search = whole;
+        root.filter-changed(root.filter-query);
+        root-fs.focus();
+    }
+
     function clear-filter() {
+        root.archive-search = false;
         root.filter-query = "";
         root.filter-changed("");
         root-fs.focus();
@@ -1321,6 +1395,7 @@ export component MainWindow inherits Window {
 
     in-out property <[FileRow]> rows: [];
     in-out property <string> filter-query: "";
+    in-out property <bool> archive-search: false;
     in-out property <int> sort-column: 0;
     in-out property <bool> sort-ascending: true;
     in-out property <int> selected-row-index: -1;
@@ -1531,6 +1606,9 @@ export component MainWindow inherits Window {
     in property <string> settings-error-message: "";
 
     private property <bool> delete-pending: false;
+    private property <bool> has-focused-row: root.selected-row-index >= 0 && root.selected-row-index < root.rows.length;
+    private property <bool> has-action-target: root.has-focused-row
+        ? root.rows[root.selected-row-index].entry-index >= 0 : root.filter-query == "" && root.has-selection;
     private property <bool> can-delete: root.has-selection && !root.task-active && !root.is-nested-archive;
     private property <bool> any-modal-open: root.delete-pending || root.other-modal-open;
     changed delete-pending => { root-fs.focus(); }
@@ -1596,6 +1674,8 @@ export component MainWindow inherits Window {
     callback pop-nested-archive();
     callback codepage-changed(int);
     callback filter-changed(string);
+    callback locate-result(int);
+    callback clear-selection();
     callback sort-by-column(int);
 
     callback select-row(int);
@@ -1730,7 +1810,7 @@ export component MainWindow inherits Window {
                     }
                     return accept;
                 }
-                if (root.has-archive && root.filter-input-focused && root.filter-query != "") {
+                if (root.has-archive && !root.gallery-mode && root.filter-query != "") {
                     root.clear-filter();
                 } else {
                     root-fs.focus();
@@ -2512,7 +2592,7 @@ export component MainWindow inherits Window {
                             icon: "rename";
                             text: "重命名";
                             keyboard: !root.any-modal-open;
-                            enabled: root.has-selection;
+                            enabled: root.has-action-target && !root.is-nested-archive && !root.task-active;
                             clicked => { root.open-rename-dialog(); }
                         }
                     }
@@ -2585,7 +2665,8 @@ export component MainWindow inherits Window {
                             icon: "preview";
                             text: "预览";
                             keyboard: !root.any-modal-open;
-                            enabled: root.gallery-mode ? root.gallery-item-count > 0 : root.has-selection;
+                            enabled: root.gallery-mode ? root.gallery-item-count > 0
+                                : root.has-action-target && (!root.has-focused-row || !root.rows[root.selected-row-index].is-dir);
                             clicked => { root.quick-look-selected(); }
                         }
                     }
@@ -2774,8 +2855,13 @@ export component MainWindow inherits Window {
                             box-width: root.width < 760px ? 138px : min(260px, round(root.width / 5px) * 1px);
                             focus-seq: root.filter-focus-seq;
                             input-focused <=> root.filter-input-focused;
-                            edited(q) => { root.filter-changed(q); }
-                            accepted => { root-fs.focus(); }
+                            // Keep typing local. Search the full tree on explicit submission only.
+                            edited(q) => {
+                                if (root.gallery-mode) { root.toggle-gallery-mode(); }
+                                root.archive-search = false;
+                                root.filter-changed(q);
+                            }
+                            accepted => { root.set-search-scope(root.filter-query != ""); }
                         }
                     }
                 }
@@ -3254,6 +3340,64 @@ export component MainWindow inherits Window {
                             padding: 0px;
                             spacing: 0px;
 
+                            if root.filter-query != "" : Rectangle {
+                                height: 32px;
+                                background: Theme.surface;
+                                HorizontalLayout {
+                                    padding-left: 8px;
+                                    padding-right: 8px;
+                                    spacing: 8px;
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 0;
+                                        SegmentTrack {
+                                            width: 174px;
+                                            height: 26px;
+                                            horizontal-stretch: 0;
+                                            HorizontalLayout {
+                                                padding: 2px;
+                                                spacing: 2px;
+                                                for label[i] in ["当前目录", "整个压缩包"] : VerticalLayout {
+                                                    alignment: center;
+                                                    horizontal-stretch: 0;
+                                                    SegmentBtn {
+                                                        keyboard: !root.any-modal-open;
+                                                        compact: true;
+                                                        grouped: true;
+                                                        width: 84px;
+                                                        horizontal-stretch: 0;
+                                                        text: label;
+                                                        active: root.archive-search == (i == 1);
+                                                        clicked => { root.set-search-scope(i == 1); }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Text {
+                                        text: root.rows.length + " 项" + (!root.archive-search && file-pane.width >= 540px
+                                            ? "  ·  回车搜索整个压缩包" : "");
+                                        color: Theme.text-muted;
+                                        font-size: Theme.font-xs;
+                                        vertical-alignment: center;
+                                        min-width: 0px;
+                                        horizontal-stretch: 1;
+                                        overflow: TextOverflow.elide;
+                                    }
+                                    VerticalLayout {
+                                        alignment: center;
+                                        horizontal-stretch: 0;
+                                        FlatBtn {
+                                            keyboard: !root.any-modal-open;
+                                            compact: true;
+                                            horizontal-stretch: 0;
+                                            text: "清除筛选";
+                                            clicked => { root.clear-filter(); }
+                                        }
+                                    }
+                                }
+                            }
+
                             Rectangle {
                                 height: 30px;
                                 background: Theme.panel;
@@ -3267,6 +3411,7 @@ export component MainWindow inherits Window {
                                         horizontal-stretch: 1;
                                         min-width: 120px;
                                         label: "名称";
+                                        hint: root.archive-search ? "点击路径定位" : "右键查看详情";
                                         col-id: 0;
                                         active-sort-col: root.sort-column;
                                         sort-ascending: root.sort-ascending;
@@ -3339,6 +3484,12 @@ export component MainWindow inherits Window {
                                     height: 100%;
                                     rows: root.rows;
                                     focused-row: root.selected-row-index;
+                                    archive-search: root.archive-search;
+                                    query: root.filter-query;
+                                    locate-result(r) => {
+                                        root-fs.focus();
+                                        root.locate-result(r);
+                                    }
                                     show-packed: file-pane.show-packed;
                                     show-modified: file-pane.show-modified;
                                     show-crc: file-pane.show-crc;
@@ -3361,26 +3512,14 @@ export component MainWindow inherits Window {
                                     spacing: 4px;
 
                                     Text {
-                                        text: root.filter-query != "" ? "没有匹配的文件或目录" : "空目录";
+                                        text: root.archive-search ? "整个压缩包中没有匹配项"
+                                            : root.filter-query != "" ? "当前目录中没有匹配项" : "空目录";
                                         color: Theme.text-dim;
                                         font-size: Theme.font-sm;
                                         horizontal-alignment: center;
                                         overflow: TextOverflow.elide;
                                         min-width: 0px;
                                         horizontal-stretch: 1;
-                                    }
-                                    if root.filter-query != "" : HorizontalLayout {
-                                        alignment: center;
-                                        VerticalLayout {
-                                            alignment: center;
-                                            horizontal-stretch: 0;
-                                            FlatBtn {
-                                                keyboard: !root.any-modal-open;
-                                                text: "清除筛选";
-                                                outlined: true;
-                                                clicked => { root.clear-filter(); }
-                                            }
-                                        }
                                     }
                                 }
                             }
@@ -3616,8 +3755,22 @@ export component MainWindow inherits Window {
                     padding-right: 8px;
                     spacing: 8px;
 
+                    if root.has-archive && root.has-selection : VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 0;
+                        FlatBtn {
+                            keyboard: !root.any-modal-open;
+                            compact: true;
+                            outlined: true;
+                            horizontal-stretch: 0;
+                            text: "已选 " + root.selected-count + " 项  ·  清除选择";
+                            clicked => { root.clear-selection(); root-fs.focus(); }
+                        }
+                    }
+
                     VerticalLayout {
                         alignment: center;
+                        horizontal-stretch: 0;
                         StatusDot {
                             dot-color: root.security-alert-text != "" ? Theme.danger
                                 : root.task-active ? Theme.accent
@@ -3627,8 +3780,6 @@ export component MainWindow inherits Window {
 
                     Text {
                         text: root.utility-hint != "" && !root.task-active && root.security-alert-text == "" ? root.utility-hint
-                            : root.has-archive && root.status-text.starts-with("过滤结果：")
-                            ? (root.filter-query == "" ? "当前目录 " : "筛选结果 ") + root.rows.length + " 项"
                             : root.status-text == "SealBox 就绪 · 拖入归档即可极速浏览" ? "就绪"
                             : root.status-text == "已取消打开归档" ? "已取消打开压缩包"
                             : root.status-text.starts-with("打开归档失败") ? root.status-text.replace-all("打开归档失败", "打开压缩包失败")
@@ -3639,15 +3790,6 @@ export component MainWindow inherits Window {
                         overflow: TextOverflow.elide;
                         min-width: 0px;
                         horizontal-stretch: 1;
-                    }
-
-                    if root.has-archive && root.selected-count > 0 : Text {
-                        horizontal-stretch: 0;
-                        text: "已选 " + root.selected-count + " 项";
-                        color: Theme.accent;
-                        font-size: Theme.font-xs;
-                        font-weight: 500;
-                        vertical-alignment: center;
                     }
 
                     if root.has-archive : VerticalLayout {
@@ -3700,7 +3842,7 @@ export component MainWindow inherits Window {
 
                     if root.labeled-summary != "" && (root.width >= 900px || root.security-alert-text == "") : HorizontalLayout {
                         horizontal-stretch: 0;
-                        max-width: min(440px, root.width * 0.58);
+                        max-width: min(440px, root.width * (root.has-selection ? 0.42 : 0.58));
                         Text {
                             text: root.labeled-summary;
                             horizontal-alignment: right;
@@ -3997,7 +4139,7 @@ export component MainWindow inherits Window {
 
         if root.delete-pending : DeletePrompt {
             archive: root.current-archive-title != "" ? root.current-archive-title : root.current-archive;
-            selection: root.selected-count == 1 && root.selected-row-index >= 0 && root.selected-row-index < root.rows.length
+            selection: root.selected-count == 1 && root.has-focused-row
                 && root.rows[root.selected-row-index].selected
                 ? "删除  " + root.rows[root.selected-row-index].name
                 : "删除所选的 " + root.selected-count + " 个项目？";

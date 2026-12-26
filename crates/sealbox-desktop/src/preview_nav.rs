@@ -772,22 +772,68 @@ pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &
             let Some(app) = weak.upgrade() else {
                 return;
             };
-            let (visible_count, file_model) = {
-                let guard = st.borrow();
+            let (searching, can_go_up, file_model) = {
+                let mut guard = st.borrow_mut();
+                guard.last_row_click = None;
                 let mut tm = guard.tabs.borrow_mut();
-                let count = if let Some(tab) = tm.active_tab_mut() {
-                    tab.view.set_filter(query.to_string(), false);
-                    tab.view.row_count()
-                } else {
-                    0
+                let Some(tab) = tm.active_tab_mut() else {
+                    return;
                 };
-                (count, Rc::clone(&guard.file_model))
+                tab.view
+                    .set_filter(query.as_str(), app.get_archive_search());
+                (
+                    tab.view.searching_archive(),
+                    tab.is_nested() || !tab.view.current_dir().is_empty(),
+                    Rc::clone(&guard.file_model),
+                )
+            };
+            app.set_archive_search(searching);
+            app.set_can_navigate_up(searching || can_go_up);
+            app.set_selected_row_index(-1);
+            file_model.notify_reset();
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let st = Rc::clone(state);
+        app.on_locate_result(move |row| {
+            let Some(app) = weak.upgrade() else { return };
+            let Ok(row) = usize::try_from(row) else {
+                return;
+            };
+            let target = st
+                .borrow()
+                .tabs
+                .borrow_mut()
+                .active_tab_mut()
+                .and_then(|tab| tab.view.locate_result(row));
+            if let Some(target) = target {
+                st.borrow_mut().last_row_click = None;
+                sync_tabs_and_active_view(&app, &st, false);
+                app.set_selected_row_index(target as i32);
+            }
+        });
+    }
+
+    {
+        let weak = app.as_weak();
+        let st = Rc::clone(state);
+        app.on_clear_selection(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let file_model = {
+                let mut guard = st.borrow_mut();
+                if let Some(tab) = guard.tabs.borrow_mut().active_tab_mut() {
+                    tab.view.clear_selection();
+                }
+                guard.last_row_click = None;
+                guard.gallery.selected_entry_index = None;
+                guard.gallery_model.clear_all_selections();
+                Rc::clone(&guard.file_model)
             };
             app.set_selected_row_index(-1);
             file_model.notify_reset();
-            if !query.trim().is_empty() {
-                app.set_status_text(format!("过滤结果：{visible_count} 项").into());
-            }
+            sync_selection_badges(&app, &st);
         });
     }
 
@@ -801,7 +847,8 @@ pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &
             };
             let col = sort_col_from_idx(col_id);
             let (new_col, new_asc, file_model) = {
-                let guard = st.borrow();
+                let mut guard = st.borrow_mut();
+                guard.last_row_click = None;
                 let mut tm = guard.tabs.borrow_mut();
                 let info = if let Some(tab) = tm.active_tab_mut() {
                     tab.view.toggle_sort(col);
@@ -814,6 +861,7 @@ pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &
                 };
                 (info.0, info.1, Rc::clone(&guard.file_model))
             };
+            app.set_selected_row_index(-1);
             app.set_sort_column(new_col);
             app.set_sort_ascending(new_asc);
             file_model.notify_reset();
@@ -838,20 +886,25 @@ pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &
                 // Double-clicking a FileListRow fires `clicked` twice before `double-clicked`.
                 // Preserve selection on the rapid 2nd click of the same row so opening/previewing
                 // does not immediately deselect the row.
-                let is_rapid_repeat = guard.last_row_click.is_some_and(|(prev_r, at)| {
-                    prev_r == r && now.duration_since(at) <= Duration::from_millis(500)
-                });
+                let is_rapid_repeat = app.get_selected_row_index() == row_idx
+                    && guard.last_row_click.is_some_and(|(prev_r, at)| {
+                        prev_r == r && now.duration_since(at) <= Duration::from_millis(500)
+                    });
                 guard.last_row_click = Some((r, now));
                 if let Some(tab) = guard.tabs.borrow_mut().active_tab_mut() {
-                    let already_selected = tab.view.get_row(r).is_some_and(|row| row.selected);
-                    if !(is_rapid_repeat && already_selected) {
+                    if !(is_rapid_repeat && tab.view.is_row_selected(row_idx)) {
                         tab.view.toggle_select(r);
                     }
                 }
                 Rc::clone(&guard.file_model)
             };
             app.set_selected_row_index(row_idx);
-            file_model.notify_row_changed(r);
+            // A global result can show a directory and its descendants together.
+            if app.get_archive_search() {
+                file_model.notify_reset();
+            } else {
+                file_model.notify_row_changed(r);
+            }
             sync_selection_badges(&app, &st);
         });
     }
@@ -975,7 +1028,10 @@ pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &
                 if count == 0 {
                     (None, false)
                 } else {
-                    let prev_sel_count = tab.view.selected_count();
+                    // Locating a hit changes focus without changing the selection.
+                    let reset = tab.view.searching_archive()
+                        || tab.view.selected_count() > 1
+                        || (tab.view.has_selection() && !tab.view.is_row_selected(prev_idx));
                     let next = if prev_idx < 0 {
                         if delta >= 0 { 0 } else { count - 1 }
                     } else {
@@ -983,8 +1039,7 @@ pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &
                     };
                     tab.view.clear_selection();
                     tab.view.toggle_select(next as usize);
-                    // Only reset if multiple rows were previously highlighted; otherwise use O(1) row_changed!
-                    (Some(next), prev_sel_count > 1)
+                    (Some(next), reset)
                 }
             } else {
                 (None, false)
@@ -1076,14 +1131,10 @@ pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &
                             .or_else(|| tab.view.image_entry_indices().first().copied())?;
                         return tab.view.entry_by_index(target_idx).cloned();
                     }
-                    let row = app.get_selected_row_index();
-                    let entry_idx = if row >= 0 {
-                        tab.view.get_node(row as usize).and_then(|n| n.entry_index)
-                    } else {
-                        None
-                    }
-                    .or_else(|| tab.view.selected_indices_vec().first().copied())?;
-                    tab.view.entry_by_index(entry_idx).cloned()
+                    tab.view
+                        .focused_entry(app.get_selected_row_index())
+                        .filter(|entry| !entry.is_dir)
+                        .cloned()
                 })
             };
             if let Some(entry) = entry {

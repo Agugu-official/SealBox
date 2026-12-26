@@ -418,6 +418,18 @@ impl ArchiveViewController {
         }
     }
 
+    /// Never target an invisible selection when previewing or renaming a single item.
+    pub fn focused_entry(&self, row: i32) -> Option<&ArchiveEntry> {
+        if row >= 0 {
+            return self.entry_by_index(self.get_node(row as usize)?.entry_index?);
+        }
+        if !self.filter_query.is_empty() {
+            return None;
+        }
+        let entry = self.entry_by_index(*self.selected_entry_indices.first()?)?;
+        (parent_dir_of(&self.display_path_for_entry(entry)) == self.current_dir).then_some(entry)
+    }
+
     /// Returns the codepage-remapped normalized display path for an archive entry.
     pub fn display_path_for_entry(&self, entry: &ArchiveEntry) -> String {
         if self.codepage == CodepageId::Auto {
@@ -437,6 +449,10 @@ impl ArchiveViewController {
 
     pub fn filter_query(&self) -> &str {
         &self.filter_query
+    }
+
+    pub fn searching_archive(&self) -> bool {
+        self.global_search
     }
 
     pub fn sort_col(&self) -> SortColumn {
@@ -495,18 +511,31 @@ impl ArchiveViewController {
         }
         self.active_explorer_file = None;
         self.expand_ancestors_of(&normalized);
-        if self.current_dir != normalized {
-            self.current_dir = normalized;
-            self.refresh_visible();
-        }
+        self.show_directory(normalized, self.global_search);
         self.refresh_explorer();
         true
     }
 
-    /// Navigates one level up toward the archive root (`""`).
+    fn show_directory(&mut self, dir: String, clear_filter: bool) {
+        if self.current_dir == dir && (!clear_filter || self.filter_query.is_empty()) {
+            return;
+        }
+        self.current_dir = dir;
+        if clear_filter {
+            self.filter_query.clear();
+            self.global_search = false;
+        }
+        self.refresh_visible();
+    }
+
+    /// Returns to the original directory from archive search, otherwise navigates one level up toward the archive root (`""`).
     ///
     /// Returns `false` if already at root.
     pub fn navigate_up(&mut self) -> bool {
+        if self.global_search {
+            self.set_filter("", false);
+            return true;
+        }
         if self.current_dir.is_empty() {
             return false;
         }
@@ -523,6 +552,7 @@ impl ArchiveViewController {
     /// Updates the filter query and local/global search scope, recomputing visible indices.
     pub fn set_filter(&mut self, query: impl Into<String>, global_search: bool) {
         let new_query = query.into();
+        let global_search = global_search && !new_query.trim().is_empty();
         if self.filter_query == new_query && self.global_search == global_search {
             return;
         }
@@ -661,6 +691,13 @@ impl ArchiveViewController {
         }
     }
 
+    pub fn is_row_selected(&self, row: i32) -> bool {
+        row >= 0
+            && self
+                .get_node(row as usize)
+                .is_some_and(|node| self.is_node_selected(node))
+    }
+
     /// Materializes the formatted [`ArchiveRowData`] for visible row `idx` on demand.
     pub fn get_row(&self, idx: usize) -> Option<ArchiveRowData> {
         let node = self.get_node(idx)?;
@@ -767,31 +804,17 @@ impl ArchiveViewController {
             return (false, false);
         }
         let had_active_file = self.active_explorer_file.take().is_some();
-        let dir_changed = self.current_dir != normalized;
-
-        if normalized.is_empty() {
-            if dir_changed {
-                self.current_dir.clear();
-                self.refresh_visible();
+        if self.current_dir != normalized || self.global_search {
+            self.expand_ancestors_of(&normalized);
+            if !normalized.is_empty() && self.dir_is_non_empty(&normalized) {
+                self.expanded_dirs.insert(normalized.clone());
             }
-            let explorer_changed = dir_changed || had_active_file;
-            if explorer_changed {
-                self.refresh_explorer();
-            }
-            return (dir_changed, explorer_changed);
-        }
-
-        self.expand_ancestors_of(&normalized);
-        if dir_changed {
-            let expanded_changed = self.dir_is_non_empty(&normalized)
-                && self.expanded_dirs.insert(normalized.clone());
-            self.current_dir = normalized;
-            self.refresh_visible();
+            self.show_directory(normalized, self.global_search);
             self.refresh_explorer();
-            return (true, true || expanded_changed || had_active_file);
+            return (true, true);
         }
 
-        let toggled = if self.dir_is_non_empty(&normalized) {
+        let toggled = if !normalized.is_empty() && self.dir_is_non_empty(&normalized) {
             if !self.expanded_dirs.remove(&normalized) {
                 self.expanded_dirs.insert(normalized);
             }
@@ -806,14 +829,30 @@ impl ArchiveViewController {
         (false, explorer_changed)
     }
 
-    /// Selects a file from the Explorer tree, syncing the right-hand table and returning
-    /// its visible row index in the right-hand list if present under the active filter.
+    /// Reveal and select a file clicked in the Explorer tree, clearing any filter.
     pub fn select_explorer_file(
         &mut self,
         full_path: &str,
         entry_index: Option<u32>,
     ) -> Option<usize> {
-        let normalized = normalize_dir_path(full_path);
+        let row = self.focus_in_parent(normalize_dir_path(full_path), false)?;
+        self.clear_selection();
+        if let Some(idx) = entry_index {
+            self.selected_entry_indices.insert(idx);
+        }
+        Some(row)
+    }
+
+    /// Reveal a hit without replacing selections from other folders.
+    pub fn locate_result(&mut self, row: usize) -> Option<usize> {
+        if !self.global_search {
+            return None;
+        }
+        let node = self.get_node(row)?;
+        self.focus_in_parent(node.full_path.clone(), node.is_dir)
+    }
+
+    fn focus_in_parent(&mut self, normalized: String, is_dir: bool) -> Option<usize> {
         let parent = parent_dir_of(&normalized).to_string();
         if !self.dir_exists(&parent) {
             return None;
@@ -822,16 +861,8 @@ impl ArchiveViewController {
         if self.dir_is_non_empty(&parent) {
             self.expanded_dirs.insert(parent.clone());
         }
-        if self.current_dir != parent {
-            self.current_dir = parent;
-            self.refresh_visible();
-        }
-        self.active_explorer_file = Some(normalized.clone());
-        self.selected_entry_indices.clear();
-        self.selected_dir_paths.clear();
-        if let Some(idx) = entry_index {
-            self.selected_entry_indices.insert(idx);
-        }
+        self.show_directory(parent, true);
+        self.active_explorer_file = (!is_dir).then(|| normalized.clone());
         self.refresh_explorer();
 
         let count = self.row_count();
@@ -1089,89 +1120,55 @@ impl ArchiveViewController {
     }
 
     fn refresh_visible(&mut self) {
-        let needle = self.filter_query.trim().to_lowercase();
-        let is_global_active = self.global_search && !needle.is_empty();
-
-        if is_global_active {
-            let (dirs, refs) = {
-                let matched = self.tree.list_dir_filtered_sorted(
-                    &self.current_dir,
-                    &self.filter_query,
-                    self.sort_col,
-                    self.sort_order,
-                    true,
-                );
-
-                let mut dir_to_id: HashMap<&str, u32> = HashMap::new();
-                let mut dirs: Vec<String> = Vec::new();
-                let mut refs: Vec<(u32, u32)> = Vec::with_capacity(matched.len());
-
-                for node in matched {
-                    let parent = parent_dir_of(&node.full_path);
-                    let dir_id = match dir_to_id.entry(parent) {
-                        std::collections::hash_map::Entry::Occupied(occ) => *occ.get(),
-                        std::collections::hash_map::Entry::Vacant(vac) => {
-                            let Ok(id) = u32::try_from(dirs.len()) else {
-                                continue;
-                            };
-                            dirs.push(parent.to_string());
-                            *vac.insert(id)
-                        }
-                    };
-
-                    let siblings = self.tree.list_dir_page(parent, 0, usize::MAX);
-                    let child_idx = siblings
-                        .binary_search_by(|cand| {
-                            node.is_dir
-                                .cmp(&cand.is_dir)
-                                .then_with(|| cmp_lowercase_str(&cand.name, &node.name))
-                                .then_with(|| cand.name.cmp(&node.name))
-                        })
-                        .ok()
-                        .and_then(|idx| u32::try_from(idx).ok());
-
-                    if let Some(child_idx) = child_idx {
-                        refs.push((dir_id, child_idx));
-                    }
-                }
-
-                (dirs, refs)
-            };
-
-            self.visible = VisibleRows::GlobalRefs { dirs, refs };
-            return;
-        }
-
-        let slice = self.tree.list_dir_page(&self.current_dir, 0, usize::MAX);
-        if needle.is_empty()
+        // Ordinary typing only filters the current, already name-sorted slice.
+        if !self.global_search
             && self.sort_col == SortColumn::Name
             && self.sort_order == SortOrder::Asc
         {
-            self.visible = VisibleRows::LocalNatural(slice.len());
+            let children = self.tree.list_dir_page(&self.current_dir, 0, usize::MAX);
+            let needle = self.filter_query.trim().to_lowercase();
+            self.visible = if needle.is_empty() {
+                VisibleRows::LocalNatural(children.len())
+            } else {
+                VisibleRows::LocalIndices(
+                    children
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, node)| {
+                            contains_case_insensitive(&node.name, &needle).then_some(i)
+                        })
+                        .collect(),
+                )
+            };
             return;
         }
 
-        let mut indices: Vec<usize> = if needle.is_empty() {
-            (0..slice.len()).collect()
-        } else {
-            slice
-                .iter()
-                .enumerate()
-                .filter_map(|(idx, node)| {
-                    contains_case_insensitive(&node.name, &needle).then_some(idx)
-                })
-                .collect()
-        };
-
-        if !(self.sort_col == SortColumn::Name && self.sort_order == SortOrder::Asc) {
-            let sort_col = self.sort_col;
-            let sort_order = self.sort_order;
-            indices.sort_by(|&a_idx, &b_idx| {
-                cmp_local_nodes(&slice[a_idx], &slice[b_idx], sort_col, sort_order)
-            });
+        let query = self.filter_query.replace('\\', "/");
+        let hits = self.tree.list_dir_filtered_indexed(
+            &self.current_dir,
+            &query,
+            self.sort_col,
+            self.sort_order,
+            self.global_search,
+        );
+        if !self.global_search {
+            self.visible = VisibleRows::LocalIndices(hits.map(|(idx, _)| idx).collect());
+            return;
         }
 
-        self.visible = VisibleRows::LocalIndices(indices);
+        // Share the parent path between hits. Only two integers survive per result.
+        let mut dirs = Vec::new();
+        let mut dir_ids = HashMap::new();
+        let mut refs = Vec::with_capacity(hits.len());
+        for (idx, node) in hits {
+            let parent = parent_dir_of(&node.full_path);
+            let id = dir_ids.entry(parent).or_insert_with(|| {
+                dirs.push(parent.to_owned());
+                (dirs.len() - 1) as u32
+            });
+            refs.push((*id, idx as u32));
+        }
+        self.visible = VisibleRows::GlobalRefs { dirs, refs };
     }
 }
 
@@ -1263,49 +1260,6 @@ fn contains_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
         });
     }
     haystack.to_lowercase().contains(needle_lower)
-}
-
-fn cmp_ratio(a: &TreeNode, b: &TreeNode) -> Ordering {
-    let (a_num, a_den) = if a.size == 0 {
-        (0u128, 1u128)
-    } else {
-        (u128::from(a.packed_size), u128::from(a.size))
-    };
-    let (b_num, b_den) = if b.size == 0 {
-        (0u128, 1u128)
-    } else {
-        (u128::from(b.packed_size), u128::from(b.size))
-    };
-    (a_num * b_den).cmp(&(b_num * a_den))
-}
-
-fn cmp_local_nodes(
-    a: &TreeNode,
-    b: &TreeNode,
-    sort_col: SortColumn,
-    sort_order: SortOrder,
-) -> Ordering {
-    b.is_dir.cmp(&a.is_dir).then_with(|| {
-        let primary = match sort_col {
-            SortColumn::Name => cmp_lowercase_str(&a.name, &b.name),
-            SortColumn::Size => a.size.cmp(&b.size),
-            SortColumn::PackedSize => a.packed_size.cmp(&b.packed_size),
-            SortColumn::Ratio => cmp_ratio(a, b),
-            SortColumn::Modified => a.modified_unix_secs.cmp(&b.modified_unix_secs),
-            SortColumn::Crc => a.crc32.cmp(&b.crc32),
-        };
-
-        let ordered = match sort_order {
-            SortOrder::Asc => primary,
-            SortOrder::Desc => primary.reverse(),
-        };
-
-        ordered
-            .then_with(|| cmp_lowercase_str(&a.name, &b.name))
-            .then_with(|| a.name.cmp(&b.name))
-            .then_with(|| cmp_lowercase_str(&a.full_path, &b.full_path))
-            .then_with(|| a.full_path.cmp(&b.full_path))
-    })
 }
 
 // ============================================================================
@@ -2245,6 +2199,32 @@ mod tests {
             let row = ctrl.get_row(row_idx).unwrap();
             assert!(row.name.starts_with("item_09999."));
         }
+        // Locate one of two identically named hits without losing either selection.
+        assert!(ctrl.toggle_select(0));
+        assert!(ctrl.toggle_select(1));
+        let selection = ctrl.selected_indices_vec();
+        assert_eq!(selection.len(), 2);
+        let hit = ctrl.get_node(1).unwrap().full_path.clone();
+        let row = ctrl.locate_result(1).unwrap();
+        assert!(!ctrl.searching_archive());
+        assert_eq!(ctrl.current_dir(), parent_dir_of(&hit));
+        assert_eq!(ctrl.get_node(row).unwrap().full_path, hit);
+        assert_eq!(ctrl.selected_indices_vec(), selection);
+
+        ctrl.set_filter(r"FOLDER_05\item_09999", true);
+        assert_eq!(ctrl.row_count(), 1);
+        assert!(ctrl.focused_entry(-1).is_none());
+        assert_eq!(ctrl.focused_entry(0).unwrap().index, 59_999);
+        assert!(ctrl.navigate_up());
+        assert_eq!(ctrl.current_dir(), parent_dir_of(&hit));
+        assert!(ctrl.navigate_to(""));
+        assert!(ctrl.focused_entry(-1).is_none());
+        ctrl.clear_selection();
+        assert!(!ctrl.has_selection());
+        assert!(ctrl.navigate_to("folder_05"));
+        ctrl.set_filter("  ", true);
+        assert!(!ctrl.searching_archive());
+        assert_eq!(ctrl.row_count(), PER_FOLDER as usize);
     }
 
     #[test]
