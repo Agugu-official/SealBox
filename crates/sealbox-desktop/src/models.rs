@@ -296,7 +296,7 @@ impl ArchiveRowData {
 }
 
 /// Visible row (directory or file) for the VS Code-style Explorer tree sidebar.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct ExplorerNodeData {
     pub path: String,
     pub name: String,
@@ -311,35 +311,30 @@ pub struct ExplorerNodeData {
     pub icon_index: i32,
 }
 
-#[derive(Debug, Clone)]
-enum ExplorerRowRef {
-    Dir {
-        dir_id: u32,
-        display_name: String,
-        icon_closed: i32,
-        icon_open: i32,
-        depth: u16,
-        has_children: bool,
-        expanded: bool,
-        active: bool,
-        active_guide_depth: i8,
-    },
-    File {
-        parent_dir_id: u32,
-        child_idx: u32,
-        depth: u16,
-        active: bool,
-        active_guide_depth: i8,
-    },
+// Folder names and icons live once per directory, outside the file rows.
+#[derive(Debug, Default)]
+struct ExplorerDir {
+    path: String,
+    display_name: String,
+    icon_closed: i32,
+    icon_open: i32,
+    has_children: bool,
+    expanded: bool,
 }
 
-/// Compact O(visible) index for the mixed directory+file Explorer tree.
-///
-/// File rows store only `(parent_dir_id, child_idx, depth, active_guide_depth)` with zero
-/// per-file heap string allocations so 100k+ entry archives expand and scroll effortlessly.
+#[derive(Debug)]
+struct ExplorerRowRef {
+    dir_id: u32,
+    /// None identifies the directory itself, Some its file at this offset.
+    child_idx: Option<u32>,
+    depth: u16,
+    active: bool,
+    active_guide_depth: i8,
+}
+
 #[derive(Debug, Default)]
 struct ExplorerTreeIndex {
-    dirs: Vec<String>,
+    dirs: Vec<ExplorerDir>,
     rows: Vec<ExplorerRowRef>,
 }
 
@@ -353,10 +348,7 @@ enum VisibleRows {
     /// Filtered and/or custom-sorted indices into `tree.list_dir_page(&current_dir, 0, usize::MAX)`.
     LocalIndices(Vec<usize>),
     /// Cross-directory global search matches stored as `(dir_table_idx, child_idx)`.
-    GlobalRefs {
-        dirs: Vec<String>,
-        refs: Vec<(u32, u32)>,
-    },
+    GlobalRefs(NodeRefs),
 }
 
 impl Default for VisibleRows {
@@ -365,11 +357,77 @@ impl Default for VisibleRows {
     }
 }
 
+/// Share directory names between rows, both for global search and archive-order lookup.
+#[derive(Debug, Default)]
+struct NodeRefs {
+    dirs: Vec<String>,
+    refs: Vec<(u32, u32)>,
+}
+
+impl NodeRefs {
+    fn get<'a>(&self, tree: &'a VirtualTree, idx: usize) -> Option<&'a TreeNode> {
+        let &(dir_idx, child_idx) = self.refs.get(idx)?;
+        let dir = self.dirs.get(dir_idx as usize)?;
+        tree.list_dir_page(dir, child_idx as usize, 1).first()
+    }
+}
+
+#[derive(Debug)]
+enum EntryLookup {
+    Indexed(NodeRefs),
+    Original(Vec<ArchiveEntry>),
+}
+
+impl Default for EntryLookup {
+    fn default() -> Self {
+        Self::Indexed(NodeRefs::default())
+    }
+}
+
+impl EntryLookup {
+    /// Most archives have one tree node per raw entry. Keep originals whenever
+    /// remapping, duplicate names, path normalization or sparse IDs would lose data.
+    fn new(entries: Vec<ArchiveEntry>, tree: &VirtualTree, codepage: CodepageId) -> Self {
+        if codepage != CodepageId::Auto {
+            return Self::Original(entries);
+        }
+        let mut dirs = Vec::new();
+        let mut refs = vec![(0, 0); entries.len()];
+        let mut count = 0;
+        for dir in tree.list_dir_sidebar() {
+            if dir.child_count == 0 {
+                continue;
+            }
+            let children = tree.list_dir_page(&dir.path, 0, usize::MAX);
+            for (offset, node) in children.iter().enumerate() {
+                let Some(idx) = node.entry_index else {
+                    continue;
+                };
+                let Some(raw) = entries.get(idx as usize) else {
+                    return Self::Original(entries);
+                };
+                if raw.index != idx || raw.path != node.full_path {
+                    return Self::Original(entries);
+                }
+                refs[idx as usize] = (dirs.len() as u32, offset as u32);
+                count += 1;
+            }
+            dirs.push(dir.path);
+        }
+        if count == entries.len() {
+            Self::Indexed(NodeRefs { dirs, refs })
+        } else {
+            Self::Original(entries)
+        }
+    }
+}
+
 /// Stateful controller managing a single open archive's [`VirtualTree`], navigation,
 /// codepage remapping, sorting, local/global filtering, and multi-selection.
 #[derive(Debug, Default)]
 pub struct ArchiveViewController {
-    entries: Vec<ArchiveEntry>,
+    entries: EntryLookup,
+    image_indices: Vec<u32>,
     tree: VirtualTree,
     codepage: CodepageId,
     current_dir: String,
@@ -396,7 +454,8 @@ impl ArchiveViewController {
     pub fn from_entries_with_codepage(entries: Vec<ArchiveEntry>, codepage: CodepageId) -> Self {
         let tree = VirtualTree::from_entries_with_codepage(&entries, codepage);
         let mut controller = Self {
-            entries,
+            image_indices: list_image_entry_indices(&entries),
+            entries: EntryLookup::new(entries, &tree, codepage),
             tree,
             codepage,
             ..Self::default()
@@ -407,19 +466,33 @@ impl ArchiveViewController {
         controller
     }
 
-    /// Looks up the raw [`ArchiveEntry`] by its archive `entry_index`.
-    ///
-    /// Takes an O(1) direct-index fast path for dense 0-based archives and falls back to
-    /// linear scan for sparse or reordered entry lists.
-    pub fn entry_by_index(&self, entry_index: u32) -> Option<&ArchiveEntry> {
-        match self.entries.get(entry_index as usize) {
-            Some(candidate) if candidate.index == entry_index => Some(candidate),
-            _ => self.entries.iter().find(|entry| entry.index == entry_index),
+    /// Materialize only entries requested for preview, rename or drag-out.
+    pub fn entry_by_index(&self, index: u32) -> Option<ArchiveEntry> {
+        match &self.entries {
+            EntryLookup::Original(entries) => entries
+                .get(index as usize)
+                .filter(|e| e.index == index)
+                .or_else(|| entries.iter().find(|e| e.index == index))
+                .cloned(),
+            EntryLookup::Indexed(refs) => {
+                let node = refs.get(&self.tree, index as usize)?;
+                Some(ArchiveEntry {
+                    index,
+                    path: node.full_path.clone(),
+                    is_dir: node.is_dir,
+                    size: node.size,
+                    packed_size: node.packed_size,
+                    modified_unix_secs: node.modified_unix_secs,
+                    crc32: node.crc32,
+                    is_encrypted: node.is_encrypted,
+                    is_symlink: node.is_symlink,
+                })
+            }
         }
     }
 
     /// Never target an invisible selection when previewing or renaming a single item.
-    pub fn focused_entry(&self, row: i32) -> Option<&ArchiveEntry> {
+    pub fn focused_entry(&self, row: i32) -> Option<ArchiveEntry> {
         if row >= 0 {
             return self.entry_by_index(self.get_node(row as usize)?.entry_index?);
         }
@@ -427,7 +500,7 @@ impl ArchiveViewController {
             return None;
         }
         let entry = self.entry_by_index(*self.selected_entry_indices.first()?)?;
-        (parent_dir_of(&self.display_path_for_entry(entry)) == self.current_dir).then_some(entry)
+        (parent_dir_of(&self.display_path_for_entry(&entry)) == self.current_dir).then_some(entry)
     }
 
     /// Returns the codepage-remapped normalized display path for an archive entry.
@@ -479,8 +552,19 @@ impl ArchiveViewController {
         if self.codepage == codepage {
             return;
         }
+        let entries = match &mut self.entries {
+            EntryLookup::Original(entries) => std::mem::take(entries),
+            EntryLookup::Indexed(rows) => (0..rows.refs.len())
+                .map(|i| {
+                    self.entry_by_index(i as u32)
+                        .expect("complete raw entry index")
+                })
+                .collect(),
+        };
+        self.tree = VirtualTree::default();
+        self.tree = VirtualTree::from_entries_with_codepage(&entries, codepage);
+        self.entries = EntryLookup::new(entries, &self.tree, codepage);
         self.codepage = codepage;
-        self.tree = VirtualTree::from_entries_with_codepage(&self.entries, codepage);
         self.selected_dir_paths.clear();
         self.active_explorer_file = None;
         let had_non_root_expanded = self.expanded_dirs.iter().any(|d| !d.is_empty());
@@ -664,7 +748,7 @@ impl ArchiveViewController {
         match &self.visible {
             VisibleRows::LocalNatural(len) => *len,
             VisibleRows::LocalIndices(indices) => indices.len(),
-            VisibleRows::GlobalRefs { refs, .. } => refs.len(),
+            VisibleRows::GlobalRefs(rows) => rows.refs.len(),
         }
     }
 
@@ -683,11 +767,7 @@ impl ArchiveViewController {
                     .list_dir_page(&self.current_dir, child_idx, 1)
                     .first()
             }
-            VisibleRows::GlobalRefs { dirs, refs } => {
-                let &(dir_idx, child_idx) = refs.get(idx)?;
-                let dir = dirs.get(dir_idx as usize)?;
-                self.tree.list_dir_page(dir, child_idx as usize, 1).first()
-            }
+            VisibleRows::GlobalRefs(rows) => rows.get(&self.tree, idx),
         }
     }
 
@@ -718,66 +798,41 @@ impl ArchiveViewController {
     /// Materializes a single visible Explorer tree row on demand.
     pub fn get_explorer_row(&self, idx: usize) -> Option<ExplorerNodeData> {
         let row = self.explorer.rows.get(idx)?;
-        match row {
-            ExplorerRowRef::Dir {
-                dir_id,
-                display_name,
-                icon_closed,
-                icon_open,
-                depth,
-                has_children,
-                expanded,
-                active,
-                active_guide_depth,
-            } => {
-                let path = self.explorer.dirs.get(*dir_id as usize)?;
-                Some(ExplorerNodeData {
-                    path: path.clone(),
-                    name: display_name.clone(),
-                    depth: *depth as usize,
-                    is_dir: true,
-                    is_symlink: false,
-                    entry_index: None,
-                    active: *active,
-                    has_children: *has_children,
-                    expanded: *expanded,
-                    active_guide_depth: *active_guide_depth as i32,
-                    icon_index: if *expanded { *icon_open } else { *icon_closed },
-                })
-            }
-            ExplorerRowRef::File {
-                parent_dir_id,
-                child_idx,
-                depth,
-                active,
-                active_guide_depth,
-            } => {
-                let parent = self.explorer.dirs.get(*parent_dir_id as usize)?;
-                let node = self
-                    .tree
-                    .list_dir_page(parent, *child_idx as usize, 1)
-                    .first()?;
-                let icon_index = crate::file_icons::classify_file_icon_index(
-                    &node.full_path,
-                    &node.name,
-                    false,
-                    node.is_symlink,
-                );
-                Some(ExplorerNodeData {
-                    path: node.full_path.clone(),
-                    name: node.name.clone(),
-                    depth: *depth as usize,
-                    is_dir: false,
-                    is_symlink: node.is_symlink,
-                    entry_index: node.entry_index,
-                    active: *active,
-                    has_children: false,
-                    expanded: false,
-                    active_guide_depth: *active_guide_depth as i32,
-                    icon_index,
-                })
-            }
+        let dir = self.explorer.dirs.get(row.dir_id as usize)?;
+        let mut data = ExplorerNodeData {
+            depth: row.depth as usize,
+            active: row.active,
+            active_guide_depth: i32::from(row.active_guide_depth),
+            ..Default::default()
+        };
+        if let Some(offset) = row.child_idx {
+            let node = self
+                .tree
+                .list_dir_page(&dir.path, offset as usize, 1)
+                .first()?;
+            data.path = node.full_path.clone();
+            data.name = node.name.clone();
+            data.is_symlink = node.is_symlink;
+            data.entry_index = node.entry_index;
+            data.icon_index = crate::file_icons::classify_file_icon_index(
+                &node.full_path,
+                &node.name,
+                false,
+                node.is_symlink,
+            );
+        } else {
+            data.path = dir.path.clone();
+            data.name = dir.display_name.clone();
+            data.is_dir = true;
+            data.has_children = dir.has_children;
+            data.expanded = dir.expanded;
+            data.icon_index = if dir.expanded {
+                dir.icon_open
+            } else {
+                dir.icon_closed
+            };
         }
+        Some(data)
     }
 
     /// Toggles the expanded state of `dir` (normalized). Returns `true` if state changed.
@@ -905,8 +960,8 @@ impl ArchiveViewController {
     }
 
     /// Returns sorted, deduplicated entry indices of all supported previewable images.
-    pub fn image_entry_indices(&self) -> Vec<u32> {
-        list_image_entry_indices(&self.entries)
+    pub fn image_entry_indices(&self) -> &[u32] {
+        &self.image_indices
     }
 
     fn is_node_selected(&self, node: &TreeNode) -> bool {
@@ -925,7 +980,7 @@ impl ArchiveViewController {
         self.tree.dir_len(normalized_dir) > 0
     }
 
-    fn compact_folder_chain(&self, start_path: &str, start_name: &str) -> (String, String, i32, i32) {
+    fn compact_folder_chain(&self, start_path: &str, start_name: &str) -> ExplorerDir {
         let mut leaf_path = start_path.to_string();
         let mut display_name = start_name.to_string();
         let (mut icon_closed, mut icon_open) =
@@ -949,16 +1004,24 @@ impl ArchiveViewController {
             }
         }
 
-        (leaf_path, display_name, icon_closed, icon_open)
+        let has_children = self.dir_is_non_empty(&leaf_path);
+        ExplorerDir {
+            has_children,
+            expanded: has_children && self.expanded_dirs.contains(&leaf_path),
+            path: leaf_path,
+            display_name,
+            icon_closed,
+            icon_open,
+        }
     }
 
     fn refresh_explorer(&mut self) {
         // Reserve root_id = 0 for "" so top-level files share parent_dir_id: 0,
         // without emitting a depth-0 root row (the archive root lives in the pane header).
-        let mut dirs: Vec<String> = vec![String::new()];
-        let mut rows: Vec<ExplorerRowRef> = Vec::new();
+        let mut dirs = vec![ExplorerDir::default()];
+        let mut rows = Vec::with_capacity(self.tree.dir_len(""));
         self.push_explorer_children(0, 0, &mut dirs, &mut rows);
-        apply_active_guide_depths(&mut rows);
+        apply_active_guide_depths(&mut rows, &dirs);
         self.explorer = ExplorerTreeIndex { dirs, rows };
     }
 
@@ -966,11 +1029,11 @@ impl ArchiveViewController {
         &self,
         parent_dir_id: u32,
         parent_depth: u16,
-        dirs: &mut Vec<String>,
+        dirs: &mut Vec<ExplorerDir>,
         rows: &mut Vec<ExplorerRowRef>,
     ) {
-        let parent_path = dirs[parent_dir_id as usize].clone();
-        let children = self.tree.list_dir_page(&parent_path, 0, usize::MAX);
+        let parent_path = &dirs[parent_dir_id as usize].path;
+        let children = self.tree.list_dir_page(parent_path, 0, usize::MAX);
         let child_depth = parent_depth.saturating_add(1);
 
         // Emit directories first (already sorted dirs-before-files in VirtualTree).
@@ -980,9 +1043,9 @@ impl ArchiveViewController {
                     .active_explorer_file
                     .as_deref()
                     .is_some_and(|p| p == node.full_path);
-                rows.push(ExplorerRowRef::File {
-                    parent_dir_id,
-                    child_idx: child_idx as u32,
+                rows.push(ExplorerRowRef {
+                    dir_id: parent_dir_id,
+                    child_idx: Some(child_idx as u32),
                     depth: child_depth,
                     active,
                     active_guide_depth: -1,
@@ -990,28 +1053,22 @@ impl ArchiveViewController {
                 continue;
             }
 
-            let (leaf_path, display_name, icon_closed, icon_open) =
-                self.compact_folder_chain(&node.full_path, &node.name);
-            let has_children = self.tree.dir_len(&leaf_path) > 0;
-            let expanded = has_children && self.expanded_dirs.contains(&leaf_path);
+            let dir = self.compact_folder_chain(&node.full_path, &node.name);
+            let expanded = dir.expanded;
             let chain_matches_current = self.active_explorer_file.is_none()
-                && (self.current_dir == leaf_path
+                && (self.current_dir == dir.path
                     || (self.current_dir.starts_with(node.full_path.as_str())
-                        && leaf_path.starts_with(self.current_dir.as_str())
+                        && dir.path.starts_with(self.current_dir.as_str())
                         && (self.current_dir == node.full_path
                             || self.current_dir.as_bytes().get(node.full_path.len())
                                 == Some(&b'/'))));
 
             let dir_id = dirs.len() as u32;
-            dirs.push(leaf_path);
-            rows.push(ExplorerRowRef::Dir {
+            dirs.push(dir);
+            rows.push(ExplorerRowRef {
                 dir_id,
-                display_name,
-                icon_closed,
-                icon_open,
+                child_idx: None,
                 depth: child_depth,
-                has_children,
-                expanded,
                 active: chain_matches_current,
                 active_guide_depth: -1,
             });
@@ -1036,10 +1093,10 @@ impl ArchiveViewController {
         self.expanded_dirs.clear();
         let root_children = self.tree.list_dir_page("", 0, usize::MAX);
         if root_children.len() == 1 && root_children[0].is_dir {
-            let (leaf_path, _, _, _) =
+            let dir =
                 self.compact_folder_chain(&root_children[0].full_path, &root_children[0].name);
-            if self.dir_is_non_empty(&leaf_path) {
-                self.expanded_dirs.insert(leaf_path);
+            if dir.has_children {
+                self.expanded_dirs.insert(dir.path);
             }
         }
     }
@@ -1168,47 +1225,32 @@ impl ArchiveViewController {
             });
             refs.push((*id, idx as u32));
         }
-        self.visible = VisibleRows::GlobalRefs { dirs, refs };
+        self.visible = VisibleRows::GlobalRefs(NodeRefs { dirs, refs });
     }
 }
 
-fn apply_active_guide_depths(rows: &mut [ExplorerRowRef]) {
-    let row_depth = |r: &ExplorerRowRef| match r {
-        ExplorerRowRef::Dir { depth, .. } | ExplorerRowRef::File { depth, .. } => *depth,
-    };
-    let row_is_active = |r: &ExplorerRowRef| match r {
-        ExplorerRowRef::Dir { active, .. } | ExplorerRowRef::File { active, .. } => *active,
-    };
-    let row_is_expanded_dir = |r: &ExplorerRowRef| matches!(r, ExplorerRowRef::Dir { expanded: true, .. });
-    let set_guide = |r: &mut ExplorerRowRef, g: i8| match r {
-        ExplorerRowRef::Dir { active_guide_depth, .. }
-        | ExplorerRowRef::File { active_guide_depth, .. } => *active_guide_depth = g,
-    };
-
-    let Some(active_idx) = rows.iter().position(row_is_active) else {
+fn apply_active_guide_depths(rows: &mut [ExplorerRowRef], dirs: &[ExplorerDir]) {
+    let Some(active_idx) = rows.iter().position(|row| row.active) else {
         return;
     };
-    let scope_idx = if row_is_expanded_dir(&rows[active_idx]) {
+    let active = &rows[active_idx];
+    let scope_idx = if active.child_idx.is_none() && dirs[active.dir_id as usize].expanded {
         active_idx
     } else {
-        let active_depth = row_depth(&rows[active_idx]);
-        let Some(parent_idx) = (0..active_idx).rev().find(|&i| row_depth(&rows[i]) < active_depth)
+        let Some(parent) = rows[..active_idx]
+            .iter()
+            .rposition(|row| row.depth < active.depth)
         else {
             return;
         };
-        parent_idx
+        parent
     };
-
-    let scope_depth = row_depth(&rows[scope_idx]);
-    if scope_depth == 0 {
-        return;
-    }
-    let guide_val = scope_depth.min(i8::MAX as u16) as i8;
+    let depth = rows[scope_idx].depth;
     for row in &mut rows[scope_idx + 1..] {
-        if row_depth(row) <= scope_depth {
+        if row.depth <= depth {
             break;
         }
-        set_guide(row, guide_val);
+        row.active_guide_depth = depth.min(i8::MAX as u16) as i8;
     }
 }
 
@@ -2137,6 +2179,23 @@ mod tests {
         assert!(ctrl.navigate_to("文档"));
         assert_eq!(ctrl.get_row(0).unwrap().name, "说明.txt");
         assert!(ctrl.get_row(0).unwrap().selected);
+        ctrl.set_codepage(CodepageId::Auto);
+        assert!(ctrl.navigate_to(&garbled_dir));
+        let original = ctrl.focused_entry(0).unwrap();
+        assert_eq!(original.path, format!("{garbled_dir}/{garbled_file}"));
+    }
+
+    #[test]
+    fn raw_lookup_keeps_hidden_duplicates_original_spelling_and_sparse_ids() {
+        for (index, path) in [(1, "a/x"), (1, "b//y"), (17, "b/y")] {
+            let ctrl = ArchiveViewController::from_entries(vec![
+                make_entry(0, "a/x", false, 10, 4, None, None),
+                make_entry(index, path, false, 20, 5, None, None),
+            ]);
+            assert_eq!(ctrl.entry_by_index(0).unwrap().size, 10);
+            let second = ctrl.entry_by_index(index).unwrap();
+            assert_eq!((second.path.as_str(), second.size), (path, 20));
+        }
     }
 
     #[test]

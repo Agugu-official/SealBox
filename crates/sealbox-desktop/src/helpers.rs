@@ -739,8 +739,6 @@ pub(crate) fn invalidate_preview(app: &MainWindow, state: &SharedState) {
         st.preview.generation = st.preview.generation.wrapping_add(1);
         st.preview.tab_id = None;
         st.preview.entry = None;
-        st.preview.image_indices.clear();
-        st.preview.current_image_pos = None;
     }
     app.set_preview_open(false);
     app.set_preview_image(Image::default());

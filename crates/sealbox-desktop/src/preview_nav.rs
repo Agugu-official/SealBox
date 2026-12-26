@@ -66,7 +66,7 @@ fn open_preview_for_entry(
         return;
     }
 
-    let (tab_id, session, codepage, image_indices, display_path) = {
+    let (tab_id, session, codepage, current_image_pos, image_count, display_path) = {
         let st = state.borrow();
         let tm = st.tabs.borrow();
         let Some(tab) = tm.active_tab() else {
@@ -77,21 +77,22 @@ fn open_preview_for_entry(
             return;
         };
         let display_path = tab.view.display_path_for_entry(&entry);
+        let images = tab.view.image_entry_indices();
         (
             tab.tab_id,
             session,
             tab.view.codepage(),
-            tab.view.image_entry_indices(),
+            images.binary_search(&entry.index).ok(),
+            images.len(),
             display_path,
         )
     };
 
     let image_preview = !force_hex && is_supported_image_ext(&entry.path);
-    let current_image_pos = image_indices.iter().position(|&idx| idx == entry.index);
     let can_prev = current_image_pos.is_some_and(|pos| pos > 0);
-    let can_next = current_image_pos.is_some_and(|pos| pos + 1 < image_indices.len());
+    let can_next = current_image_pos.is_some_and(|pos| pos + 1 < image_count);
     let index_text = current_image_pos
-        .map(|pos| format!("{} / {}", pos + 1, image_indices.len()))
+        .map(|pos| format!("{} / {}", pos + 1, image_count))
         .unwrap_or_default();
 
     let (generation, cached_hit) = {
@@ -104,8 +105,6 @@ fn open_preview_for_entry(
         st.preview.tab_id = Some(tab_id);
         st.preview.entry = Some(entry.clone());
         st.preview.force_hex = force_hex;
-        st.preview.image_indices = image_indices;
-        st.preview.current_image_pos = current_image_pos;
         st.preview.zoom_percent = 100;
 
         // Avoid transient full-frame RGBA clone: build Slint Image directly from cached borrow.
@@ -247,9 +246,9 @@ pub(crate) fn load_gallery_for_active_tab(app: &MainWindow, state: &SharedState)
                 let selected_set: HashSet<u32> =
                     tab.view.selected_indices_vec().into_iter().collect();
                 let mut items = Vec::with_capacity(img_indices.len());
-                for idx in img_indices {
+                for &idx in img_indices {
                     if let Some(entry) = tab.view.entry_by_index(idx) {
-                        let remapped = tab.view.display_path_for_entry(entry);
+                        let remapped = tab.view.display_path_for_entry(&entry);
                         let name = remapped
                             .rsplit('/')
                             .next()
@@ -611,7 +610,7 @@ pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &
                 let row_idx = tab
                     .view
                     .select_explorer_file(full_path.as_str(), Some(entry_u32));
-                let action = tab.view.entry_by_index(entry_u32).cloned().map(|entry| {
+                let action = tab.view.entry_by_index(entry_u32).map(|entry| {
                     if entry.is_symlink {
                         Action::RejectSymlink(entry.path)
                     } else if is_nested_archive_entry(&entry.path) {
@@ -933,7 +932,7 @@ pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &
                     return Some(Action::RejectSymlink(node.full_path.clone()));
                 }
                 let entry_idx = node.entry_index?;
-                let entry = tab.view.entry_by_index(entry_idx)?.clone();
+                let entry = tab.view.entry_by_index(entry_idx)?;
                 if is_nested_archive_entry(&node.name) {
                     Some(Action::OpenNested(entry))
                 } else {
@@ -1097,7 +1096,7 @@ pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &
                             .gallery
                             .selected_entry_index
                             .or_else(|| tab.view.image_entry_indices().first().copied())?;
-                        tab.view.entry_by_index(target_idx).cloned()
+                        tab.view.entry_by_index(target_idx)
                     })
                 };
                 if let Some(entry) = entry {
@@ -1129,12 +1128,11 @@ pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &
                             .gallery
                             .selected_entry_index
                             .or_else(|| tab.view.image_entry_indices().first().copied())?;
-                        return tab.view.entry_by_index(target_idx).cloned();
+                        return tab.view.entry_by_index(target_idx);
                     }
                     tab.view
                         .focused_entry(app.get_selected_row_index())
                         .filter(|entry| !entry.is_dir)
-                        .cloned()
                 })
             };
             if let Some(entry) = entry {
@@ -1188,7 +1186,7 @@ pub(crate) fn wire_navigation_and_selection_callbacks(app: &MainWindow, state: &
                 .tabs
                 .borrow()
                 .active_tab()
-                .and_then(|tab| tab.view.entry_by_index(entry_index as u32).cloned());
+                .and_then(|tab| tab.view.entry_by_index(entry_index as u32));
             if let Some(entry) = entry {
                 st.borrow_mut().gallery.selected_entry_index = Some(entry.index);
                 open_preview_for_entry(&app, &st, entry, false);
@@ -1222,17 +1220,19 @@ pub(crate) fn wire_preview_callbacks(app: &MainWindow, state: &SharedState) {
     let step_preview_image = |app: &MainWindow, st: &SharedState, delta: isize| {
         let next_entry = {
             let guard = st.borrow();
-            let Some(pos) = guard.preview.current_image_pos else {
-                return;
-            };
-            let target_pos = pos as isize + delta;
-            if target_pos < 0 || target_pos as usize >= guard.preview.image_indices.len() {
-                return;
-            }
-            let next_idx = guard.preview.image_indices[target_pos as usize];
             let tm = guard.tabs.borrow();
-            tm.active_tab()
-                .and_then(|tab| tab.view.entry_by_index(next_idx).cloned())
+            tm.active_tab().and_then(|tab| {
+                if guard.preview.tab_id != Some(tab.tab_id) {
+                    return None;
+                }
+                let images = tab.view.image_entry_indices();
+                let current = guard.preview.entry.as_ref()?.index;
+                let pos = images
+                    .binary_search(&current)
+                    .ok()?
+                    .checked_add_signed(delta)?;
+                tab.view.entry_by_index(*images.get(pos)?)
+            })
         };
         if let Some(entry) = next_entry {
             open_preview_for_entry(app, st, entry, false);

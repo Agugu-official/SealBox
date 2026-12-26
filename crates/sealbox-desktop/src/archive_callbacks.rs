@@ -584,7 +584,7 @@ pub(crate) fn wire_archive_and_tab_callbacks(app: &MainWindow, state: &SharedSta
                     let Some(entry) = tab.view.focused_entry(focused_row) else {
                         return Err("请选择一个可重命名的条目，虚拟目录无法直接重命名");
                     };
-                    Ok((tab.tab_id, entry.index, entry.path.clone()))
+                    Ok((tab.tab_id, entry.index, entry.path))
                 })
             };
             match target {

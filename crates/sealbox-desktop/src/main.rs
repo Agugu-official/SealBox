@@ -173,9 +173,15 @@ fn main() -> Result<(), slint::PlatformError> {
         log_target,
     );
 
-    // 1) Force Slint's winit 0.30 backend so OS drag-and-drop & Win32 DWM titlebar hooks work.
+    // Keep winit for drag-and-drop and native window hooks. Avoid OpenGL startup
+    // on Windows by default, while honoring an explicit SLINT_BACKEND renderer.
+    let backend = if cfg!(windows) && std::env::var_os("SLINT_BACKEND").is_none() {
+        "winit-software"
+    } else {
+        "winit"
+    };
     if let Err(err) = slint::BackendSelector::new()
-        .backend_name("winit".into())
+        .backend_name(backend.into())
         .select()
     {
         log::error!("failed to select Slint winit backend: {err}");
