@@ -232,6 +232,7 @@ export component ToolsDialog {
     callback repair-pick-output();
     callback repair-zip();
     callback repair-diagnose-7z();
+    callback hash-clear();
     callback hash-pick-file();
     callback hash-pick-manifest();
     callback hash-compute-all();
@@ -454,15 +455,37 @@ export component ToolsDialog {
             HorizontalLayout {
                 spacing: 6px;
                 Text { text: "目标文件"; color: Theme.text-dim; font-size: Theme.font-sm; width: 64px; horizontal-stretch: 0; vertical-alignment: center; }
-                LineEdit { horizontal-stretch: 1; min-width: 0px; placeholder-text: "选择要计算哈希值的文件"; text <=> root.hash-file-path; }
-                DialogButton { text: "浏览…"; clicked => { root.hash-pick-file(); } }
+                LineEdit {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    enabled: !root.busy;
+                    placeholder-text: "选择单个文件";
+                    text <=> root.hash-file-path;
+                    edited(_) => { root.hash-clear(); }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    DialogButton { text: "浏览…"; enabled: !root.busy; clicked => { root.hash-pick-file(); } }
+                }
             }
 
             HorizontalLayout {
                 spacing: 6px;
                 Text { text: "校验清单"; color: Theme.text-dim; font-size: Theme.font-sm; width: 64px; horizontal-stretch: 0; vertical-alignment: center; }
-                LineEdit { horizontal-stretch: 1; min-width: 0px; placeholder-text: "可选 GNU 清单 (.sha256 / .md5 / .b3sum)"; text <=> root.hash-manifest-path; }
-                DialogButton { text: "浏览…"; clicked => { root.hash-pick-manifest(); } }
+                LineEdit {
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    enabled: !root.busy;
+                    placeholder-text: "可选 GNU 清单 (.sha256 / .md5 / .b3sum)";
+                    text <=> root.hash-manifest-path;
+                    edited(_) => { root.hash-clear(); }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 0;
+                    DialogButton { text: "浏览…"; enabled: !root.busy; clicked => { root.hash-pick-manifest(); } }
+                }
             }
 
             HorizontalLayout {

@@ -832,7 +832,7 @@ ACTIONS:
     --quick-compress-7z      Quickly compress selection to sibling .7z (compact)
     --quick-compress-zip     Quickly compress selection to sibling .zip (compact)
     --test                   Test archive integrity (compact)
-    --hash                   Compute cryptographic hashes for selection
+    --hash                   Compute hashes for one file
 
 INPUT & WINDOW OPTIONS:
     --output-dir <DIR>       Override destination directory (e.g. Explorer right-drag target)

@@ -194,11 +194,22 @@ pub(super) fn wire_repair_and_hash_callbacks(app: &MainWindow, state: &SharedSta
     // ---- Tab 2: 9-Algorithm Hash & Manifest ----
     {
         let weak = app.as_weak();
+        app.on_tools_hash_clear(move || {
+            if let Some(app) = weak.upgrade() {
+                app.set_tools_hash_rows(ModelRc::default());
+                app.set_tools_hash_status("".into());
+            }
+        });
+    }
+
+    {
+        let weak = app.as_weak();
         app.on_tools_hash_pick_file(move || {
             let Some(app) = weak.upgrade() else {
                 return;
             };
             if let Some(path) = FileDialog::new().set_title("选择要计算哈希的文件").pick_file() {
+                app.invoke_tools_hash_clear();
                 app.set_tools_hash_file_path(path.to_string_lossy().into_owned().into());
             }
         });
@@ -228,6 +239,7 @@ pub(super) fn wire_repair_and_hash_callbacks(app: &MainWindow, state: &SharedSta
                 .add_filter("所有文件", &["*"])
                 .pick_file()
             {
+                app.invoke_tools_hash_clear();
                 app.set_tools_hash_manifest_path(path.to_string_lossy().into_owned().into());
             }
         });
@@ -240,9 +252,14 @@ pub(super) fn wire_repair_and_hash_callbacks(app: &MainWindow, state: &SharedSta
             let Some(app) = weak.upgrade() else {
                 return;
             };
+            app.invoke_tools_hash_clear();
             let raw = app.get_tools_hash_file_path().trim().to_string();
             if raw.is_empty() {
                 app.set_tools_hash_status("请先选择目标文件".into());
+                return;
+            }
+            if Path::new(&raw).is_dir() {
+                app.set_tools_hash_status("请选择单个文件，无法计算文件夹的哈希".into());
                 return;
             }
             let cancel = CancelToken::new();
@@ -313,6 +330,7 @@ pub(super) fn wire_repair_and_hash_callbacks(app: &MainWindow, state: &SharedSta
             let Some(app) = weak.upgrade() else {
                 return;
             };
+            app.invoke_tools_hash_clear();
             let raw = app.get_tools_hash_manifest_path().trim().to_string();
             if raw.is_empty() {
                 app.set_tools_hash_status("请先选择校验清单文件".into());

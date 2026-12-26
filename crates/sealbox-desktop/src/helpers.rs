@@ -621,6 +621,7 @@ pub(crate) fn apply_native_theme(window: &slint::Window, dark: bool) {
 }
 
 fn sync_task_bar(app: &MainWindow, tasks: &[ActiveTaskEntry]) {
+    app.set_task_parallel(tasks.len() > 1);
     if let Some(latest) = tasks.last() {
         app.set_task_active(true);
         let title = if tasks.len() > 1 {

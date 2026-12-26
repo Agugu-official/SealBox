@@ -390,7 +390,9 @@ MenuPlan BuildMenuPlan(
         AddAction(plan.items, Verb::CompressDialog, L"添加到压缩包...", L"Configure archive format and compression options");
         AddAction(plan.items, Verb::QuickCompress7z, JoinLabel(L"压缩为 \"", stem, L".7z\""), L"Quickly compress selection into a .7z archive");
         AddAction(plan.items, Verb::QuickCompressZip, JoinLabel(L"压缩为 \"", stem, L".zip\""), L"Quickly compress selection into a .zip archive");
-        AddAction(plan.items, Verb::Hash, L"计算文件哈希...", L"Compute cryptographic hashes for selected files");
+        if (selection.size() == 1 && !single_is_directory) {
+            AddAction(plan.items, Verb::Hash, L"计算文件哈希...", L"Compute hashes for the selected file");
+        }
     }
 
     return plan;

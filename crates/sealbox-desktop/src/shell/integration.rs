@@ -389,6 +389,7 @@ fn start_shell_task_batch(
         app.set_mini_drop_mode(false);
         app.set_shell_task_mode(true);
         app.set_shell_task_done(false);
+        app.set_shell_task_warning(false);
         app.set_shell_task_error("".into());
         app.set_window_title(format!("{} — SealBox", kind.label()).into());
         resize_window_for_shell_task(app, false);
@@ -429,6 +430,7 @@ fn start_shell_task_batch(
     }
 
     let total_items = paths.len();
+    app.set_shell_task_batch(total_items > 1);
     let waiting_for_vault = kind.needs_vault() && state.borrow().vault_unlocking_on_startup;
     {
         let mut st = state.borrow_mut();
@@ -440,6 +442,7 @@ fn start_shell_task_batch(
             total_items,
             completed_ok: 0,
             failed_items: Vec::new(),
+            skipped_items: Vec::new(),
             last_output_dir: None,
             last_summary_detail: String::new(),
             cancelled: false,
@@ -917,6 +920,7 @@ fn launch_shell_quick_compress(
                         if compact_mode && app.get_shell_task_mode() {
                             app.set_task_title(format!("{}已取消", kind.label()).into());
                             app.set_task_detail("用户主动取消了压缩任务".into());
+                            app.set_shell_task_warning(true);
                             app.set_shell_task_error("任务已取消".into());
                             app.set_shell_task_done(true);
                         }
@@ -938,85 +942,64 @@ fn launch_shell_quick_compress(
 }
 
 pub(crate) fn finalize_shell_task_batch(app: &MainWindow, state: &SharedState, batch: ShellTaskBatch) {
-    let elapsed_ms = batch.started_at.elapsed().as_millis() as u64;
-    let clean_success =
-        !batch.cancelled && batch.failed_items.is_empty() && batch.completed_ok == batch.total_items;
+    app.set_shell_task_batch(false);
+    let elapsed_ms = batch.started_at.elapsed().as_millis();
+    let failed = batch.failed_items.len();
+    let skipped = batch.skipped_items.len();
+    let finished = batch.completed_ok + failed + skipped;
+    let clean_success = !batch.cancelled && batch.completed_ok == batch.total_items;
+    let label = batch.kind.label();
 
-    let (title, detail, error) = if batch.cancelled {
-        (
-            format!("{}已取消", batch.kind.label()),
-            format!(
-                "已完成 {} / {} 项（耗时 {} ms）",
-                batch.completed_ok, batch.total_items, elapsed_ms
-            ),
-            "任务已取消".to_string(),
-        )
-    } else if !batch.failed_items.is_empty() {
-        (
-            format!(
-                "{}完成，{} 项失败（成功 {}/{}）",
-                batch.kind.label(),
-                batch.failed_items.len(),
-                batch.completed_ok,
-                batch.total_items
-            ),
-            format!(
-                "共 {} 项 · 成功 {} · 失败 {}（耗时 {} ms）",
-                batch.total_items,
-                batch.completed_ok,
-                batch.failed_items.len(),
-                elapsed_ms
-            ),
-            batch.failed_items.join("\n"),
-        )
-    } else if matches!(batch.kind, ShellTaskKind::TestArchive) {
-        let title = if batch.total_items == 1 {
-            "归档完整性校验通过".to_string()
+    let (title, detail, issues) = if clean_success {
+        let testing = matches!(batch.kind, ShellTaskKind::TestArchive);
+        let title = if testing {
+            "压缩包完整性校验通过".to_string()
         } else {
-            format!(
-                "校验通过：全部 {}/{} 个归档完整无损",
-                batch.completed_ok, batch.total_items
-            )
+            format!("{label}完成")
         };
         let detail = if batch.total_items == 1 && !batch.last_summary_detail.is_empty() {
-            batch.last_summary_detail.clone()
+            batch.last_summary_detail
         } else {
-            format!(
-                "零落盘全量校验完成，共 {} 个归档（耗时 {} ms）",
-                batch.total_items, elapsed_ms
-            )
+            format!("全部 {} 项成功 · {elapsed_ms} ms", batch.total_items)
         };
         (title, detail, String::new())
     } else {
-        let title = if batch.total_items == 1 {
-            format!("{}完成", batch.kind.label())
+        let pending = batch.remaining_paths.len();
+        // A running item has already left the queue, even while awaiting its password.
+        let interrupted = batch.total_items.saturating_sub(finished + pending);
+        let outcome = if batch.cancelled {
+            "已取消"
+        } else if failed == batch.total_items {
+            "失败"
+        } else if failed > 0 {
+            "部分失败"
         } else {
-            format!(
-                "{}完成（{}/{}）",
-                batch.kind.label(),
-                batch.completed_ok,
-                batch.total_items
-            )
+            "已跳过"
         };
-        let detail = if batch.total_items == 1 && !batch.last_summary_detail.is_empty() {
-            batch.last_summary_detail.clone()
-        } else {
-            format!(
-                "已处理 {} 个归档（耗时 {} ms）",
-                batch.total_items, elapsed_ms
-            )
-        };
-        (title, detail, String::new())
+        let mut detail = format!(
+            "成功 {} · 跳过 {skipped} · 失败 {failed}",
+            batch.completed_ok
+        );
+        if interrupted > 0 {
+            detail.push_str(&format!(" · 取消 {interrupted}"));
+        }
+        if pending > 0 {
+            detail.push_str(&format!(" · 未开始 {pending}"));
+        }
+        let mut issues = batch.failed_items;
+        issues.extend(batch.skipped_items);
+        if issues.is_empty() {
+            issues.push("已停止处理，已完成的项目不受影响".into());
+        }
+        (format!("{label} · {outcome}"), detail, issues.join("\n"))
     };
 
-    app.set_status_text(
-        if error.is_empty() {
-            format!("{title} · {detail}")
-        } else {
-            format!("{title}：{error}")
-        }
-        .into(),
-    );
+    let mut status = format!("{title} · {detail}");
+    if let Some(first) = issues.lines().next() {
+        status.push_str(" · ");
+        status.push_str(first);
+    }
+    app.set_status_text(status.into());
 
     // Open output folder only for single-archive extractions to avoid spamming Explorer windows.
     if clean_success
@@ -1035,15 +1018,12 @@ pub(crate) fn finalize_shell_task_batch(app: &MainWindow, state: &SharedState, b
     }
 
     if batch.compact_mode && app.get_shell_task_mode() {
-        let progress = if clean_success {
-            1.0
-        } else {
-            (batch.completed_ok as f32 / batch.total_items.max(1) as f32).clamp(0.0, 1.0)
-        };
+        let progress = finished as f32 / batch.total_items.max(1) as f32;
+        app.set_shell_task_warning(!clean_success && failed == 0);
         app.set_task_title(title.into());
         app.set_task_detail(detail.into());
         app.set_task_progress(progress);
-        app.set_shell_task_error(error.into());
+        app.set_shell_task_error(issues.into());
         app.set_shell_task_done(true);
         if clean_success && batch.kind.auto_close_on_clean_success() {
             schedule_shell_task_auto_close(app);
@@ -1091,13 +1071,23 @@ pub(crate) fn dispatch_shell_launch_action(
         ShellAction::ComputeHash => {
             exit_mini_mode_if_needed(app, state);
             sync_shell_status_to_ui(app);
+            if app.get_tools_busy() {
+                app.set_status_text("请等待当前工具任务完成后再计算哈希".into());
+                return;
+            }
             app.set_tools_active_tab(2);
-            if let Some(first) = paths.into_iter().next() {
-                app.set_tools_hash_file_path(first.to_string_lossy().into_owned().into());
-                app.set_tools_dialog_open(true);
-                app.invoke_tools_hash_compute_all();
-            } else {
-                app.set_tools_dialog_open(true);
+            app.set_tools_dialog_open(true);
+            match paths.as_slice() {
+                [] => {}
+                [file] => {
+                    app.set_tools_hash_file_path(file.to_string_lossy().into_owned().into());
+                    app.invoke_tools_hash_compute_all();
+                }
+                _ => {
+                    app.set_tools_hash_file_path("".into());
+                    app.invoke_tools_hash_clear();
+                    app.set_tools_hash_status("一次只能计算一个文件，请重新选择".into());
+                }
             }
         }
         ShellAction::SmartExtract

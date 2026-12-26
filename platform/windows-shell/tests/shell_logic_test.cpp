@@ -161,7 +161,7 @@ void TestMenuPlansAndFlavors() {
     {
         const MenuPlan plan = BuildMenuPlan({L"D:\\pkg\\backup.7z"}, L"release", true);
         EXPECT_EQ(plan.kind, SelectionKind::NonArchiveOrMixed);
-        EXPECT_EQ(plan.items.size(), 4u);
+        EXPECT_EQ(plan.items.size(), 3u);
         EXPECT_EQ(plan.items[1].label, L"压缩为 \"backup.7z.7z\"");
     }
 
@@ -199,13 +199,18 @@ void TestMenuPlansAndFlavors() {
             false);
         EXPECT_EQ(plan.root_title, L"SealBox");
         EXPECT_EQ(plan.kind, SelectionKind::NonArchiveOrMixed);
-        EXPECT_EQ(plan.items.size(), 4u);
+        EXPECT_EQ(plan.items.size(), 3u);
 
         EXPECT_EQ(plan.items[0].verb, Verb::CompressDialog);
         EXPECT_EQ(plan.items[1].verb, Verb::QuickCompress7z);
         EXPECT_EQ(plan.items[1].label, L"压缩为 \"Project.7z\"");
         EXPECT_EQ(plan.items[2].verb, Verb::QuickCompressZip);
         EXPECT_EQ(plan.items[2].label, L"压缩为 \"Project.zip\"");
+    }
+
+    {
+        const MenuPlan plan = BuildMenuPlan({L"D:\\Project\\notes.md"}, L"portable", false);
+        EXPECT_EQ(plan.items.size(), 4u);
         EXPECT_EQ(plan.items[3].verb, Verb::Hash);
         EXPECT_EQ(plan.items[3].label, L"计算文件哈希...");
     }

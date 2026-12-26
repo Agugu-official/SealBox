@@ -55,6 +55,11 @@ pub(crate) fn open_password_prompt(
         return;
     }
     let vault_unlocked = state.borrow().vault.is_some();
+    app.set_password_prompt_skip(matches!(
+        action,
+        PendingPasswordAction::ShellExtractItem { .. }
+            | PendingPasswordAction::ShellTestItem { .. }
+    ));
     state.borrow_mut().pending_password_action = Some(action);
     app.set_password_prompt_archive_title(archive_title.into());
     app.set_password_prompt_password("".into());
@@ -1077,40 +1082,34 @@ pub(crate) fn wire_prompt_dialog_callbacks(app: &MainWindow, state: &SharedState
                 if app.get_shell_task_mode() {
                     resize_window_for_shell_task(&app, false);
                 }
-                match cancelled_action {
+                let skipped = match cancelled_action {
                     Some(PendingPasswordAction::OpenArchive { path, .. }) => {
                         let mut guard = st.borrow_mut();
                         if guard.pending_extract_dialog_for_path.as_deref() == Some(path.as_path())
                         {
                             guard.pending_extract_dialog_for_path = None;
                         }
+                        None
                     }
                     Some(PendingPasswordAction::ShellExtractItem { req, .. }) => {
-                        let name = req
-                            .archive_path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| req.archive_path.display().to_string());
-                        if let Some(batch) = st.borrow_mut().active_shell_task.as_mut() {
-                            batch
-                                .failed_items
-                                .push(format!("{name}: 已跳过（未输入密码）"));
-                        }
-                        advance_shell_task_batch(&app, &st);
+                        Some(req.archive_path)
                     }
                     Some(PendingPasswordAction::ShellTestItem { archive_path, .. }) => {
-                        let name = archive_path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| archive_path.display().to_string());
-                        if let Some(batch) = st.borrow_mut().active_shell_task.as_mut() {
-                            batch
-                                .failed_items
-                                .push(format!("{name}: 已跳过（未输入密码）"));
-                        }
-                        advance_shell_task_batch(&app, &st);
+                        Some(archive_path)
                     }
-                    _ => {}
+                    _ => None,
+                };
+                if let Some(path) = skipped {
+                    if let Some(batch) = st.borrow_mut().active_shell_task.as_mut() {
+                        let name = path
+                            .file_name()
+                            .unwrap_or(path.as_os_str())
+                            .to_string_lossy();
+                        batch
+                            .skipped_items
+                            .push(format!("{name} · 未输入密码，已跳过"));
+                    }
+                    advance_shell_task_batch(&app, &st);
                 }
                 maybe_show_next_password_prompt(&app, &st);
             }

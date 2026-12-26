@@ -564,7 +564,7 @@ impl ShellTaskKind {
             Self::ExtractToFolder => "解压到同名文件夹",
             Self::QuickCompress7z => "快速压缩为 7z",
             Self::QuickCompressZip => "快速压缩为 ZIP",
-            Self::TestArchive => "测试归档完整性",
+            Self::TestArchive => "校验压缩包",
         }
     }
 
@@ -591,6 +591,7 @@ pub(crate) struct ShellTaskBatch {
     pub(crate) total_items: usize,
     pub(crate) completed_ok: usize,
     pub(crate) failed_items: Vec<String>,
+    pub(crate) skipped_items: Vec<String>,
     pub(crate) last_output_dir: Option<PathBuf>,
     pub(crate) last_summary_detail: String,
     pub(crate) cancelled: bool,

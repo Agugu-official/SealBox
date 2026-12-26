@@ -18,7 +18,7 @@ component PreferenceRow inherits Rectangle {
     border-color: keyboard.has-focus ? Theme.accent : transparent;
     accessible-role: button;
     accessible-checkable: true;
-    accessible-checked: root.checked;
+    accessible-checked: root.enabled && root.checked;
     accessible-enabled: root.enabled;
     accessible-label: root.title;
     accessible-description: root.note;
@@ -74,16 +74,16 @@ component PreferenceRow inherits Rectangle {
                 height: 20px;
                 horizontal-stretch: 0;
                 border-radius: 10px;
-                background: root.checked ? (root.enabled ? Theme.accent : Theme.text-disabled) : Theme.panel;
+                background: root.enabled && root.checked ? Theme.accent : Theme.panel;
                 border-width: root.checked ? 0px : 1px;
                 border-color: root.enabled ? Theme.text-muted : Theme.border;
                 Rectangle {
-                    x: root.checked ? 19px : 3px;
+                    x: root.enabled && root.checked ? 19px : 3px;
                     y: 3px;
                     width: 14px;
                     height: 14px;
                     border-radius: 7px;
-                    background: root.checked ? Theme.on-accent : root.enabled ? Theme.text-muted : Theme.text-disabled;
+                    background: !root.enabled ? Theme.text-disabled : root.checked ? Theme.on-accent : Theme.text-muted;
                 }
             }
         }
@@ -97,6 +97,7 @@ component ExtractionOptions inherits Rectangle {
     in-out property <bool> open-folder-after;
     in-out property <bool> preserve-paths;
     in property <bool> show-preserve-paths;
+    private property <bool> use-folders: !root.show-preserve-paths || root.preserve-paths;
 
     background: Theme.rail;
     border-radius: Theme.panel-radius;
@@ -130,22 +131,24 @@ component ExtractionOptions inherits Rectangle {
             }
         }
         Divider {}
+        if root.show-preserve-paths : PreferenceRow {
+            title: "保留目录结构";
+            checked <=> root.preserve-paths;
+        }
         PreferenceRow {
             title: "智能解压";
-            note: "有多个顶层项目时自动新建文件夹，只有一项时直接解压。";
+            enabled: root.use-folders;
+            note: !root.use-folders ? "已关闭目录结构，所有文件将直接解压到目标目录。"
+                : "多个顶层项目放进同名文件夹，已有文件夹会合并。单项直接解压。";
             checked <=> root.smart-extract;
         }
         PreferenceRow {
             title: "去掉多余的同名外层文件夹";
             nested: true;
-            enabled: root.smart-extract;
+            enabled: root.use-folders && root.smart-extract;
             checked <=> root.strip-redundant-dir;
         }
         Divider {}
-        if root.show-preserve-paths : PreferenceRow {
-            title: "保留目录结构";
-            checked <=> root.preserve-paths;
-        }
         PreferenceRow {
             title: "解压完成后打开目标文件夹";
             checked <=> root.open-folder-after;
@@ -157,6 +160,7 @@ component ExtractionOptions inherits Rectangle {
 // 1. Password Prompt Dialog
 // ============================================================================
 export component PasswordPromptDialog {
+    in property <bool> skip-on-cancel: false;
     in property <string> archive-title: "";
     in-out property <string> password: "";
     in-out property <string> keyfile-path: "";
@@ -257,7 +261,7 @@ export component PasswordPromptDialog {
                 padding-right: 16px;
                 spacing: 6px;
                 alignment: end;
-                DialogButton { text: "取消"; button-height: 32px; clicked => { root.cancel(); } }
+                DialogButton { text: root.skip-on-cancel ? "跳过此包" : "取消"; button-height: 32px; clicked => { root.cancel(); } }
                 DialogButton { text: "确定"; button-height: 32px; primary: true; clicked => { root.confirm(); } }
             }
         }
@@ -378,7 +382,9 @@ export component ExtractDialog {
                 alignment: space-between;
 
                 Text {
-                    text: "检查解压路径，保留文件来源标记";
+                    text: (root.selected-only ? "所选 " + root.selected-count + " 项" : "整个压缩包")
+                        + (root.preserve-paths ? (root.smart-extract ? " · 智能解压" : " · 保留目录") : " · 不保留目录")
+                        + (root.conflict-policy-idx == 0 ? " · 同名文件将覆盖" : "");
                     color: Theme.text-muted;
                     font-size: Theme.font-xs;
                     vertical-alignment: center;

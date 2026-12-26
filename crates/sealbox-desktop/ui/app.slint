@@ -1250,6 +1250,9 @@ export component MainWindow inherits Window {
     in-out property <bool> shell-task-mode: false;
     in-out property <bool> shell-task-done: false;
     in-out property <string> shell-task-error: "";
+    in property <bool> shell-task-warning: false;
+    in property <bool> shell-task-batch: false;
+    private property <color> task-issue-color: root.shell-task-warning ? Theme.warning : Theme.danger;
     in-out property <bool> drag-hover-active: false;
     in-out property <bool> show-dir-tree: true;
     in-out property <bool> gallery-mode: false;
@@ -1346,6 +1349,8 @@ export component MainWindow inherits Window {
     in property <string> save-password-archive-hint: "";
 
     in-out property <bool> task-active: false;
+    in property <bool> task-parallel: false;
+    private property <string> cancel-task-label: root.task-parallel ? "取消全部" : root.shell-task-batch ? "取消本批" : "取消";
     in-out property <string> task-title: "";
     in-out property <string> task-detail: "";
     in-out property <float> task-progress: 0.0;
@@ -1492,6 +1497,7 @@ export component MainWindow inherits Window {
     in property <string> tools-grep-log: "";
 
     in-out property <bool> password-prompt-open: false;
+    in property <bool> password-prompt-skip: false;
     in property <string> password-prompt-archive-title: "";
     in-out property <string> password-prompt-password: "";
     in-out property <string> password-prompt-keyfile-path: "";
@@ -1644,6 +1650,7 @@ export component MainWindow inherits Window {
     callback tools-repair-pick-output();
     callback tools-repair-zip();
     callback tools-repair-diagnose-7z();
+    callback tools-hash-clear();
     callback tools-hash-pick-file();
     callback tools-hash-pick-manifest();
     callback tools-hash-compute-all();
@@ -1877,18 +1884,20 @@ export component MainWindow inherits Window {
 
                     VerticalLayout {
                         alignment: center;
+                        horizontal-stretch: 0;
                         Tag {
                             cjk: true;
-                            text: root.shell-task-error != "" ? "出错"
+                            horizontal-stretch: 0;
+                            text: root.shell-task-error != "" ? (root.shell-task-warning ? "未完成" : "失败")
                                 : root.shell-task-done ? "已完成"
                                 : "进行中";
-                            fg: root.shell-task-error != "" ? Theme.danger
+                            fg: root.shell-task-error != "" ? root.task-issue-color
                                 : root.shell-task-done ? Theme.success
                                 : Theme.accent;
-                            bg: root.shell-task-error != "" ? Theme.danger-bg
+                            bg: root.shell-task-error != "" ? (root.shell-task-warning ? Theme.warning-bg : Theme.danger-bg)
                                 : root.shell-task-done ? Theme.success-bg
                                 : Theme.accent-bg;
-                            stroke: root.shell-task-error != "" ? Theme.danger
+                            stroke: root.shell-task-error != "" ? root.task-issue-color
                                 : root.shell-task-done ? Theme.success
                                 : Theme.accent;
                         }
@@ -1913,7 +1922,7 @@ export component MainWindow inherits Window {
                 border-radius: Theme.radius;
                 border-width: 1px;
                 background: Theme.surface;
-                border-color: root.shell-task-error != "" ? Theme.danger : Theme.border;
+                border-color: root.shell-task-error != "" ? root.task-issue-color : Theme.border;
 
                 VerticalLayout {
                     padding-left: 10px;
@@ -1921,9 +1930,10 @@ export component MainWindow inherits Window {
                     padding-top: 8px;
                     padding-bottom: 8px;
                     spacing: 5px;
-                    alignment: center;
+                    alignment: root.shell-task-error == "" ? LayoutAlignment.center : LayoutAlignment.stretch;
 
                     Text {
+                        vertical-stretch: 0;
                         text: root.task-title == "" ? "正在准备任务..." : root.task-title;
                         color: Theme.text;
                         font-size: Theme.font-sm;
@@ -1934,6 +1944,7 @@ export component MainWindow inherits Window {
                     }
 
                     if root.task-detail != "" : Text {
+                        vertical-stretch: 0;
                         text: root.task-detail;
                         color: Theme.text-muted;
                         font-family: Theme.mono;
@@ -1945,16 +1956,25 @@ export component MainWindow inherits Window {
 
                     ProgressTrack {
                         progress: (root.shell-task-done && root.shell-task-error == "") ? 1.0 : root.task-progress;
-                        fill-color: root.shell-task-error != "" ? Theme.danger
+                        fill-color: root.shell-task-error != "" ? root.task-issue-color
                             : root.shell-task-done ? Theme.success
                             : Theme.accent;
                     }
 
-                    if root.shell-task-error != "" : Text {
-                        text: root.shell-task-error;
-                        color: Theme.danger;
-                        font-size: Theme.font-xs;
-                        wrap: TextWrap.word-wrap;
+                    if root.shell-task-error != "" : issues := ScrollView {
+                        vertical-stretch: 1;
+                        min-height: 0px;
+                        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                        VerticalLayout {
+                            width: issues.visible-width;
+                            alignment: start;
+                            Text {
+                                text: root.shell-task-error;
+                                color: root.task-issue-color;
+                                font-size: Theme.font-xs;
+                                wrap: TextWrap.word-wrap;
+                            }
+                        }
                     }
                 }
             }
@@ -1966,10 +1986,10 @@ export component MainWindow inherits Window {
                 alignment: space-between;
 
                 Text {
-                    text: root.shell-task-error != "" ? "操作未完成"
+                    text: root.shell-task-error != "" ? "任务明细"
                         : root.shell-task-done ? "100%"
                         : round(max(0.0, min(1.0, root.task-progress)) * 100.0) + "%";
-                    color: root.shell-task-error != "" ? Theme.danger
+                    color: root.shell-task-error != "" ? root.task-issue-color
                         : root.shell-task-done ? Theme.success
                         : Theme.text-dim;
                     font-family: Theme.mono;
@@ -1987,7 +2007,7 @@ export component MainWindow inherits Window {
                         FlatBtn {
                             keyboard: !root.any-modal-open;
                             danger: true;
-                            text: "取消";
+                            text: root.cancel-task-label;
                             clicked => { root.cancel-task-clicked(); }
                         }
                     }
@@ -2182,12 +2202,13 @@ export component MainWindow inherits Window {
                     }
 
                     VerticalLayout {
+                        horizontal-stretch: 0;
                         alignment: center;
                         FlatBtn {
                             keyboard: !root.any-modal-open;
                             compact: true;
                             danger: true;
-                            text: "取消";
+                            text: root.cancel-task-label;
                             clicked => { root.cancel-task-clicked(); }
                         }
                     }
@@ -3569,12 +3590,13 @@ export component MainWindow inherits Window {
                         }
 
                         VerticalLayout {
+                            horizontal-stretch: 0;
                             alignment: center;
                             FlatBtn {
                                 keyboard: !root.any-modal-open;
                                 compact: true;
                                 danger: true;
-                                text: "取消";
+                                text: root.cancel-task-label;
                                 clicked => { root.cancel-task-clicked(); }
                             }
                         }
@@ -3923,6 +3945,7 @@ export component MainWindow inherits Window {
             repair-pick-output => { root.tools-repair-pick-output(); }
             repair-zip => { root.tools-repair-zip(); }
             repair-diagnose-7z => { root.tools-repair-diagnose-7z(); }
+            hash-clear => { root.tools-hash-clear(); }
             hash-pick-file => { root.tools-hash-pick-file(); }
             hash-pick-manifest => { root.tools-hash-pick-manifest(); }
             hash-compute-all => { root.tools-hash-compute-all(); }
@@ -4010,6 +4033,7 @@ export component MainWindow inherits Window {
         }
 
         if root.password-prompt-open : PasswordPromptDialog {
+            skip-on-cancel: root.password-prompt-skip;
             archive-title: root.password-prompt-archive-title;
             password <=> root.password-prompt-password;
             keyfile-path <=> root.password-prompt-keyfile-path;
