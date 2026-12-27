@@ -1356,6 +1356,7 @@ pub(crate) fn wire_prompt_dialog_callbacks(app: &MainWindow, state: &SharedState
             let smart = app.get_settings_smart_extract();
             let strip = app.get_settings_strip_redundant_dir();
             let open_after = app.get_settings_open_folder_after();
+            let direct_wheel_scroll = app.get_settings_direct_wheel_scroll();
 
             let (normalized_minutes, snapshot) = {
                 let mut guard = st.borrow_mut();
@@ -1363,6 +1364,7 @@ pub(crate) fn wire_prompt_dialog_callbacks(app: &MainWindow, state: &SharedState
                 guard.settings.smart_extract_default = smart;
                 guard.settings.strip_single_redundant_dir = strip;
                 guard.settings.open_folder_after_extract = open_after;
+                guard.settings.direct_wheel_scroll = direct_wheel_scroll;
                 guard.settings.vault_auto_lock_minutes = parsed_minutes;
                 guard.settings.normalize();
                 guard.last_activity_at = Instant::now();

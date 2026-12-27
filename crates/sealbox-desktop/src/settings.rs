@@ -83,6 +83,8 @@ impl From<DefaultConflictMode> for ConflictPolicy {
 pub struct AppSettings {
     pub theme: ThemeMode,
     pub show_sidebar: bool,
+    /// Skip inertia for whole vertical wheel steps in the archive list.
+    pub direct_wheel_scroll: bool,
     pub mini_drop_mode: bool,
     pub vault_path: String,
     /// Uses OS Credential Manager / Keychain when `true`; never persists secrets in `settings.json`.
@@ -103,6 +105,7 @@ impl Default for AppSettings {
         Self {
             theme: ThemeMode::Dark,
             show_sidebar: true,
+            direct_wheel_scroll: false,
             mini_drop_mode: false,
             vault_path: default_vault_path().to_string_lossy().into_owned(),
             remember_vault_master: true,
@@ -641,6 +644,7 @@ mod tests {
         let defaults = AppSettings::default();
         assert_eq!(defaults.theme, ThemeMode::Dark);
         assert!(defaults.show_sidebar);
+        assert!(!defaults.direct_wheel_scroll);
         assert!(!defaults.mini_drop_mode);
         assert!(defaults.vault_path.ends_with("default.sbvault"));
         assert!(defaults.remember_vault_master);
@@ -667,6 +671,7 @@ mod tests {
         let mut custom = AppSettings {
             theme: ThemeMode::Light,
             show_sidebar: false,
+            direct_wheel_scroll: true,
             mini_drop_mode: true,
             vault_path: sandbox
                 .path()
@@ -717,6 +722,7 @@ mod tests {
         let loaded = AppSettings::load_from_path(&path);
         assert_eq!(loaded.theme, ThemeMode::Light);
         assert!(!loaded.show_sidebar);
+        assert!(!loaded.direct_wheel_scroll);
         assert_eq!(loaded.default_preset_id, "balanced-7z");
         assert!(loaded.smart_extract_default);
         assert!(loaded.remember_vault_master);
@@ -811,10 +817,11 @@ mod tests {
             }
         }
 
-        // Exact expected schema keys (12 fields, zero credential storage).
-        assert_eq!(obj.len(), 12);
+        // Exact expected schema keys, zero credential storage.
+        assert_eq!(obj.len(), 13);
         assert!(obj.contains_key("theme"));
         assert!(obj.contains_key("show_sidebar"));
+        assert_eq!(obj["direct_wheel_scroll"], false);
         assert!(obj.contains_key("mini_drop_mode"));
         assert!(obj.contains_key("vault_path"));
         assert!(obj.contains_key("remember_vault_master"));

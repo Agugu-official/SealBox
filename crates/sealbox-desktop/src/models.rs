@@ -743,6 +743,11 @@ impl ArchiveViewController {
         self.selected_entry_indices.iter().copied().collect()
     }
 
+    /// Number of raw archive entries, independent of navigation and filtering.
+    pub fn entry_count(&self) -> usize {
+        self.tree.total_entries()
+    }
+
     /// Returns the number of rows currently visible in the list viewport.
     pub fn row_count(&self) -> usize {
         match &self.visible {
@@ -1465,23 +1470,34 @@ impl ByteCappedImageCache {
 // 4. Multi-Tab & Nested Archive Stack State
 // ============================================================================
 
-/// Inspected archive payload used to open a new tab or push a nested archive layer.
+/// A tab receives an already indexed view. Installing it never rebuilds the tree.
 #[derive(Debug)]
 pub struct OpenArchivePayload {
     pub archive_path: PathBuf,
     pub display_title: String,
     pub summary: ArchiveSummary,
-    pub entries: Vec<ArchiveEntry>,
+    pub view: ArchiveViewController,
     pub comment: Option<String>,
     pub bomb_warning: Option<String>,
     pub password: Option<SecretPassword>,
-    pub codepage: CodepageId,
     pub root_temp_dir: Option<SecureTempDir>,
 }
 
 impl OpenArchivePayload {
     /// Creates a payload deriving `display_title` from `archive_path`'s filename.
     pub fn new(archive_path: PathBuf, summary: ArchiveSummary, entries: Vec<ArchiveEntry>) -> Self {
+        Self::from_view(
+            archive_path,
+            summary,
+            ArchiveViewController::from_entries_with_codepage(entries, CodepageId::Auto),
+        )
+    }
+
+    pub(crate) fn from_view(
+        archive_path: PathBuf,
+        summary: ArchiveSummary,
+        view: ArchiveViewController,
+    ) -> Self {
         let display_title = archive_path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -1492,11 +1508,10 @@ impl OpenArchivePayload {
             archive_path,
             display_title,
             summary,
-            entries,
+            view,
             comment: None,
             bomb_warning: None,
             password: None,
-            codepage: CodepageId::Auto,
             root_temp_dir: None,
         }
     }
@@ -1518,11 +1533,6 @@ impl OpenArchivePayload {
 
     pub fn with_password(mut self, password: Option<SecretPassword>) -> Self {
         self.password = password;
-        self
-    }
-
-    pub fn with_codepage(mut self, codepage: CodepageId) -> Self {
-        self.codepage = codepage;
         self
     }
 
@@ -1571,8 +1581,6 @@ pub struct TabEntry {
 
 impl TabEntry {
     fn from_payload(tab_id: u64, payload: OpenArchivePayload) -> Self {
-        let view =
-            ArchiveViewController::from_entries_with_codepage(payload.entries, payload.codepage);
         Self {
             tab_id,
             archive_path: payload.archive_path,
@@ -1581,7 +1589,7 @@ impl TabEntry {
             comment: payload.comment,
             bomb_warning: payload.bomb_warning,
             password: payload.password,
-            view,
+            view: payload.view,
             nested_stack: Vec::new(),
             root_temp_dir: payload.root_temp_dir,
         }
@@ -1626,16 +1634,12 @@ impl TabEntry {
             archive_path: child_archive_path,
             display_title: child_display_title,
             summary: child_summary,
-            entries: child_entries,
+            view: child_view,
             comment: child_comment,
             bomb_warning: child_bomb_warning,
             password: child_password,
-            codepage: child_codepage,
             root_temp_dir: child_extra_temp_dir,
         } = child;
-
-        let child_view =
-            ArchiveViewController::from_entries_with_codepage(child_entries, child_codepage);
 
         let parent_archive_path = std::mem::replace(&mut self.archive_path, child_archive_path);
         let parent_display_title = std::mem::replace(&mut self.display_title, child_display_title);
@@ -2532,6 +2536,76 @@ mod tests {
             wait_until_removed(&temp_close_path),
             "background cleanup should remove closed tab's temp dir"
         );
+    }
+
+    #[test]
+    fn installing_a_worker_view_preserves_search_order_and_entry_identity() {
+        let view = std::thread::spawn(|| {
+            let mut view = ArchiveViewController::from_entries(vec![
+                make_entry(0, "A/same.txt", false, 111, 12, None, None),
+                make_entry(1, "B/same.txt", false, 11, 9, None, None),
+                make_entry(2, "A/icon.png", false, 88, 62, None, None),
+            ]);
+            view.set_filter("same.txt", true);
+            view.toggle_sort(SortColumn::Size);
+            assert!(view.toggle_select(0));
+            view
+        })
+        .join()
+        .unwrap();
+
+        let mut tabs = TabManager::new();
+        let empty = tabs.open_tab(OpenArchivePayload::new(
+            PathBuf::from("empty.7z"),
+            make_summary(0, false),
+            vec![],
+        ));
+        let indexed = tabs.open_tab(OpenArchivePayload::from_view(
+            PathBuf::from("目录.7z"),
+            make_summary(3, false),
+            view,
+        ));
+        let view = &tabs.active_tab().unwrap().view;
+        assert_eq!(view.entry_count(), 3);
+        assert_eq!(view.row_count(), 2);
+        assert_eq!(view.get_row(0).unwrap().full_path, "B/same.txt");
+        assert_eq!(view.selected_indices_vec(), vec![1]);
+        assert_eq!(view.image_entry_indices(), &[2]);
+
+        assert!(tabs.activate_tab(empty));
+        assert_eq!(tabs.active_tab().unwrap().view.row_count(), 0);
+        assert!(tabs.activate_tab(indexed));
+        let view = &mut tabs.active_tab_mut().unwrap().view;
+        view.set_filter("", false);
+        assert!(view.navigate_to("B"));
+        assert!(view.get_row(0).unwrap().selected);
+        assert_eq!(view.focused_entry(0).unwrap().index, 1);
+    }
+
+    #[test]
+    fn installing_a_prepared_view_preserves_codepage_and_sparse_ids() {
+        let legacy: String = [0xce_u8, 0xc4, 0xb5, 0xb5]
+            .into_iter()
+            .map(char::from)
+            .collect();
+        let raw = format!("{legacy}/notes.txt");
+        let view = ArchiveViewController::from_entries_with_codepage(
+            vec![make_entry(17, &raw, false, 42, 29, None, Some(0x45))],
+            CodepageId::Gbk,
+        );
+        let mut tabs = TabManager::new();
+        tabs.open_tab(OpenArchivePayload::from_view(
+            PathBuf::from("legacy.7z"),
+            make_summary(1, false),
+            view,
+        ));
+        let view = &mut tabs.active_tab_mut().unwrap().view;
+        assert_eq!(view.codepage(), CodepageId::Gbk);
+        assert!(view.navigate_to("文档"));
+        assert_eq!(view.get_row(0).unwrap().name, "notes.txt");
+        assert_eq!(view.focused_entry(0).unwrap().index, 17);
+        assert_eq!(view.entry_by_index(17).unwrap().path, raw);
+        assert!(view.entry_by_index(0).is_none());
     }
 
     #[test]

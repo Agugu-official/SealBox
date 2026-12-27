@@ -929,6 +929,7 @@ pub(crate) fn wire_archive_and_tab_callbacks(app: &MainWindow, state: &SharedSta
             app.set_settings_smart_extract(snapshot.smart_extract_default);
             app.set_settings_strip_redundant_dir(snapshot.strip_single_redundant_dir);
             app.set_settings_open_folder_after(snapshot.open_folder_after_extract);
+            app.set_settings_direct_wheel_scroll(snapshot.direct_wheel_scroll);
             app.set_settings_vault_auto_lock_preset_idx(auto_lock_preset_idx_from_minutes(
                 snapshot.vault_auto_lock_minutes,
             ));

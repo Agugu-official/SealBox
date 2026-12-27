@@ -652,6 +652,7 @@ export component SettingsDialog {
     in-out property <bool> smart-extract: true;
     in-out property <bool> strip-redundant-dir: false;
     in-out property <bool> open-folder-after: true;
+    in-out property <bool> direct-wheel-scroll: false;
     in-out property <int> vault-auto-lock-preset-idx: 2;
     in-out property <string> vault-auto-lock-minutes-text: "15";
     in property <string> error-message: "";
@@ -775,6 +776,25 @@ export component SettingsDialog {
                                 color: Theme.text-muted;
                                 font-size: Theme.font-xs;
                                 wrap: TextWrap.word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                VerticalLayout {
+                    spacing: 4px;
+                    SettingsSection { title: "文件列表"; icon: "list"; }
+                    Rectangle {
+                        background: Theme.rail;
+                        border-radius: Theme.panel-radius;
+                        border-width: 1px;
+                        border-color: Theme.border;
+                        VerticalLayout {
+                            padding: 2px;
+                            PreferenceRow {
+                                title: "滚轮直接滚动";
+                                note: "整格滚动时跳过惯性动画，减少连续滚动时的 CPU 占用。";
+                                checked <=> root.direct-wheel-scroll;
                             }
                         }
                     }

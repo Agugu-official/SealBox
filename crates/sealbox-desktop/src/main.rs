@@ -50,8 +50,7 @@ use crate::settings::{AppSettings, ThemeMode};
 use crate::shell_cli::{ShellAction, ShellCommand, parse_launch_args_from_env};
 use crate::shell_integration::{
     attach_parent_console_if_available, dispatch_shell_launch_action,
-    execute_headless_shell_command, resume_pending_shell_task_if_ready, sync_shell_status_to_ui,
-    wire_shell_callbacks,
+    execute_headless_shell_command, resume_pending_shell_task_if_ready, wire_shell_callbacks,
 };
 use crate::state::{
     AppState, LazyExplorerTreeModel, LazyFileTableModel, LazyGalleryGridModel,
@@ -123,6 +122,16 @@ pub(crate) const ARCHIVE_DIALOG_EXTENSIONS: &[&str] = &[
 // ============================================================================
 // Main Entry Point & Complete Callback Wiring
 // ============================================================================
+
+// Slint converts both pixel and line deltas to lengths. Classify each event
+// before conversion so high-resolution scrolling keeps its native behavior.
+fn is_whole_vertical_wheel(delta: &winit::event::MouseScrollDelta) -> bool {
+    matches!(
+        delta,
+        winit::event::MouseScrollDelta::LineDelta(x, y)
+            if *x == 0.0 && *y != 0.0 && y.is_finite() && y.fract() == 0.0
+    )
+}
 
 fn main() -> Result<(), slint::PlatformError> {
     // 0) Parse CLI arguments BEFORE initializing Slint so headless shell-management subcommands
@@ -282,7 +291,6 @@ fn main() -> Result<(), slint::PlatformError> {
     } else {
         app.set_mini_drop_mode(initial_mini_mode);
         app.set_shell_task_mode(false);
-        sync_shell_status_to_ui(&app);
     }
     sync_presets_to_ui(&app, &state);
     sync_recent_list(&app, &state);
@@ -362,6 +370,13 @@ fn main() -> Result<(), slint::PlatformError> {
                 | WindowEvent::Touch(_) => {
                     if let Some(state) = state_weak.upgrade() {
                         state.borrow_mut().last_activity_at = Instant::now();
+                        if let WindowEvent::MouseWheel { delta, .. } = event {
+                            if let Some(app) = app_weak.upgrade() {
+                                let direct = state.borrow().settings.direct_wheel_scroll
+                                    && is_whole_vertical_wheel(delta);
+                                app.set_direct_wheel_event(direct);
+                            }
+                        }
                     }
                 }
                 WindowEvent::DroppedFile(path) => {

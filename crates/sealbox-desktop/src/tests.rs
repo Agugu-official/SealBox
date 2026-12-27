@@ -79,6 +79,28 @@ fn lazy_file_table_model_reads_on_demand_for_large_archives() {
 }
 
 #[test]
+fn only_whole_vertical_wheel_steps_can_skip_inertia() {
+    use crate::is_whole_vertical_wheel;
+    use slint::winit_030::winit::dpi::PhysicalPosition;
+    use slint::winit_030::winit::event::MouseScrollDelta::{LineDelta, PixelDelta};
+
+    assert!(is_whole_vertical_wheel(&LineDelta(0.0, -1.0)));
+    assert!(is_whole_vertical_wheel(&LineDelta(0.0, 3.0)));
+    for delta in [
+        LineDelta(0.0, 0.0),
+        LineDelta(0.0, 0.5),
+        LineDelta(0.0, -1.25),
+        LineDelta(1.0, 0.0),
+        LineDelta(-1.0, 1.0),
+        LineDelta(0.0, f32::INFINITY),
+        LineDelta(0.0, f32::NAN),
+        PixelDelta(PhysicalPosition::new(0.0, 120.0)),
+    ] {
+        assert!(!is_whole_vertical_wheel(&delta), "{delta:?}");
+    }
+}
+
+#[test]
 fn droppable_archive_classification_distinguishes_archives_and_documents() {
     assert!(is_droppable_archive_path(Path::new("backup.7z")));
     assert!(is_droppable_archive_path(Path::new("photos.tar.zst")));

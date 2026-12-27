@@ -449,6 +449,8 @@ component DirTreeRow inherits Rectangle {
 }
 
 component FileListRow inherits Rectangle {
+    in property <bool> direct-wheel-event: false;
+    callback wheel-step(length);
     in property <FileRow> item;
     in property <bool> striped: false;
     in property <bool> focused: false;
@@ -472,6 +474,16 @@ component FileListRow inherits Rectangle {
     row-ta := TouchArea {
         property <bool> drag-fired: false;
         mouse-cursor: MouseCursor.pointer;
+
+        scroll-event(event) => {
+            if (root.direct-wheel-event && event.delta-x == 0px && event.delta-y != 0px
+                && !event.modifiers.control && !event.modifiers.shift
+                && !event.modifiers.alt && !event.modifiers.meta) {
+                root.wheel-step(event.delta-y);
+                return accept;
+            }
+            reject
+        }
 
         pointer-event(event) => {
             if (event.kind == PointerEventKind.down) {
@@ -772,6 +784,9 @@ component DetailLine inherits HorizontalLayout {
 }
 
 component VirtualizedFileList inherits Rectangle {
+    in property <bool> direct-wheel-event: false;
+    in property <string> archive;
+    in property <string> directory;
     in property <[FileRow]> rows: [];
     in property <int> focused-row: -1;
     in property <bool> archive-search: false;
@@ -788,11 +803,40 @@ component VirtualizedFileList inherits Rectangle {
 
     background: transparent;
 
-    changed focused-row => { root.reveal-focus(); }
+    changed archive => { root.cancel-wheel(); }
+    changed directory => { root.cancel-wheel(); }
+    changed focused-row => { root.cancel-wheel(); root.reveal-focus(); }
     changed query => { root.reset-scroll(); }
     changed archive-search => { root.reset-scroll(); }
 
+    // Apply the first notch immediately. Accumulate further steps for one frame,
+    // clamping each step so a reversal at either end responds immediately.
+    private property <length> pending-wheel: 0px;
+
+    pure function bounded-y(y: length) -> length {
+        return min(0px, max(lv.visible-height - lv.content-height, y));
+    }
+
+    function cancel-wheel() {
+        wheel-frame.running = false;
+        root.pending-wheel = 0px;
+    }
+
+    wheel-frame := Timer {
+        interval: 16ms;
+        running: false;
+        triggered => {
+            if root.pending-wheel != 0px {
+                lv.content-y = root.bounded-y(lv.content-y + root.pending-wheel);
+                root.pending-wheel = 0px;
+            } else {
+                self.running = false;
+            }
+        }
+    }
+
     function reset-scroll() {
+        root.cancel-wheel();
         lv.content-y = 0px;
         root.reveal-focus();
     }
@@ -901,6 +945,15 @@ component VirtualizedFileList inherits Rectangle {
         height: 100%;
 
         for row[idx] in root.rows : FileListRow {
+            direct-wheel-event: root.direct-wheel-event;
+            wheel-step(dy) => {
+                if wheel-frame.running {
+                    root.pending-wheel = root.bounded-y(lv.content-y + root.pending-wheel + dy) - lv.content-y;
+                } else {
+                    lv.content-y = root.bounded-y(lv.content-y + dy);
+                    wheel-frame.running = true;
+                }
+            }
             item: row;
             height: root.row-height;
             focused: idx == root.focused-row;
@@ -1399,6 +1452,7 @@ export component MainWindow inherits Window {
     in-out property <int> sort-column: 0;
     in-out property <bool> sort-ascending: true;
     in-out property <int> selected-row-index: -1;
+    in property <bool> direct-wheel-event: false;
     in property <int> selected-count: 0;
     in property <bool> has-selection: false;
 
@@ -1601,6 +1655,7 @@ export component MainWindow inherits Window {
     in-out property <bool> settings-smart-extract: true;
     in-out property <bool> settings-strip-redundant-dir: false;
     in-out property <bool> settings-open-folder-after: true;
+    in-out property <bool> settings-direct-wheel-scroll: false;
     in-out property <int> settings-vault-auto-lock-preset-idx: 2;
     in-out property <string> settings-vault-auto-lock-minutes-text: "15";
     in property <string> settings-error-message: "";
@@ -3480,6 +3535,9 @@ export component MainWindow inherits Window {
                                 background: Theme.canvas;
 
                                 VirtualizedFileList {
+                                    direct-wheel-event: root.direct-wheel-event;
+                                    archive: root.current-archive;
+                                    directory: root.current-dir;
                                     width: 100%;
                                     height: 100%;
                                     rows: root.rows;
@@ -4166,6 +4224,7 @@ export component MainWindow inherits Window {
             smart-extract <=> root.settings-smart-extract;
             strip-redundant-dir <=> root.settings-strip-redundant-dir;
             open-folder-after <=> root.settings-open-folder-after;
+            direct-wheel-scroll <=> root.settings-direct-wheel-scroll;
             vault-auto-lock-preset-idx <=> root.settings-vault-auto-lock-preset-idx;
             vault-auto-lock-minutes-text <=> root.settings-vault-auto-lock-minutes-text;
             error-message: root.settings-error-message;

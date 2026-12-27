@@ -9,7 +9,7 @@ use crate::helpers::{
     dispatch_progress_to_ui, finish_task_bar, invalidate_gallery, invalidate_preview,
     set_task_running, summarize_paths,
 };
-use crate::models::{OpenArchivePayload, format_bytes};
+use crate::models::{ArchiveViewController, OpenArchivePayload, format_bytes};
 use crate::state::{
     PendingPasswordAction, PendingSavePassword, SharedState, TabSessionStack, upgrade_ui_state,
 };
@@ -86,11 +86,37 @@ pub(crate) fn start_open_archive(
         probe_threads: 0,
     };
 
+    let prepare_new_tab = replace_tab_id.is_none()
+        && req.manual_password.is_none()
+        && req.keyfile_path.is_none()
+        && !from_vault_probe;
+    let codepage = preserve_codepage.unwrap_or(CodepageId::Auto);
     let weak = app.as_weak();
+    let completion_cancel = cancel.clone();
     worker::open_archive_job(engine, vault, req, cancel, move |result| {
+        // The SDK completion runs on the open worker. Only move plain data across
+        // threads. Reloads, credentials and staged archives keep their UI lifecycle.
+        let result = result.and_then(|mut loaded| {
+            if !prepare_new_tab
+                || loaded.matched_from_vault
+                || loaded.used_password.is_some()
+                || loaded.double_layer_temp.is_some()
+            {
+                return Ok((loaded, None));
+            }
+            if completion_cancel.is_cancelled() {
+                return Err(SealBoxError::Cancelled);
+            }
+            let entries = std::mem::take(&mut loaded.entries);
+            let view = ArchiveViewController::from_entries_with_codepage(entries, codepage);
+            if completion_cancel.is_cancelled() {
+                return Err(SealBoxError::Cancelled);
+            }
+            Ok((loaded, Some(view)))
+        });
         let _ = slint::invoke_from_event_loop(move || {
             let (Some(app), Some(state)) = (weak.upgrade(), upgrade_ui_state()) else {
-                if let Ok(mut loaded) = result {
+                if let Ok((mut loaded, _)) = result {
                     let temp = loaded.double_layer_temp.take().map(|nt| nt.temp_dir);
                     drop(loaded);
                     if let Some(t) = temp {
@@ -100,28 +126,33 @@ pub(crate) fn start_open_archive(
                 return;
             };
             finish_task_bar(&app, &state, task_id);
+            // A queued completion can arrive after the user clicked Cancel.
+            let result = match result {
+                Ok((_, Some(_))) if completion_cancel.is_cancelled() => {
+                    Err(SealBoxError::Cancelled)
+                }
+                other => other,
+            };
 
             match result {
-                Ok(loaded) => {
+                Ok((loaded, prepared)) => {
                     let matched_vault = loaded.matched_from_vault;
                     let prompt_save = loaded.prompt_save_password;
                     let used_password = loaded.used_password.clone();
                     let title_for_status = loaded.display_title.clone();
-                    let entry_count = loaded.entries.len();
+                    let view = prepared.unwrap_or_else(|| {
+                        ArchiveViewController::from_entries_with_codepage(loaded.entries, codepage)
+                    });
+                    let entry_count = view.entry_count();
                     let session = loaded.session;
 
                     let root_temp_dir = loaded.double_layer_temp.map(|nt| nt.temp_dir);
-                    let mut payload =
-                        OpenArchivePayload::new(loaded.path, loaded.summary, loaded.entries)
-                            .with_display_title(loaded.display_title)
-                            .with_comment(loaded.comment)
-                            .with_bomb_warning(loaded.bomb_warning)
-                            .with_password(loaded.used_password)
-                            .with_root_temp_dir(root_temp_dir);
-
-                    if let Some(cp) = preserve_codepage {
-                        payload = payload.with_codepage(cp);
-                    }
+                    let payload = OpenArchivePayload::from_view(loaded.path, loaded.summary, view)
+                        .with_display_title(loaded.display_title)
+                        .with_comment(loaded.comment)
+                        .with_bomb_warning(loaded.bomb_warning)
+                        .with_password(loaded.used_password)
+                        .with_root_temp_dir(root_temp_dir);
 
                     let mut need_invalidate_preview = false;
                     let mut need_invalidate_gallery = false;
@@ -142,10 +173,7 @@ pub(crate) fn start_open_archive(
                                 tab.comment = payload.comment;
                                 tab.bomb_warning = payload.bomb_warning;
                                 tab.password = payload.password;
-                                tab.view = crate::models::ArchiveViewController::from_entries_with_codepage(
-                                    payload.entries,
-                                    payload.codepage,
-                                );
+                                tab.view = payload.view;
                                 if let Some(dir) = preserve_dir.as_deref() {
                                     let _ = tab.view.navigate_to(dir);
                                 }
@@ -384,16 +412,6 @@ pub(crate) fn start_nested_open(
                     let used_password = loaded.used_password.clone();
                     let session = loaded.session;
 
-                    let child_payload = OpenArchivePayload::new(
-                        loaded.path,
-                        loaded.summary,
-                        loaded.entries,
-                    )
-                    .with_display_title(child_title.clone())
-                    .with_comment(loaded.comment)
-                    .with_bomb_warning(loaded.bomb_warning)
-                    .with_password(loaded.used_password);
-
                     {
                         let mut st = state.borrow_mut();
                         let mut tabs = st.tabs.borrow_mut();
@@ -403,6 +421,12 @@ pub(crate) fn start_nested_open(
                             spawn_background_temp_cleanup(temp_dir);
                             return;
                         };
+                        let child_payload =
+                            OpenArchivePayload::new(loaded.path, loaded.summary, loaded.entries)
+                                .with_display_title(child_title.clone())
+                                .with_comment(loaded.comment)
+                                .with_bomb_warning(loaded.bomb_warning)
+                                .with_password(loaded.used_password);
                         tab.push_nested(temp_dir, child_payload);
                         drop(tabs);
                         if let Some(stack) = st.sessions.get_mut(&tab_id) {
