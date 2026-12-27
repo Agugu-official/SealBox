@@ -41,7 +41,7 @@ SealBox uses unRAR decompression strictly for reading/extracting existing RAR ar
 
 SealBox's thin C++17 COM adapter (`engine/sealbox-engine-7z`) dynamically loads the native `7z.dll` / `7z.so` / `7z.dylib` shared library at runtime and discovers formats through 7-Zip v23+ COM vtables. By default, SealBox builds against [`mcmilk/7-Zip-zstd`](https://github.com/mcmilk/7-Zip-zstd) (default tag `v26.05-v1.5.7-R1` in `scripts/build-7z.ps1`, `scripts/build-7z.sh`, and `android/scripts/build-android-native.ps1`), and also supports building against upstream official 7-Zip ([`ip7z/7zip`](https://github.com/ip7z/7zip)) via `-Upstream official` / `--upstream official`.
 
-The Windows, Linux and macOS archive libraries (`7z.dll`, `7z.so` and `7z.dylib`) are distributed separately from the adapter. See the [upstream distribution terms](https://www.7-zip.org/license.txt), [LGPL v2.1 text](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) and [source for the default 7-Zip-zstd release](https://github.com/mcmilk/7-Zip-zstd/tree/v26.05-v1.5.7-R1).
+The Windows, Linux and macOS archive libraries (`7z.dll`, `7z.so` and `7z.dylib`) are distributed separately from the adapter. Windows packages also include the 7-Zip self-extracting modules `7z.sfx` and `7zCon.sfx` (LGPL-2.1-or-later). See the [upstream distribution terms](https://www.7-zip.org/license.txt), [LGPL v2.1 text](https://www.gnu.org/licenses/old-licenses/lgpl-2.1.html) and [source for the default 7-Zip-zstd release](https://github.com/mcmilk/7-Zip-zstd/tree/v26.05-v1.5.7-R1).
 
 ### Upstream 7-Zip
 - **Copyright**: Copyright (C) 1999–2026 Igor Pavlov ([https://www.7-zip.org/](https://www.7-zip.org/))

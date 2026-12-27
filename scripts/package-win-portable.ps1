@@ -119,6 +119,8 @@ $requiredBinaries = @(
     @{ Name = "sealbox-desktop.exe"; Path = $desktopExePath },
     @{ Name = "sealbox.exe";         Path = $cliExePath },
     @{ Name = "7z.dll";              Path = $sevenZipDllPath },
+    @{ Name = "7z.sfx";              Path = (Join-Path $nativeDir "7z.sfx") },
+    @{ Name = "7zCon.sfx";           Path = (Join-Path $nativeDir "7zCon.sfx") },
     @{ Name = "sealbox_shell.dll";   Path = $shellDllPath },
     @{ Name = "sealbox_thumb.dll";   Path = $thumbDllPath }
 )
@@ -217,6 +219,7 @@ $readmeLines = @(
     "-----------",
     "- Desktop UI: run sealbox-desktop.exe",
     "- CLI tool:   run sealbox.exe --help",
+    "- Self-extracting archives: keep 7z.sfx (GUI) and 7zCon.sfx (console) beside the executables.",
     "",
     "Portable Mode & Data Isolation",
     "------------------------------",
@@ -241,34 +244,35 @@ $readmeLines = @(
     "-------",
     "- Desktop sources: GPL-3.0-or-later (LICENSE). The Slint desktop binary uses GPLv3.",
     "- Kernel, SDK, CLI and FFI sources: Apache-2.0 OR MIT (LICENSE-APACHE and LICENSE-MIT).",
-    "- The dynamically loaded 7z.dll has separate terms. See THIRD_PARTY_NOTICES.md.",
+    "- The 7-Zip DLL and SFX modules have separate terms. See THIRD_PARTY_NOTICES.md.",
     "- 7-Zip source: https://github.com/mcmilk/7-Zip-zstd"
 )
 $readmePath = Join-Path $stageDir "README-Portable.txt"
 [System.IO.File]::WriteAllText($readmePath, ($readmeLines -join "`r`n") + "`r`n", $utf8NoBom)
 
-# 5. Publish a complete archive only after the requested budget checks pass.
-Add-Type -AssemblyName System.IO.Compression
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-# PowerShell 7 supports the densest standard Deflate level. Windows PowerShell
-# 5.1 runs on .NET Framework and exposes Optimal as its highest level.
-$compression = if ([Enum]::GetNames([IO.Compression.CompressionLevel]) -contains "SmallestSize") {
-    [IO.Compression.CompressionLevel]::SmallestSize
-} else {
-    [IO.Compression.CompressionLevel]::Optimal
-}
-$stagedFiles = @($payload | Sort-Object | ForEach-Object { Get-Item -LiteralPath (Join-Path $stageDir $_) })
-$pendingZip = "$zipPath.$([guid]::NewGuid().ToString('N')).tmp"
+# 5. Use the verified CLI's standard Deflate encoder to fit both SFX modules.
+# Give it a clean package root containing only the allowlist, never the live data/ folder.
+$stagedFiles = @($payload | ForEach-Object { Get-Item -LiteralPath (Join-Path $stageDir $_) })
+$scratch = New-Item -ItemType Directory -Path (Join-Path $resolvedOutDir (".portable-" + [guid]::NewGuid().ToString("N")))
 try {
-    $archive = [IO.Compression.ZipFile]::Open($pendingZip, [IO.Compression.ZipArchiveMode]::Create)
+    $package = New-Item -ItemType Directory -Path (Join-Path $scratch.FullName $packageName)
+    Copy-Item -LiteralPath $stagedFiles.FullName -Destination $package.FullName
+    $pendingZip = Join-Path $scratch.FullName "$packageName.zip"
+
+    # Keep the caller's environment intact and never encrypt the distribution.
+    $start = [Diagnostics.ProcessStartInfo]::new()
+    $start.FileName = $cliExePath
+    $start.WorkingDirectory = $scratch.FullName
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.EnvironmentVariables.Remove("SEALBOX_PASSWORD")
+    $start.Arguments = '--sevenzip-lib "{0}" compress --method deflate --level 9 --threads 2 {1}.zip {1}' -f $sevenZipDllPath, $packageName
+    $process = [Diagnostics.Process]::Start($start)
     try {
-        foreach ($file in $stagedFiles) {
-            $entry = "$packageName/$($file.Name)"
-            [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-                $archive, $file.FullName, $entry, $compression)
-        }
+        $process.WaitForExit()
+        if ($process.ExitCode -ne 0) { throw "Portable ZIP compression failed (exit $($process.ExitCode))." }
     } finally {
-        $archive.Dispose()
+        $process.Dispose()
     }
 
     # 6. Report both DLL sizes and the ZIP size in bytes before rounding.
@@ -328,8 +332,9 @@ try {
     }
     Move-Item -LiteralPath $pendingZip -Destination $zipPath -Force
 } finally {
-    if (Test-Path -LiteralPath $pendingZip -PathType Leaf) {
-        Remove-Item -LiteralPath $pendingZip -Force
+    if ($scratch.Parent.FullName -eq (Get-Item -LiteralPath $resolvedOutDir).FullName -and
+        $scratch.Name -match '^\.portable-[a-f0-9]{32}$') {
+        Remove-Item -LiteralPath $scratch.FullName -Recurse -Force
     }
 }
 Write-Host "Staged folder: $stageDir"

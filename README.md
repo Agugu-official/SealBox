@@ -43,7 +43,7 @@ powershell -ExecutionPolicy Bypass -File scripts/package-win-portable.ps1 -Stric
 powershell -ExecutionPolicy Bypass -File scripts/package-win-portable.ps1 -Foss -StrictBudget
 ```
 
-- 不加 `-Foss` 时包含 RAR 读取能力。`-Foss` 同时切换 Cargo 特性和原生发行包。组装目录为 `out/{debug,release}[-foss]/`，附带同轨 CLI、动态库和两个 SFX 模块。
+- 不加 `-Foss` 时包含 RAR 读取能力。`-Foss` 同时切换 Cargo 特性和原生发行包。组装目录 `out/{debug,release}[-foss]/` 和便携 ZIP 均附带同轨 CLI、动态库及自解压模块 `7z.sfx`（图形界面）和 `7zCon.sfx`（控制台）。
 - [校验脚本](scripts/get-core-native.ps1) 用[版本锁](scripts/core-release.json)核对 `SHA256SUMS.txt`，再验证原生包。缓存位于 `build/core-cache/<tag>/`，Windows 首次同时检查两轨 DLL。校验失败时只移走报错的缓存文件，核实来源后重试。
 - 首次组装或切换产物后需完整构建。`-SkipBuild` 只复用与上次记录的版本锁、桌面程序、CLI、DLL、SFX 哈希匹配的文件。便携 ZIP 上限 12 MiB，每个 Shell DLL 小于 100 KiB。
 - Linux x64 使用 `pwsh -File scripts/get-core-native.ps1 -Target linux-x64` 和 `cargo build --release --locked`。将 `build/native/linux-x64/7z.so` 放在可执行文件旁。FOSS 同时使用 `-Foss`、`--features foss` 和 `linux-x64-foss` 目录。
