@@ -735,7 +735,6 @@ fn virtual_file_data_object_and_drop_source_com_contract() {
 fn mta_marshaled_data_object_executes_get_data_off_sta_thread() {
     use std::ffi::c_void;
     use std::sync::{Arc, Mutex};
-    use std::thread::ThreadId;
 
     use windows_sys::Win32::Foundation::S_OK;
     use windows_sys::Win32::System::Com::{DVASPECT_CONTENT, FORMATETC, TYMED_ISTREAM};
@@ -746,21 +745,31 @@ fn mta_marshaled_data_object_executes_get_data_off_sta_thread() {
     let handle = std::thread::spawn(|| {
         let _ole = platform::OleInitGuard::init().unwrap();
         let sta_tid = std::thread::current().id();
-        let provider_tid: Arc<Mutex<Option<ThreadId>>> = Arc::new(Mutex::new(None));
-        let provider_tid_clone = Arc::clone(&provider_tid);
+        let reads = Arc::new(Mutex::new(Vec::new()));
         let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let started_c = Arc::clone(&started);
         let ended_c = Arc::clone(&ended);
 
-        let items = vec![DragOutItem {
-            filename: "async_payload.bin".into(),
-            size: 10,
-            provider: Box::new(move |_| {
-                *provider_tid_clone.lock().unwrap() = Some(std::thread::current().id());
-                Ok(b"0123456789".to_vec())
-            }),
-        }];
+        let payloads = [b"first".as_slice(), b"second file"];
+        let items = payloads
+            .iter()
+            .enumerate()
+            .map(|(index, &payload)| {
+                let reads = Arc::clone(&reads);
+                DragOutItem {
+                    filename: format!("item-{index}.bin"),
+                    size: payload.len() as u64,
+                    provider: Box::new(move |_| {
+                        reads
+                            .lock()
+                            .unwrap()
+                            .push((index, std::thread::current().id()));
+                        Ok(payload.to_vec())
+                    }),
+                }
+            })
+            .collect();
         let hooks = DragOutAsyncHooks {
             cancel: CancelToken::new(),
             on_async_start: Some(Box::new(move || {
@@ -807,50 +816,43 @@ fn mta_marshaled_data_object_executes_get_data_off_sta_thread() {
         assert!(async_started.load(Ordering::SeqCst));
         assert!(started.load(Ordering::SeqCst));
 
-        // Calling GetData(CFSTR_FILECONTENTS) through the STA proxy MUST run the provider
-        // on a background COM MTA RPC worker thread, NEVER on the STA UI thread!
-        let fmt = FORMATETC {
-            cfFormat: cf_cont,
-            ptd: std::ptr::null_mut(),
-            dwAspect: DVASPECT_CONTENT,
-            lindex: 0,
-            tymed: TYMED_ISTREAM as u32,
-        };
-        let mut med = platform::StgMedium::default();
-        assert_eq!(unsafe { (vtbl.get_data)(raw, &fmt, &mut med) }, S_OK);
-        assert_eq!(med.tymed, TYMED_ISTREAM as u32);
-        unsafe {
-            let pstm = med.u.pstm;
-            assert!(!pstm.is_null());
-            let mut buf = [0u8; 16];
-            let mut read = 0u32;
-            let stm_vtbl = *pstm.cast::<*const platform::IStreamVtblHead>();
-            assert_eq!(
-                ((*stm_vtbl).read)(pstm, buf.as_mut_ptr().cast(), 16, &mut read),
-                S_OK
-            );
-            assert_eq!(&buf[..read as usize], b"0123456789");
-            let unk_vtbl = *pstm.cast::<*const IUnknown_Vtbl>();
-            ((*unk_vtbl).Release)(pstm);
+        // Exercise real STA -> MTA reads for distinct file indexes, without
+        // publishing anything to the interactive Windows clipboard.
+        assert!(reads.lock().unwrap().is_empty());
+        for (index, expected) in payloads.into_iter().enumerate() {
+            let fmt = FORMATETC {
+                cfFormat: cf_cont,
+                ptd: std::ptr::null_mut(),
+                dwAspect: DVASPECT_CONTENT,
+                lindex: index as i32,
+                tymed: TYMED_ISTREAM as u32,
+            };
+            let mut med = platform::StgMedium::default();
+            assert_eq!(unsafe { (vtbl.get_data)(raw, &fmt, &mut med) }, S_OK);
+            assert_eq!(med.tymed, TYMED_ISTREAM as u32);
+            unsafe {
+                let pstm = med.u.pstm;
+                assert!(!pstm.is_null());
+                let mut buf = [0u8; 16];
+                let mut read = 0u32;
+                let stm_vtbl = *pstm.cast::<*const platform::IStreamVtblHead>();
+                assert_eq!(
+                    ((*stm_vtbl).read)(pstm, buf.as_mut_ptr().cast(), 16, &mut read),
+                    S_OK
+                );
+                let unk_vtbl = *pstm.cast::<*const IUnknown_Vtbl>();
+                ((*unk_vtbl).Release)(pstm);
+                assert_eq!(&buf[..read as usize], expected);
+            }
+            let calls = reads.lock().unwrap();
+            assert_eq!(calls.len(), index + 1);
+            assert_eq!(calls[index].0, index);
+            assert_ne!(calls[index].1, sta_tid);
         }
-
-        let ran_on = provider_tid
-            .lock()
-            .unwrap()
-            .expect("provider must have been called");
-        assert_ne!(
-            ran_on, sta_tid,
-            "CFSTR_FILECONTENTS extraction must execute on MTA worker thread, not UI STA thread"
-        );
 
         assert_eq!(
             unsafe {
-                (async_vtbl.end_operation)(
-                    async_ptr,
-                    S_OK,
-                    std::ptr::null_mut(),
-                    DROPEFFECT_COPY,
-                )
+                (async_vtbl.end_operation)(async_ptr, S_OK, std::ptr::null_mut(), DROPEFFECT_COPY)
             },
             S_OK
         );
@@ -860,393 +862,65 @@ fn mta_marshaled_data_object_executes_get_data_off_sta_thread() {
         }
         drop(proxy);
     });
-    handle.join().expect("MTA COM drag-out test thread panicked");
+    handle
+        .join()
+        .expect("MTA COM drag-out test thread panicked");
 }
 
 #[cfg(windows)]
-#[test]
-fn virtual_clipboard_roundtrip_lazy_mta_and_exit_cleanup() {
+pub(super) mod clipboard {
+    use super::*;
+    use std::cell::Cell;
     use std::ffi::c_void;
-    use std::sync::atomic::AtomicUsize;
-    use std::sync::{Arc, Mutex};
-    use std::thread::ThreadId;
+    use windows_sys::Win32::Foundation::{S_FALSE, S_OK};
 
-    use windows_sys::Win32::Foundation::{GlobalFree, S_OK};
-    use windows_sys::Win32::System::Com::{
-        DVASPECT_CONTENT, FORMATETC, TYMED_HGLOBAL, TYMED_ISTREAM,
-    };
-    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
-    use windows_sys::Win32::System::Ole::{DROPEFFECT_COPY, OleGetClipboard, OleSetClipboard};
-    use windows_sys::Win32::UI::Shell::FILEDESCRIPTORW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, TranslateMessage,
-    };
-    use windows_sys::core::IUnknown_Vtbl;
-
-    const CF_UNICODETEXT: u16 = 13;
-    const CLIPBRD_E_CANT_OPEN: i32 = 0x8004_01D0u32 as i32;
-
-    // Pump pending Win32 STA messages on the test thread so OLE's hidden clipboard window
-    // (`CLIPBRDWNDCLASS`) can service transient Windows Clipboard History / shell probes
-    // instead of stalling `OpenClipboard` with `CLIPBRD_E_CANT_OPEN`.
-    unsafe fn pump_sta_messages() {
-        let mut msg: MSG = unsafe { std::mem::zeroed() };
-        while unsafe { PeekMessageW(&mut msg, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
-            unsafe {
-                TranslateMessage(&msg);
-                DispatchMessageW(&msg);
-            }
-        }
+    // Only replace the two OLE calls that share the user's clipboard. The real
+    // COM proxy stays alive in ActiveClipboardEntry. Never dereference this ID.
+    thread_local! {
+        static OWNER: Cell<usize> = const { Cell::new(0) };
     }
 
-    unsafe fn ole_get_clipboard_with_retry(ppdataobj: &mut *mut c_void) -> i32 {
-        for attempt in 0..20 {
-            unsafe { pump_sta_messages() };
-            let hr = unsafe { OleGetClipboard(ppdataobj) };
-            if hr != CLIPBRD_E_CANT_OPEN || attempt == 19 {
-                return hr;
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
-        CLIPBRD_E_CANT_OPEN
+    pub unsafe fn set(object: *mut c_void) -> i32 {
+        OWNER.set(object as usize);
+        S_OK
     }
 
-    unsafe fn get_data_with_clipboard_retry(
-        vtbl: &platform::IDataObjectVtbl,
-        obj: *mut c_void,
-        fmt: &FORMATETC,
-        med: &mut platform::StgMedium,
-    ) -> i32 {
-        for attempt in 0..20 {
-            unsafe { pump_sta_messages() };
-            let hr = unsafe { (vtbl.get_data)(obj, fmt, med) };
-            if hr != CLIPBRD_E_CANT_OPEN || attempt == 19 {
-                return hr;
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
-        CLIPBRD_E_CANT_OPEN
-    }
-
-    unsafe fn query_get_data_with_clipboard_retry(
-        vtbl: &platform::IDataObjectVtbl,
-        obj: *mut c_void,
-        fmt: &FORMATETC,
-    ) -> i32 {
-        for attempt in 0..20 {
-            unsafe { pump_sta_messages() };
-            let hr = unsafe { (vtbl.query_get_data)(obj, fmt) };
-            if hr != CLIPBRD_E_CANT_OPEN || attempt == 19 {
-                return hr;
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
-        CLIPBRD_E_CANT_OPEN
-    }
-
-    // Serialize tests touching the process-wide Windows clipboard.
-    static CLIPBOARD_TEST_LOCK: Mutex<()> = Mutex::new(());
-    let _guard = CLIPBOARD_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-
-    let handle = std::thread::spawn(|| {
-        let publisher_sta_tid = std::thread::current().id();
-        let formats = platform::register_virtual_file_formats().unwrap();
-
-        // 1) Virtual clipboard copy initializes OLE itself and publishes a lazy MTA IDataObject
-        //    with multiple virtual files (verifying multi-file `lindex = 0, 1` through ole32).
-        let calls0 = Arc::new(AtomicUsize::new(0));
-        let calls0_c = Arc::clone(&calls0);
-        let calls1 = Arc::new(AtomicUsize::new(0));
-        let calls1_c = Arc::clone(&calls1);
-        let provider_tid: Arc<Mutex<Option<ThreadId>>> = Arc::new(Mutex::new(None));
-        let provider_tid_c = Arc::clone(&provider_tid);
-        let payload0 = b"SealBox zero-temp virtual clipboard payload #0".to_vec();
-        let expected_payload0 = payload0.clone();
-        let payload1 = b"Second virtual file payload #1".to_vec();
-        let expected_payload1 = payload1.clone();
-
-        let items = vec![
-            DragOutItem {
-                filename: "clip_sample.txt".into(),
-                size: payload0.len() as u64,
-                provider: Box::new(move |_| {
-                    calls0_c.fetch_add(1, Ordering::SeqCst);
-                    *provider_tid_c.lock().unwrap() = Some(std::thread::current().id());
-                    Ok(payload0.clone())
-                }),
-            },
-            DragOutItem {
-                filename: "second_file.bin".into(),
-                size: payload1.len() as u64,
-                provider: Box::new(move |_| {
-                    calls1_c.fetch_add(1, Ordering::SeqCst);
-                    Ok(payload1.clone())
-                }),
-            },
-        ];
-        copy_virtual_entries_to_clipboard(items, DragOutAsyncHooks::default()).unwrap();
-        assert_eq!(
-            calls0.load(Ordering::SeqCst) + calls1.load(Ordering::SeqCst),
-            0,
-            "publishing to clipboard must not eagerly extract archive payloads"
-        );
-
-        // Simulate Windows Explorer pressing Ctrl+V from a separate STA apartment while the
-        // publisher UI STA thread pumps its Win32 message loop (`CLIPBRDWNDCLASS`).
-        let (done_tx, done_rx) = std::sync::mpsc::channel::<ThreadId>();
-        let calls0_obs = Arc::clone(&calls0);
-        let calls1_obs = Arc::clone(&calls1);
-        let consumer = std::thread::spawn(move || {
-            let _ole_consumer = platform::OleInitGuard::init().unwrap();
-            let consumer_sta_tid = std::thread::current().id();
-
-            let mut clip_ptr: *mut c_void = std::ptr::null_mut();
-            assert_eq!(unsafe { ole_get_clipboard_with_retry(&mut clip_ptr) }, S_OK);
-            assert!(!clip_ptr.is_null());
-            let vtbl = unsafe { &**clip_ptr.cast::<*const platform::IDataObjectVtbl>() };
-
-            // (a) CFSTR_PREFERREDDROPEFFECT == DROPEFFECT_COPY.
-            let pref_fmt = FORMATETC {
-                cfFormat: formats.preferred_drop_effect,
-                ptd: std::ptr::null_mut(),
-                dwAspect: DVASPECT_CONTENT,
-                lindex: -1,
-                tymed: TYMED_HGLOBAL as u32,
-            };
-            let mut pref_med = platform::StgMedium::default();
-            assert_eq!(
-                unsafe {
-                    get_data_with_clipboard_retry(vtbl, clip_ptr, &pref_fmt, &mut pref_med)
-                },
-                S_OK
-            );
-            assert_eq!(pref_med.tymed, TYMED_HGLOBAL as u32);
-            unsafe {
-                let ptr = GlobalLock(pref_med.u.h_global);
-                assert!(!ptr.is_null());
-                assert_eq!(
-                    std::ptr::read_unaligned(ptr.cast::<u32>()),
-                    DROPEFFECT_COPY
-                );
-                GlobalUnlock(pref_med.u.h_global);
-                GlobalFree(pref_med.u.h_global);
-            }
-
-            // (b) CFSTR_FILEDESCRIPTORW returns both virtual filenames with zero provider calls.
-            let desc_fmt = FORMATETC {
-                cfFormat: formats.file_descriptor,
-                ptd: std::ptr::null_mut(),
-                dwAspect: DVASPECT_CONTENT,
-                lindex: -1,
-                tymed: TYMED_HGLOBAL as u32,
-            };
-            let mut desc_med = platform::StgMedium::default();
-            assert_eq!(
-                unsafe {
-                    get_data_with_clipboard_retry(vtbl, clip_ptr, &desc_fmt, &mut desc_med)
-                },
-                S_OK
-            );
-            assert_eq!(calls0_obs.load(Ordering::SeqCst), 0);
-            assert_eq!(calls1_obs.load(Ordering::SeqCst), 0);
-            unsafe {
-                let ptr = GlobalLock(desc_med.u.h_global).cast::<u8>();
-                assert!(!ptr.is_null());
-                assert_eq!(std::ptr::read_unaligned(ptr.cast::<u32>()), 2);
-                let header = std::mem::size_of::<u32>();
-                let stride = std::mem::size_of::<FILEDESCRIPTORW>();
-                let fd0 = std::ptr::read_unaligned(ptr.add(header).cast::<FILEDESCRIPTORW>());
-                let fd1 = std::ptr::read_unaligned(
-                    ptr.add(header + stride).cast::<FILEDESCRIPTORW>(),
-                );
-                let name0 = fd0.cFileName;
-                let nul0 = name0.iter().position(|&c| c == 0).unwrap();
-                assert_eq!(
-                    String::from_utf16(&name0[..nul0]).unwrap(),
-                    "clip_sample.txt"
-                );
-                let name1 = fd1.cFileName;
-                let nul1 = name1.iter().position(|&c| c == 0).unwrap();
-                assert_eq!(
-                    String::from_utf16(&name1[..nul1]).unwrap(),
-                    "second_file.bin"
-                );
-                GlobalUnlock(desc_med.u.h_global);
-                GlobalFree(desc_med.u.h_global);
-            }
-
-            // (c) Pull CFSTR_FILECONTENTS lazily for both items (`lindex = 0` and `lindex = 1`)
-            //     as `TYMED_ISTREAM` via real cross-apartment `OleGetClipboard`.
-            for (idx, expected_bytes) in [(0i32, &expected_payload0), (1i32, &expected_payload1)]
-            {
-                let cont_fmt = FORMATETC {
-                    cfFormat: formats.file_contents,
-                    ptd: std::ptr::null_mut(),
-                    dwAspect: DVASPECT_CONTENT,
-                    lindex: idx,
-                    tymed: TYMED_ISTREAM as u32,
-                };
-                let mut cont_med = platform::StgMedium::default();
-                assert_eq!(
-                    unsafe {
-                        get_data_with_clipboard_retry(vtbl, clip_ptr, &cont_fmt, &mut cont_med)
-                    },
-                    S_OK,
-                    "GetData(CFSTR_FILECONTENTS, lindex={idx}, TYMED_ISTREAM) must succeed"
-                );
-                assert_eq!(cont_med.tymed, TYMED_ISTREAM as u32);
-                unsafe {
-                    let pstm = cont_med.u.pstm;
-                    assert!(!pstm.is_null());
-                    let mut buf = vec![0u8; expected_bytes.len() + 16];
-                    let mut read = 0u32;
-                    let stm_vtbl = *pstm.cast::<*const platform::IStreamVtblHead>();
-                    assert_eq!(
-                        ((*stm_vtbl).read)(
-                            pstm,
-                            buf.as_mut_ptr().cast(),
-                            buf.len() as u32,
-                            &mut read,
-                        ),
-                        S_OK
-                    );
-                    assert_eq!(&buf[..read as usize], expected_bytes.as_slice());
-                    let unk_vtbl = *pstm.cast::<*const IUnknown_Vtbl>();
-                    ((*unk_vtbl).Release)(pstm);
-                }
-            }
-            unsafe {
-                (vtbl.base.Release)(clip_ptr);
-            }
-            let _ = done_tx.send(consumer_sta_tid);
-        });
-
-        let consumer_sta_tid = loop {
-            unsafe { pump_sta_messages() };
-            if let Ok(tid) = done_rx.try_recv() {
-                break tid;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        };
-        consumer
-            .join()
-            .expect("consumer STA clipboard paste thread panicked");
-
-        assert_eq!(calls0.load(Ordering::SeqCst), 1);
-        assert_eq!(calls1.load(Ordering::SeqCst), 1);
-        let ran_on = provider_tid
-            .lock()
-            .unwrap()
-            .expect("lazy provider must have executed");
-        assert_ne!(
-            ran_on, publisher_sta_tid,
-            "virtual clipboard extraction must execute on MTA worker thread, not publisher STA"
-        );
-        assert_ne!(
-            ran_on, consumer_sta_tid,
-            "virtual clipboard extraction must execute on MTA worker thread, not consumer STA"
-        );
-
-        let desc_fmt = FORMATETC {
-            cfFormat: formats.file_descriptor,
-            ptd: std::ptr::null_mut(),
-            dwAspect: DVASPECT_CONTENT,
-            lindex: -1,
-            tymed: TYMED_HGLOBAL as u32,
-        };
-
-        // 2) Replacing our clipboard entry must NOT be clobbered when dropping the previous one.
-        copy_virtual_entries_to_clipboard(
-            vec![DragOutItem {
-                filename: "second_item.bin".into(),
-                size: 3,
-                provider: Box::new(|_| Ok(b"abc".to_vec())),
-            }],
-            DragOutAsyncHooks::default(),
-        )
-        .unwrap();
-        let mut clip2: *mut c_void = std::ptr::null_mut();
-        assert_eq!(unsafe { ole_get_clipboard_with_retry(&mut clip2) }, S_OK);
-        let vtbl2 = unsafe { &**clip2.cast::<*const platform::IDataObjectVtbl>() };
-        assert_eq!(
-            unsafe { query_get_data_with_clipboard_retry(vtbl2, clip2, &desc_fmt) },
+    pub unsafe fn is_current(object: *mut c_void) -> i32 {
+        if OWNER.get() == object as usize {
             S_OK
-        );
-        unsafe {
-            (vtbl2.base.Release)(clip2);
+        } else {
+            S_FALSE
         }
+    }
 
-        // 3) Exit cleanup clears our virtual clipboard entry cleanly and is idempotent.
-        clear_virtual_clipboard_on_exit();
-        clear_virtual_clipboard_on_exit();
-
-        // 4) Simulate Slint's persistent STA OLE init and verify:
-        //    (a) clipboard no longer advertises our virtual file descriptor after exit cleanup,
-        //    (b) exit cleanup does NOT clobber clipboard data replaced by another copy.
-        let _ole = platform::OleInitGuard::init().unwrap();
-        let mut after_clear: *mut c_void = std::ptr::null_mut();
-        if unsafe { ole_get_clipboard_with_retry(&mut after_clear) } == S_OK
-            && !after_clear.is_null()
-        {
-            let vtbl_ac =
-                unsafe { &**after_clear.cast::<*const platform::IDataObjectVtbl>() };
-            assert_ne!(
-                unsafe { query_get_data_with_clipboard_retry(vtbl_ac, after_clear, &desc_fmt) },
-                S_OK,
-                "virtual file descriptor must be removed after clear_virtual_clipboard_on_exit"
-            );
-            unsafe {
-                (vtbl_ac.base.Release)(after_clear);
-            }
-        }
-
-        copy_virtual_entries_to_clipboard(
-            vec![DragOutItem {
-                filename: "ephemeral.txt".into(),
-                size: 2,
-                provider: Box::new(|_| Ok(b"hi".to_vec())),
-            }],
-            DragOutAsyncHooks::default(),
-        )
-        .unwrap();
-        let mut text_ok = Err(String::new());
-        for attempt in 0..20 {
-            unsafe { pump_sta_messages() };
-            text_ok = copy_text_to_clipboard("sealbox-preserve-clipboard-test");
-            if text_ok.is_ok() || attempt == 19 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(15));
-        }
-        text_ok.unwrap();
-        clear_virtual_clipboard_on_exit();
-
-        let mut after_text: *mut c_void = std::ptr::null_mut();
-        assert_eq!(
-            unsafe { ole_get_clipboard_with_retry(&mut after_text) },
-            S_OK
-        );
-        assert!(!after_text.is_null());
-        let vtbl_txt = unsafe { &**after_text.cast::<*const platform::IDataObjectVtbl>() };
-        let text_fmt = FORMATETC {
-            cfFormat: CF_UNICODETEXT,
-            ptd: std::ptr::null_mut(),
-            dwAspect: DVASPECT_CONTENT,
-            lindex: -1,
-            tymed: TYMED_HGLOBAL as u32,
+    #[test]
+    fn replacing_and_releasing_virtual_clipboard_preserves_other_owners() {
+        let publish = || {
+            copy_virtual_entries_to_clipboard(
+                vec![DragOutItem {
+                    filename: "example.txt".into(),
+                    size: 3,
+                    provider: Box::new(|_| Ok(b"abc".to_vec())),
+                }],
+                DragOutAsyncHooks::default(),
+            )
+            .unwrap();
+            let owner = OWNER.get();
+            assert_ne!(owner, 0);
+            owner
         };
-        assert_eq!(
-            unsafe { query_get_data_with_clipboard_retry(vtbl_txt, after_text, &text_fmt) },
-            S_OK,
-            "clear_virtual_clipboard_on_exit must preserve non-SealBox clipboard contents"
-        );
-        unsafe {
-            (vtbl_txt.base.Release)(after_text);
-            // Clean up test string from the system clipboard.
-            let _ = OleSetClipboard(std::ptr::null_mut());
-        }
-    });
-    handle
-        .join()
-        .expect("Windows virtual clipboard roundtrip test thread panicked");
+
+        let first = publish();
+        let second = publish();
+        assert_ne!(first, second);
+        clear_virtual_clipboard_on_exit();
+        assert_eq!(OWNER.get(), 0);
+
+        publish();
+        const OTHER_APP: usize = usize::MAX;
+        OWNER.set(OTHER_APP);
+        clear_virtual_clipboard_on_exit();
+        clear_virtual_clipboard_on_exit();
+        assert_eq!(OWNER.get(), OTHER_APP);
+    }
 }

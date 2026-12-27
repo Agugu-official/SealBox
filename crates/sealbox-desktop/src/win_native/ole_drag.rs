@@ -9,6 +9,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering, fence};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
+#[cfg(test)]
+use super::tests::clipboard::{is_current as OleIsCurrentClipboard, set as OleSetClipboard};
 use sealbox_sdk::{CancelToken, SealBoxError};
 use windows_sys::Win32::Foundation::{
     DATA_S_SAMEFORMATETC, DRAGDROP_S_CANCEL, DRAGDROP_S_DROP, DRAGDROP_S_USEDEFAULTCURSORS,
@@ -25,9 +27,10 @@ use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GMEM_ZEROINIT, GlobalAlloc, GlobalLock, GlobalUnlock,
 };
 use windows_sys::Win32::System::Ole::{
-    DROPEFFECT, DROPEFFECT_COPY, DoDragDrop, OleInitialize, OleIsCurrentClipboard,
-    OleSetClipboard, OleUninitialize,
+    DROPEFFECT, DROPEFFECT_COPY, DoDragDrop, OleInitialize, OleUninitialize,
 };
+#[cfg(not(test))]
+use windows_sys::Win32::System::Ole::{OleIsCurrentClipboard, OleSetClipboard};
 use windows_sys::Win32::UI::Shell::{
     CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CFSTR_PREFERREDDROPEFFECT, FD_ATTRIBUTES,
     FD_FILESIZE, FD_UNICODE, FILEDESCRIPTORW, SHCreateStdEnumFmtEtc,
