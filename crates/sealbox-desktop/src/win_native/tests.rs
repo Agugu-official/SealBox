@@ -5,6 +5,33 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 static TEST_VAULT_SEQ: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(windows)]
+#[test]
+fn only_explicit_nonactivating_show_commands_suppress_startup_focus() {
+    use windows_sys::Win32::System::Threading::{STARTF_USESHOWWINDOW, STARTF_USESTDHANDLES};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SW_HIDE, SW_MINIMIZE, SW_SHOW, SW_SHOWMAXIMIZED, SW_SHOWMINNOACTIVE, SW_SHOWNA,
+        SW_SHOWNOACTIVATE, SW_SHOWNORMAL,
+    };
+
+    for show in [SW_SHOWNOACTIVATE, SW_SHOWNA, SW_SHOWMINNOACTIVE] {
+        assert!(!requests_no_activation(STARTF_USESTDHANDLES, show as u16));
+        assert!(requests_no_activation(
+            STARTF_USESHOWWINDOW | STARTF_USESTDHANDLES,
+            show as u16
+        ));
+    }
+    for show in [
+        SW_SHOWNORMAL,
+        SW_SHOW,
+        SW_SHOWMAXIMIZED,
+        SW_MINIMIZE,
+        SW_HIDE,
+    ] {
+        assert!(!requests_no_activation(STARTF_USESHOWWINDOW, show as u16));
+    }
+}
+
 fn unique_test_vault_id() -> String {
     let seq = TEST_VAULT_SEQ.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()

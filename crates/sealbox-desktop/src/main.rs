@@ -189,10 +189,22 @@ fn main() -> Result<(), slint::PlatformError> {
     } else {
         "winit"
     };
-    if let Err(err) = slint::BackendSelector::new()
-        .backend_name(backend.into())
-        .select()
-    {
+    let selector = slint::BackendSelector::new().backend_name(backend.into());
+    #[cfg(windows)]
+    let selector = if win_native::start_without_activation() {
+        // Only the initial show should be passive. Keep clicks, IME and later dialogs normal.
+        let first = std::cell::Cell::new(true);
+        selector.with_winit_window_attributes_hook(move |attributes| {
+            if first.replace(false) {
+                attributes.with_active(false)
+            } else {
+                attributes
+            }
+        })
+    } else {
+        selector
+    };
+    if let Err(err) = selector.select() {
         log::error!("failed to select Slint winit backend: {err}");
         log::logger().flush();
         return Err(err);

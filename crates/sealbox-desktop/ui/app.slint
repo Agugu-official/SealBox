@@ -280,22 +280,15 @@ global TableColumns {
     out property <length> crc: 74px;
 }
 
-component TableValue inherits HorizontalLayout {
-    in property <string> value;
-    in property <color> ink: Theme.text-muted;
-
+component TableValue inherits Text {
     horizontal-stretch: 0;
-    Text {
-        text: root.value;
-        color: root.ink;
-        font-family: Theme.mono;
-        font-size: Theme.font-xs;
-        horizontal-alignment: right;
-        vertical-alignment: center;
-        overflow: TextOverflow.elide;
-        min-width: 0px;
-        horizontal-stretch: 1;
-    }
+    min-width: 0px;
+    color: Theme.text-muted;
+    font-family: Theme.mono;
+    font-size: Theme.font-xs;
+    horizontal-alignment: right;
+    vertical-alignment: center;
+    overflow: TextOverflow.elide;
 }
 
 component ColumnHeaderCell inherits Rectangle {
@@ -451,6 +444,8 @@ component DirTreeRow inherits Rectangle {
 component FileListRow inherits Rectangle {
     in property <bool> direct-wheel-event: false;
     callback wheel-step(length);
+    in property <bool> scrolling: false;
+    private property <bool> hovered: !root.scrolling && row-ta.has-hover;
     in property <FileRow> item;
     in property <bool> striped: false;
     in property <bool> focused: false;
@@ -468,8 +463,8 @@ component FileListRow inherits Rectangle {
     border-width: root.focused && !item.selected ? 1px : 0px;
     border-color: Theme.accent;
     background: item.selected
-        ? (row-ta.has-hover ? Theme.selected-hover : Theme.selected)
-        : (row-ta.has-hover ? Theme.hover : (striped ? Theme.stripe : Theme.canvas));
+        ? (root.hovered ? Theme.selected-hover : Theme.selected)
+        : (root.hovered ? Theme.hover : (striped ? Theme.stripe : transparent));
 
     row-ta := TouchArea {
         property <bool> drag-fired: false;
@@ -571,30 +566,30 @@ component FileListRow inherits Rectangle {
 
         TableValue {
             width: TableColumns.bytes;
-            value: item.size-text;
-            ink: Theme.text-dim;
+            text: item.size-text;
+            color: Theme.text-dim;
         }
 
         if root.show-packed : TableValue {
             width: TableColumns.bytes;
-            value: item.packed-text;
+            text: item.packed-text;
         }
 
         TableValue {
             width: TableColumns.ratio;
-            value: item.ratio-text;
+            text: item.ratio-text;
             // A ratio can exceed 100%. It describes size, not a success state.
-            ink: item.ratio-text == "-" ? Theme.text-muted : Theme.text-dim;
+            color: item.ratio-text == "-" ? Theme.text-muted : Theme.text-dim;
         }
 
         if root.show-modified : TableValue {
             width: TableColumns.modified;
-            value: item.modified-text;
+            text: item.modified-text;
         }
 
         if root.show-crc : TableValue {
             width: TableColumns.crc;
-            value: item.crc-text;
+            text: item.crc-text;
         }
     }
 
@@ -812,6 +807,7 @@ component VirtualizedFileList inherits Rectangle {
     // Apply the first notch immediately. Accumulate further steps for one frame,
     // clamping each step so a reversal at either end responds immediately.
     private property <length> pending-wheel: 0px;
+    private property <bool> coalescing: false;
 
     pure function bounded-y(y: length) -> length {
         return min(0px, max(lv.visible-height - lv.content-height, y));
@@ -820,6 +816,7 @@ component VirtualizedFileList inherits Rectangle {
     function cancel-wheel() {
         wheel-frame.running = false;
         root.pending-wheel = 0px;
+        root.coalescing = false;
     }
 
     wheel-frame := Timer {
@@ -830,7 +827,7 @@ component VirtualizedFileList inherits Rectangle {
                 lv.content-y = root.bounded-y(lv.content-y + root.pending-wheel);
                 root.pending-wheel = 0px;
             } else {
-                self.running = false;
+                root.cancel-wheel();
             }
         }
     }
@@ -945,9 +942,12 @@ component VirtualizedFileList inherits Rectangle {
         height: 100%;
 
         for row[idx] in root.rows : FileListRow {
+            // Only suppress hover during a burst. A single notch needs no follow-up paint.
+            scrolling: root.coalescing;
             direct-wheel-event: root.direct-wheel-event;
             wheel-step(dy) => {
                 if wheel-frame.running {
+                    root.coalescing = true;
                     root.pending-wheel = root.bounded-y(lv.content-y + root.pending-wheel + dy) - lv.content-y;
                 } else {
                     lv.content-y = root.bounded-y(lv.content-y + dy);
@@ -3532,8 +3532,8 @@ export component MainWindow inherits Window {
 
                             Rectangle {
                                 vertical-stretch: 1;
-                                background: Theme.canvas;
 
+                                // The file pane already paints the canvas behind ordinary rows.
                                 VirtualizedFileList {
                                     direct-wheel-event: root.direct-wheel-event;
                                     archive: root.current-archive;

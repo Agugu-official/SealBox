@@ -109,6 +109,31 @@ impl KeyringProvider for WindowsCredentialKeyring {
     }
 }
 
+#[cfg(windows)]
+fn requests_no_activation(flags: u32, show: u16) -> bool {
+    use windows_sys::Win32::System::Threading::STARTF_USESHOWWINDOW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        SW_SHOWMINNOACTIVE, SW_SHOWNA, SW_SHOWNOACTIVATE,
+    };
+
+    flags & STARTF_USESHOWWINDOW != 0
+        && matches!(
+            i32::from(show),
+            SW_SHOWNOACTIVATE | SW_SHOWNA | SW_SHOWMINNOACTIVE
+        )
+}
+
+/// Whether the launcher explicitly requested that the first window leave focus alone.
+#[cfg(windows)]
+pub(crate) fn start_without_activation() -> bool {
+    use windows_sys::Win32::System::Threading::{GetStartupInfoW, STARTUPINFOW};
+
+    let mut info = STARTUPINFOW::default();
+    // SAFETY: GetStartupInfoW writes one complete STARTUPINFOW into our local buffer.
+    unsafe { GetStartupInfoW(&mut info) };
+    requests_no_activation(info.dwFlags, info.wShowWindow)
+}
+
 /// Applies or removes the Windows DWM immersive dark title bar on the given native `HWND`.
 ///
 /// No-op on non-Windows platforms or when `hwnd == 0`.
