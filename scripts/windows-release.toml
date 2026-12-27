@@ -1,0 +1,4 @@
+# The SDK vault uses ordinary SQLite tables. Recheck these optional modules
+# if a schema migration introduces full-text search, spatial indexes or dbstat.
+[env]
+LIBSQLITE3_FLAGS = "-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS -USQLITE_ENABLE_FTS5 -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB"

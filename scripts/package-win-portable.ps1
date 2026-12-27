@@ -61,7 +61,8 @@ if (-not $SkipBuild) {
     Push-Location $repoRoot
     try {
         $env:SEALBOX_ENABLE_UNRAR = if ($Foss) { "OFF" } else { "ON" }
-        $cargoArgs = @("build", "--locked", "--release", "--target-dir", $cargoTargetDir, "-p", "sealbox-desktop")
+        $cargoArgs = @("build", "--locked", "--release", "--config", "scripts/windows-release.toml",
+                       "--target-dir", $cargoTargetDir, "-p", "sealbox-desktop")
         if ($Foss) { $cargoArgs += @("--features", "foss") }
         Write-Host "Building Rust release binary ($flavor, target-dir=$cargoTargetDir)..."
         & cargo @cargoArgs

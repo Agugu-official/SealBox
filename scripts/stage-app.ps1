@@ -152,7 +152,7 @@ if (-not $SkipBuild) {
     try {
         $cargoArgs = @("build", "--locked")
         if ($Config -eq "Release") {
-            $cargoArgs += "--release"
+            $cargoArgs += @("--release", "--config", "scripts/windows-release.toml")
         }
         $cargoArgs += @("--target-dir", $cargoTargetDir, "-p", "sealbox-desktop")
         if ($Foss) {
